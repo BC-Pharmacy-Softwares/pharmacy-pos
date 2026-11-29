@@ -419,14 +419,10 @@ const PharmacyDashboardAPI = (() => {
 
   /* ── Fax inbox (WinRx WINMAIL_RECEIVED) ──────────────────────────────
 
-     getFaxInbox and getErxInbox are READ ONLY — they are how the real row
-     shape and WinRx's own folders get read off a genuine row instead of
-     guessed at.
-     pushFax files one received fax: the file is copied into WinRx's folder
-     first, then a row is written naming it (the 1.4.23 order). WHERE that row
-     goes is decided by the PHN (2.1.12): a named patient sends it to the
-     e-prescribing inbox (ERX), no patient sends it to the general fax inbox
-     (WINMAIL_RECEIVED) for somebody to assign.                              */
+     getFaxInbox is READ ONLY — it is how the real row shape and WinRx's own
+     fax folder get read off a genuine row instead of guessed at.
+     pushFax hands one received fax to WinRx: normally by MOVING the file into
+     WinRx's fax folder and letting WinMail list it itself (2.1.13).  */
 
   async function getFaxInbox({ limit = 5, table } = {}) {
     if (!_localApi()) throw new Error('WinRx is not connected → Settings → WinRx & McKesson → WinRx Connection.');
@@ -440,81 +436,92 @@ const PharmacyDashboardAPI = (() => {
     return json;
   }
 
-  /* The e-prescribing inbox, read-only. Nothing is known about ERX's columns
-     beyond XFAX and XSOURCE, so this is what settles whether a fax can be
-     filed there at all: it reports the column mapping the writer would use
-     and whether that is enough (canFile). */
-  async function getErxInbox({ limit = 5, table } = {}) {
-    if (!_localApi()) throw new Error('WinRx is not connected → Settings → WinRx & McKesson → WinRx Connection.');
-    const resp = await fetch(`${_localApi()}/getErxInbox`, {
-      method:  'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body:    JSON.stringify({ Limit: limit, TableOverride: table || undefined }),
-    });
-    const json = await resp.json().catch(() => ({}));
-    if (!resp.ok || !json.ok) throw new Error(json.error || `HTTP ${resp.status}`);
-    return json;
-  }
+  /* Hand one received fax to WinRx.
 
-  /* A fax with a PHN goes to ERX; a fax without one goes to the fax inbox.
-     The PHN is no longer required — "no patient yet" is a real state, and
-     refusing it here is what left arriving faxes sitting on the PC. */
-  async function pushFax({ sourcePath, phn, faxNumber, name, note, pages, dryRun, target } = {}) {
+     2.1.13, from the real system: WinMail watches its inbound fax folder and
+     writes its own inbox row on the next Refresh, so the POS puts the FILE
+     there and stops. The row it used to insert as well turned up as a second,
+     blank entry for the same fax.
+
+     No PHN any more. ERX was ruled out — it has no column that can
+     hold a file — and nothing else about where a fax goes depends on knowing
+     the patient, so asking for one only slowed the counter down. The patient
+     is assigned in WinMail, where the fax is. The source file is still
+     COPIED, never moved: the pharmacy's own fax stays where it arrived.
+
+     `fax_inbox_write_row` is the escape hatch for an install whose WinMail
+     does NOT watch its folder: then the POS writes the row itself, over the
+     SQL route, exactly as 2.1.12 did. */
+  async function pushFax({ sourcePath, faxNumber, name, note, pages, dryRun, phn } = {}) {
     if (!sourcePath) throw new Error('No fax file chosen');
-    if (!_localApi()) throw new Error('WinRx is not connected → Settings → WinRx & McKesson → WinRx Connection.');
 
-    const cleanPhn = String(phn == null ? '' : phn).trim();
-    const where    = (target === 'erx' || target === 'winmail') ? target : (cleanPhn ? 'erx' : 'winmail');
-
-    // Blank folder = the feature is off, exactly like winrx_pdf_folder. ERX
-    // may use a folder of its own; blank means "the same one".
+    // Blank folder = the feature is off, exactly like winrx_pdf_folder.
     const faxFolder = String(await Config.get('winrx_fax_folder') || '').trim();
-    const erxFolder = String(await Config.get('winrx_erx_folder') || '').trim();
-    if (!faxFolder && !(where === 'erx' && erxFolder)) {
-      return { ok: false, skipped: true, target: where,
-               error: 'No WinRx fax folder set — nothing was filed. Settings → WinRx & McKesson → WinRx Inbound Fax.' };
+    if (!faxFolder) {
+      return { ok: false, skipped: true,
+               error: 'No WinRx fax folder set — nothing was sent. Settings → WinRx & McKesson → WinRx Inbound Fax.' };
     }
+    const writeRow = String(await Config.get('fax_inbox_write_row') || '') === 'true';
+
+    if (!writeRow) {
+      if (!window.electronAPI || !window.electronAPI.copyFaxFile) {
+        return { ok: false, error: 'Sending faxes to WinRx needs the desktop app.' };
+      }
+      if (dryRun) {
+        return { ok: true, dryRun: true, importedByWinRx: true, wouldCopyTo: faxFolder,
+                 note: 'The file would be copied into the WinRx fax folder. WinRx lists it itself on Refresh.' };
+      }
+      const copied = await window.electronAPI.copyFaxFile({ sourcePath, destFolder: faxFolder });
+      if (!copied || !copied.ok) return { ...(copied || {}), ok: false };
+      const out = { ok: true, importedByWinRx: true, table: 'WinRx fax inbox',
+                    file: copied.file, stored: copied.stored };
+      _recordFaxPush({ sourcePath, json: out, phn: '' });
+      return out;
+    }
+
+    if (!_localApi()) throw new Error('WinRx is not connected → Settings → WinRx & McKesson → WinRx Connection.');
 
     const resp = await fetch(`${_localApi()}/pushFax`, {
       method:  'POST',
       headers: { 'Content-Type': 'application/json' },
       body:    JSON.stringify({
-        SourcePath:       sourcePath,
-        FaxFolder:        faxFolder,
-        ErxFolder:        erxFolder || undefined,
-        Target:           where,
-        PHN:              cleanPhn  || undefined,
-        FaxNumber:        faxNumber || undefined,
-        Name:             name      || undefined,
-        Note:             note      || undefined,
-        Pages:            pages     || undefined,
-        TableOverride:    (await Config.get('fax_table_name')) || undefined,
-        ErxTableOverride: (await Config.get('erx_table_name')) || undefined,
-        DryRun:           dryRun === true || undefined,
+        SourcePath:    sourcePath,
+        FaxFolder:     faxFolder,
+        PHN:           (phn && String(phn).trim()) || undefined,
+        FaxNumber:     faxNumber || undefined,
+        Name:          name      || undefined,
+        Note:          note      || undefined,
+        Pages:         pages     || undefined,
+        TableOverride: (await Config.get('fax_table_name')) || undefined,
+        DryRun:        dryRun === true || undefined,
       }),
     });
     const json = await resp.json().catch(() => ({}));
     if (!resp.ok) throw new Error(json.error || `HTTP ${resp.status}`);
 
-    /* Record what we filed. WinRx's own row knows the file it ended up with,
-       not the file it came from, so this is the only place that can answer
-       "has this arriving fax already been pushed?" — which is what stops the
-       same fax being filed to a patient twice. A dry run records nothing. */
-    if (json.ok && !json.dryRun && !dryRun) {
-      try {
-        const who = (typeof Auth !== 'undefined' && Auth.current && Auth.current()) || null;
-        DB.addFaxPush({
-          source_name:   String(sourcePath).split(/[\\/]/).pop(),
-          source_path:   sourcePath,
-          stored_name:   json.stored || null,
-          winrx_table:   json.table  || null,
-          phn:           (json.patient && json.patient.phn)   || cleanPhn || null,
-          patient_label: (json.patient && json.patient.label) || null,
-          staff_name:    who ? who.name : null,
-        });
-      } catch (e) { console.warn('pushFax: filed, but not recorded locally:', e.message); }
-    }
+    if (!json.dryRun && !dryRun) _recordFaxPush({ sourcePath, json, phn });
     return json;
+  }
+
+  /* Record what we filed. WinRx's own row knows the file it ended up with, not
+     the file it came from, so this is the only place that can answer "has this
+     arriving fax already been pushed?" — which is what stops the same fax
+     going across twice by accident. A dry run records nothing, and a failure
+     to record must never undo a fax WinRx has already taken. */
+  function _recordFaxPush({ sourcePath, json, phn }) {
+    if (!json || !json.ok) return;
+    try {
+      const who = (typeof Auth !== 'undefined' && Auth.current && Auth.current()) || null;
+      DB.addFaxPush({
+        source_name:   String(sourcePath).split(/[\\/]/).pop(),
+        source_path:   sourcePath,
+        stored_name:   json.stored || null,
+        winrx_table:   json.table  || null,
+        phn:           (json.patient && json.patient.phn)   || phn || null,
+        patient_label: (json.patient && json.patient.label) || null,
+        staff_name:    who ? who.name : null,
+      });
+    } catch (e) { console.warn('pushFax: filed, but not recorded locally:', e.message); }
   }
 
   /* ── Narcotic inventory (2.1.3) ────────────────────────────────────────
@@ -547,7 +554,7 @@ const PharmacyDashboardAPI = (() => {
 
   return { getPatient, getPatients, getPatientProfile, getAllBilled, getPatientBilled, getAllBilledByRx, getRxOwners,
            getRxTx, getDrug, saveDocument, checkDocumentFiling, savePdfToFolder, ping, getPharmacyInfo,
-           getFaxInbox, getErxInbox, pushFax,
+           getFaxInbox, pushFax,
            getNarcoticDispenses, getDrugCandidates };
   // v10: dedicated POS worker; POST + JSON body; X-POS-Key auth; PHARMACY_ID in body
 })();

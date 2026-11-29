@@ -57,6 +57,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
 
   // Incoming faxes waiting in the pharmacy's fax folder (read-only listing).
   listFaxFiles: (params) => ipcRenderer.invoke('list-fax-files', params),
+  // Copy a fax into WinRx's inbound folder and let WinMail import it itself (2.1.13).
+  copyFaxFile: (params) => ipcRenderer.invoke('copy-fax-file', params),
 
   /** Open a folder in File Explorer (folders only, never files) — returns { ok, error? } */
   openFolder: (folderPath) => ipcRenderer.invoke('open-folder', folderPath),

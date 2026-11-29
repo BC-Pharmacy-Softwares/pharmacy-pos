@@ -60,6 +60,42 @@
 ### DOCTOR / ERX — prescriber & e-prescribing
 `DOCTOR.DRFAX` (prescriber fax) · `ERX.XFAX` (eRx fax).
 
+#### ERX — the real column list, read off this pharmacy's database (2026-11-29, v2.1.13)
+
+Read with Settings → WinRx & McKesson → WinRx Inbound Fax → *Check e-prescribing
+inbox (ERX)*. This is **this install's** actual schema, not third-party notes:
+
+```
+XNUM, XBR, XID, XSUPPLY, XPERIOD, XREFILLS, XQTY, XDRUG, XSIG, XDIN, XDEA,
+XDRSURNAME, XDRGIVEN, XCOLL, XDATE, XSTATUS, XPHN, XSURNAME, XGIVEN, XSTREET1,
+XSTREET2, XCITY, XPROV, XPC, XCTRY, XNOSUB, XRETADDR, XSEX, XBIRTH, XEXTERNALID,
+XNOTE, XHOME, XRB, XAREA, XPHONE, XENDDATE, XPRN, XSTAT, XORIGRX, XKEY,
+AddDatetime, AddUsername, UpdateUsername, UpdateDatetime, XPKG, XADAPT, XFREQ,
+XCREATED, XORIGERX, XMSG1, XMSG2, XMSG3, XALLERGY, XSITE, XROUTE, XADMIN, XCELL,
+XEMAIL, XPLANS, XPRICE, XADMNO, XUSERNOTE, XAIG, XSOURCE, XFAX, XRECORDINUSE,
+XPRIORITY, XDRFISRTTXID, XDRFISRTMEDID, XCONDITION, XAssignToERxUser, XPickUp,
+XFREQCODE, XINDICATIONCODE, XDOSEUNIT, XMAXQTY, XMMI, XCSC, XFOLIO, XDOSE,
+XDISPENSED, XDETAIL, XASSIGNEDUSER, XDEVICE
+```
+
+**There is NO filename, path, image or blob column.** ERX is a *structured
+prescription*: drug (`XDRUG`, `XDIN`), directions (`XSIG`, `XDOSE`, `XROUTE`,
+`XFREQ`), quantity and refills (`XQTY`, `XREFILLS`, `XSUPPLY`), prescriber
+(`XDRSURNAME`, `XDRGIVEN`, `XDEA`), patient (`XPHN`, `XSURNAME`, `XGIVEN`,
+address, `XBIRTH`), workflow (`XSTATUS`, `XPRIORITY`, `XASSIGNEDUSER`,
+`XAssignToERxUser`, `XPICKUP`). `XFAX` is the sender's fax **number**, and
+`XSOURCE` marks where the entry came from.
+
+**So a scanned fax cannot be filed into ERX** — there is nowhere to put the PDF.
+This is the evidence behind gotcha 17. 2.1.12 built a writer that resolved these
+columns and refused when it found no file column; 2.1.13 **deleted** it, because
+a writer that can only ever refuse is a dead end. A faxed prescription is worked
+the other way round: the image lands in the fax inbox (WinMail imports it from
+the folder itself) and a human creates the ERX or Rx entry from it.
+
+Re-check this after a WinRx upgrade with the existing `/schema-search` route —
+do not rebuild a writer on a guess.
+
 ---
 
 ## 2. WinRx fax subsystem (SRFax-based)

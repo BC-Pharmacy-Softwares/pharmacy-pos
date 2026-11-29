@@ -48,7 +48,7 @@ is a Mac (this repo). **Claude cannot run the app** — the user tests on Window
 - **Must stay in sync with** `electron-app/package.json` `"version"` (that names the installer `.exe`).
 - Shown in-app on the **login screen** and **Settings top-right**.
 - Scheme: `MAJOR.MINOR.PATCH`. Most builds = PATCH bump.
-- **Current version: 2.1.12**
+- **Current version: 2.1.13**
 - When making a build, bump both files and note it in the Work Log below.
 
 ---
@@ -191,37 +191,45 @@ pharmacy-pos/
     `sqlPool.request()` MUST be added to `SQL_ROUTES` — `tests/sql-pool.test.js` fails if it is not.
 
 17. **WinRx keeps inbound FAXES the same way it keeps documents — a file plus a row that names it —
-    and `ERX` is a different inbox, chosen by whether a patient is named (2.1.12).** `ERX` is the
-    **e-prescribing** inbox (structured prescription data; only `XFAX` and `XSOURCE` are known of it,
-    and **`XFAX` is a fax NUMBER, not a file** — the reference groups it with `DOCTOR.DRFAX`,
-    `RX.RXDRFAX`, `PHARMACIES.FAX`). A fax with **no patient** belongs in **`WINMAIL_RECEIVED`**, whose
-    columns are listed in `docs/data-mapping-reference.md` §2.
-    **2.1.12 routes on the PHN, at the owner's request:** PHN entered → `ERX`, filed against that
-    patient; PHN blank → `WINMAIL_RECEIVED`, to be assigned in WinRx. Nothing about ERX is named in
-    code — the table and every column come from `INFORMATION_SCHEMA` and are matched by ROLE, the file
-    column must be a TEXT column and can never be the fax-number one, and if ERX has no file column or
-    no patient column the push **REFUSES and prints the real column list** rather than filing a fax
-    that cannot be opened (re-routing it silently would be this project's own silent-success trap).
-    `/getErxInbox` is the read-only inspector that settles the mapping off a real row — **nothing on
-    the ERX side has ever run against a real ERX.** Those notes are the owner's, not the
-    vendor's, so nothing in `main.js` assumes a column name — the fax table and its columns are
+    and WinMail WRITES THAT ROW ITSELF. The POS must only hand over the file.** Observed on the real
+    system (2.1.13): the POS copied a fax into WinRx's fax folder **and** inserted a
+    `WINMAIL_RECEIVED` row; WinMail watches that folder and wrote its own row on the next Refresh,
+    so **one fax appeared twice** — and the POS's row displayed blank while WinMail's opened the PDF.
+    So the push is now the `copy-fax-file` IPC: copy the file in, write nothing, let WinMail list it.
+    No SQL, and deliberately **not** in `SQL_ROUTES`, so a fax still gets across when WinRx's SQL
+    Server is down — the same reason `/save-pdf-file` is kept out of it. The source is **copied,
+    never moved**. Config `fax_inbox_write_row` restores row-writing for an install whose WinMail
+    does not watch its folder, and `/pushFax` exists only for that. **On THIS install the hatch is
+    known-broken** — our row rendered blank beside WinMail's working one — so it is a fallback for
+    somewhere else, not a fix to try here. The owner was offered its deletion and kept it.
+    **`ERX` IS NOT A FAX TRAY AND CANNOT BE MADE ONE.** Read off this pharmacy's database on
+    2026-11-29: its ~80 columns are a structured prescription (`XDRUG`, `XDIN`, `XSIG`, `XDOSE`,
+    `XROUTE`, `XFREQ`, `XQTY`, `XREFILLS`, `XDRSURNAME`, `XPHN`, `XSTATUS`, `XASSIGNEDUSER`) with
+    **no filename, path, image or blob column anywhere**, and **`XFAX` is the sender's fax NUMBER**,
+    not a file. The full list is in `docs/data-mapping-reference.md` §1. 2.1.12 routed faxes with a
+    PHN there and refused when it found no file column; 2.1.13 deleted that code — a writer that can
+    only refuse is a dead end. **A faxed prescription is worked the other way round:** the image
+    lands in the fax inbox and a human creates the ERX entry from it. Re-check after a WinRx upgrade
+    with `/schema-search`; do not rebuild a writer on a guess.
+    A fax therefore needs **no patient**: the POS cannot know whose an arriving file is, and it is
+    assigned in WinMail where the fax already is.
+    Everything below is about `/pushFax`, the escape hatch. Those column notes are the owner's, not
+    the vendor's, so nothing in `main.js` assumes a column name — the fax table and its columns are
     resolved from `INFORMATION_SCHEMA`, and **whether the filename column holds a bare name or a full
     path is read off the newest existing row** (`_faxNameShape`), never guessed. Two traps: the table
     has BOTH `FILENAME` (the file) and `NAME` (the sender) — swapping them files the fax under a
     person's name; and `EntryDate` is **varchar(20)**, so ordering by it sorts text and writing a
     `Date` into it is a conversion error (`_faxDateValue` branches on the real column type).
-    A fax is **never** filed without a patient: `/pushFax` resolves the PHN against `PATIENT` and
-    confirms it exists *before a byte is copied*. **This install connects as an ADMIN login
-    (`oatwin`), not the read-only `pos_user` of `SQL-SETUP.md`, so no GRANT is needed here** — and
-    that also means a POS bug can write anywhere in WinRx, which is how 2.1.10 managed to take
-    WinMail down.
+    **This install connects as an ADMIN login (`oatwin`), not the read-only `pos_user` of
+    `SQL-SETUP.md`, so no GRANT is needed here** — and that also means a POS bug can write anywhere
+    in WinRx, which is how 2.1.10 managed to take WinMail down.
     **NEVER leave a text column NULL in a WinRx table.** WinRx's own screens are VB/WinForms and read
     columns with `Conversions.ToString()`, which throws `InvalidCastException: 'DBNull' to 'String'`
     on the first null — killing the whole screen before it paints, not just that row. 2.1.10 filled
     only the columns it mapped and left `SRFAXID`, `SRFAXFILENAME` and `FAXNUM` null; **one POS row
     took WinMail's Fax Inbox tab down on load** (`DisplayInbox`, `frmMain.cs:1473`). WinRx's own
     writer always populates them, so it never null-checks. Any row we insert must look structurally
-    like one of WinRx's: `/pushFax` now writes `''` into every writable text column
+    like one of WinRx's: `/pushFax` writes `''` into every writable text column
     (`_faxIsWritableText`), skipping identity and computed columns. **`/saveDocument` inserts into
     `DOCUMENTS` the same partial way and has not been audited for this.**
     **Do NOT add `/save-pdf-file` to `SQL_ROUTES`** — it only writes a file, and putting it behind
@@ -306,7 +314,76 @@ pharmacy-pos/
 
 ## Work Log (newest first — append new entries here)
 
-### 2.1.12 — (current)
+### 2.1.13 — (current)
+**Tested on the real system. The fax push was doing two things, and the second one was the bug.**
+⚠ `main.js` + `preload.js` changed → **REBUILD REQUIRED.**
+
+- **THE BUG, in the owner's words: *"when we push through our POS, it pushes into winrx AND into
+  winrx fax folder. Now as the same file is in the fax folder of winrx, when we refresh within
+  winrx, the same file appears twice."*** Both halves of the push were working; together they were
+  wrong. The POS inserted a `WINMAIL_RECEIVED` row **and** copied the file into WinRx's fax folder —
+  and **WinMail watches that folder and writes its own row on Refresh**. One fax, two entries. The
+  screenshots show it: our row at 00:37:39 (`From` = test.pdf, *"Incoming fax — no patient assigned
+  yet"*, our own `Message` text), and WinMail's at 00:38:00 (*"New fax received"*, the yellow *New
+  faxes received: 1* banner) — and ours displayed **blank** while WinMail's opened the PDF.
+  **I misread this twice before getting it right** (first as a filename-shape fault, then as two
+  files on disk); it is two ROWS, from two writers.
+- **FIX — hand over the file and stop.** New **`copy-fax-file` IPC**: copy into the fax folder, no
+  SQL, no row. WinMail does the listing, and it writes a better row than we can. Deliberately NOT in
+  `SQL_ROUTES`, so a fax still gets across when WinRx's SQL Server is down (the reasoning that keeps
+  `/save-pdf-file` out of it, gotcha 17). **The source file is still copied, never moved** — the
+  pharmacy's own fax stays where it arrived. Config **`fax_inbox_write_row`** (default off) restores
+  row-writing for an install whose WinMail does not watch its folder. **I proposed deleting that
+  hatch and the owner chose to keep it**, so its label carries what we actually saw: on this system
+  switching it on is *expected* to list the fax twice with the POS's entry blank, it exists for a
+  different install, and turning it on puts the POS back to writing into the WinRx database — which
+  is how the Fax Inbox tab was brought down in 2.1.10. The saved-status line warns in red rather
+  than just confirming.
+  **Clean-up on this install:** our rows are the blank ones —
+  `DELETE FROM WINMAIL_RECEIVED WHERE Note = 'Filed by Pharmacy POS';` (also recognisable by
+  `FILENAME` starting `POSFAX`). WinMail's own rows for the same faxes are the good ones; leave them.
+- **ERX CANNOT HOLD A FAX — answered, and the code for it is deleted.** The owner pressed the new
+  *Check e-prescribing inbox* button and sent back the refusal with ERX's real column list, which is
+  the inspector and the refusal working as designed. ~80 columns, every one of them a structured
+  prescription — `XDRUG` `XDIN` `XSIG` `XDOSE` `XROUTE` `XFREQ` `XQTY` `XREFILLS` `XDRSURNAME`
+  `XPHN` `XSTATUS` `XASSIGNEDUSER` — and **no filename, path, image or blob column anywhere**;
+  `XFAX` is the sender's fax NUMBER. Saved to `docs/data-mapping-reference.md` §1, read off this
+  pharmacy's own database rather than third-party notes, and gotcha 17 records the answer.
+  So 2.1.12's *"PHN → ERX"* cannot be done: there is nowhere to put the PDF. **2.1.12 refused rather
+  than guessing, which is the one thing that went right** — a guessed row in WinRx's prescription
+  queue would have been far worse than a duplicate fax row.
+- **"there is no need of PHN then" — so it is gone, and so is the ERX code.** No PHN box, no patient
+  lookup, no *Goes to* column, no ERX folder or table setting, no `/getErxInbox`, no `_mapErxCols`.
+  A writer that can only ever refuse is a dead end of the 1.4.8 "Worker URL" kind; the finding is
+  recorded in the docs and a future check is `/schema-search`, which already exists. `/pushFax` is
+  back to one destination and is now the **escape hatch only**. The patient is assigned in WinMail,
+  where the fax already is.
+- **"we need an option to clear 'Pushed into WinRx' log"** — done. `DB.clearFaxPushes()` empties the
+  POS's own `fax_pushes` table and reports how many went; the button confirms first, says nothing is
+  removed from WinRx and no fax is un-filed, and warns that the ✓ *already sent* marker goes with it
+  — that marker is what stops the same fax going across twice, and a second copy now means a second
+  entry in WinMail. Audited as `FAX_LOG_CLEARED`. It touches no WinRx table.
+- **Also fixed while in there:** the page still said *"each box saves the moment you click out of
+  it"* after 2.1.9 moved the folders to Save Folders (the owner spotted it); the Fax page is renamed
+  **WinRx Inbound Fax** (owner's screenshot) in `SETTINGS_NAV`, in `SettingsLink`'s MAP and in every
+  "Settings → …" message in `main.js`, `pharmacy-dashboard.js` and `settings.js`, with a test that
+  fails if any message still names the old page (gotcha 11); and the inspector's **"Use this"**
+  folder button no longer assigns to `winrxEl`, the input 2.1.9 removed — a `ReferenceError`, so the
+  button did nothing at all.
+- **Tests — `tests/fax-inbox.test.js` 193** (was 134): the push copies and never inserts, never
+  reaches the SQL route, still works with WinRx SQL down, the source is only ever copied, the escape
+  hatch is a setting and is off by default, a dry run copies nothing, both paths record through one
+  helper, the IPC touches no database and never moves or deletes and is not behind the SQL
+  middleware; ERX's absence is pinned in all four files plus `SQL_ROUTES`, with its real column list
+  kept in the docs; and the clear-log guards. Older assertions were rewritten, not deleted — the
+  "listing never changes the folder" slice had swallowed the new copy handler, and the recording
+  guard moved into the helper.
+- **Still not verified on Windows:** the copy-only push itself. **First thing after installing:**
+  send one fax, then press Refresh in WinMail — there should be exactly **one** entry, and it should
+  open.
+- `?v=`: `version.js`(42), `db.js`(41), `pharmacy-dashboard.js`(29), `settings.js`(77).
+
+### 2.1.12
 **Four things the owner asked for, in one release.** ⚠ `main.js` changed → **REBUILD REQUIRED.**
 
 - **BUG — entering the narcotic PIN opened nothing.** Reported: *"when i enter PIN, it doesn't open

@@ -708,6 +708,18 @@ const DB = (() => {
 
   /* Newest first. One row per push, so a fax pushed twice shows twice —
      that is the point: it is how a double-filing is noticed. */
+  /* Clear the local "pushed into WinRx" log. This is the POS's own convenience
+     record of which ARRIVING file went where — WinRx keeps its own row either
+     way, and no regulatory record lives here — so it can be emptied. What is
+     lost is the ✓/×2 "already pushed" marker on the waiting list, which is the
+     only thing stopping the same fax being filed twice by accident, so the
+     caller confirms first. Returns how many rows went. */
+  function clearFaxPushes() {
+    const n = (get('SELECT COUNT(*) AS n FROM fax_pushes') || {}).n || 0;
+    run('DELETE FROM fax_pushes');
+    return n;
+  }
+
   function getFaxPushes({ limit = 200 } = {}) {
     const n = Math.min(Math.max(parseInt(limit, 10) || 200, 1), 1000);
     return all(`SELECT * FROM fax_pushes ORDER BY push_id DESC LIMIT ${n}`);
@@ -1735,7 +1747,7 @@ const DB = (() => {
     getArPosData, getTxnPaymentMix, getPatientsForAR, getArEntriesAll, addArEntry, getArEntries,
     getArManualPaid, getArEntryByReference, getArEntry, updateArEntry, deleteArEntry, getArWriteOffs,
     setPatientArAccount, getPatientByArAccount, getNextArAccountNo,
-    addFaxPush, getFaxPushes, getFaxPushIndex,
+    addFaxPush, getFaxPushes, getFaxPushIndex, clearFaxPushes,
     logEvent,
     openShift, closeShift, getActiveShift, getShiftHistory, getStaleShifts,
     recordCashMovement, getCashMovements, getShiftSummary,
