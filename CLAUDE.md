@@ -48,7 +48,7 @@ is a Mac (this repo). **Claude cannot run the app** — the user tests on Window
 - **Must stay in sync with** `electron-app/package.json` `"version"` (that names the installer `.exe`).
 - Shown in-app on the **login screen** and **Settings top-right**.
 - Scheme: `MAJOR.MINOR.PATCH`. Most builds = PATCH bump.
-- **Current version: 1.4.21**
+- **Current version: 1.4.22**
 - When making a build, bump both files and note it in the Work Log below.
 
 ---
@@ -226,7 +226,62 @@ pharmacy-pos/
 
 ## Work Log (newest first — append new entries here)
 
-### 1.4.21 — (current)
+### 1.4.22 — (current)
+**The owner found a WinRx table reference and shared it.** Cross-checking it against every query in
+`main.js` turned up two faults. **⚠ `main.js` changed → REBUILD REQUIRED.**
+Reference saved as **`docs/winrx-schema.md`** — with the caution that it is *not* vendor documentation
+(the `ERX` note about `XSOURCE='LLM'` gives it away as another integration's notes), it is partial
+(`TXNS`, and `REFILL.REQTY`/`RECOPAY`/`REREVDATE` — the backbone of AR — are missing from it), and
+column names should be confirmed with the live `/schema-search` route before being coded against.
+- **ROOT CAUSE — `/saveDocument` could never find WinRx's document table.** `_discoverDocTable()`
+  required a patient column containing `PANUM`, or named exactly `PHN`/`PATPHN`. WinRx's `DOCUMENTS`
+  table keys the patient as **`DTNUM`**, so it was never even a candidate — and naming it by hand
+  failed identically, because `_mapCols()` used the same rule, returned `phnCol: null`, and the route
+  answered *"No suitable document table found. Use Settings → Document Table"*.
+- **That setting did not exist.** `doc_table_name` is read in `pharmacy-dashboard.js:191` but **no field
+  anywhere in Settings ever wrote it** — the same dead-end class as the 1.4.8 "Worker URL". So the error
+  sent staff to a page that could not fix it. There is now a **Document table** field on
+  Settings → WinRx & McKesson → WinRx Connection (blank = detect automatically), with a
+  `SETTINGS_SEARCH` entry (gotcha 11); the error messages use the phrase already in `SettingsLink`'s
+  `MAP`, so they become links.
+- **The document column was matched by NAME** (`IMAGE`/`CONTENT`/`BODY`/`BLOB`/`TEXT`/`DATA`), which
+  `DOCUMENTS`' own column does not match either. Judged by **type** now — `image`/`varbinary`/`text`/
+  `ntext`, or `varchar(MAX)`/`>=1000` — with the name only breaking ties. A `varchar(2)` called
+  `DATAFLAG` can no longer be picked to hold a PDF.
+- **Honest errors.** "no such table" / "that table has no patient column (and here are its columns)" /
+  "nothing found" are now three different messages instead of one that blamed the setting.
+  `DOCUMENTS` is preferred by name, then any document-ish name, then by column fit. The INSERT also
+  de-duplicates its column list — one column matching two rules made SQL Server reject the whole insert.
+- **REFILL's FK to RX is now detected, not assumed.** The reference says it is `RERXNUM` **or**
+  `REFILLRXNUM` depending on the install. All five AR queries hard-coded `rf.RERXNUM`, and
+  `/getPatientProfile`'s only fallback covers the `DRUG` join — so on the other install every AR query
+  throws `Invalid column name` at once and the whole screen fails. New `REFILL-FK` block in `main.js`
+  resolves it **once per connection** from `INFORMATION_SCHEMA` (single-flight, so six concurrent
+  dashboard lookups make one query), falls back to `RERXNUM` if the login cannot read the schema, and
+  is cleared whenever a new pool is opened. The name is validated before interpolation.
+  **This install uses `RERXNUM` — behaviour here is unchanged.** It matters for a second site.
+- **Openings this reference opens up, NOT built:** `SUPPLIER.ACCT`/`CUSTNO` are the McKesson Account #
+  and Customer # of gotcha 1 (could be read instead of typed); `BRANCH.BRFEE`/`BRPERCENT`/`BRDOLLAR` +
+  `MARKUPS` (`PLID='CASH'`) are the pharmacy's cash pricing ladder, a real answer to 1.4.17's
+  "NO RETAIL PRICE SET"; `DRUG.DGUPC` is a barcode the POS cannot currently resolve;
+  `PATIENT.PATYPE` may mark the facility accounts deferred in 1.4.0. All listed in `docs/winrx-schema.md`.
+- **Tests — `node tests/winrx-schema.test.js` (54 assertions)**: both blocks lifted out of `main.js` and
+  run against a fake pool answering `INFORMATION_SCHEMA` from a schema fixture. Asserts the OLD rule
+  rejected `DOCUMENTS` (the regression this fixes), the full column map, preference order, a
+  differently-named table, type-vs-name scoring, all three override failures, that the table name is a
+  **parameter** and not interpolated, every FK spelling (including `REFILL.RXNUM` not being mistaken for
+  the FK), the schema-unreadable fallback, one query for six concurrent callers, and wiring: no query
+  hard-codes `RERXNUM`, every route reading `REFILL` resolves the column first, and the dead
+  "Settings → Document Table" message is gone.
+- **Not verified against real WinRx.** No SQL Server is reachable from the Mac, and the `DOCUMENTS`
+  layout comes from the owner's reference, not from this pharmacy's database. **First thing to check on
+  Windows:** a WinRx pickup document actually filing. If it errors, the message now names the table and
+  its columns — put the right one in the new Settings field. The POS still writes `DTTYPE = 'RCPT'`
+  while the reference says WinRx uses `FDA`/`FOD`; unknown which code a pickup receipt should carry, so
+  it was left alone.
+- `?v=`: `version.js`(27), `settings.js`(66).
+
+### 1.4.21
 **New brand icon.** Owner supplied the new logo (plum rounded square, gold **R**, white figure).
 **⚠ Icon is baked into the exe → REBUILD/RELEASE REQUIRED** — no JS logic changed, so nothing else moves.
 - **The artwork arrived on a WHITE background, not transparent.** Pasting it straight in would have put

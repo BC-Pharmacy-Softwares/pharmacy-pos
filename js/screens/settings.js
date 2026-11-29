@@ -111,6 +111,7 @@ const SETTINGS_SEARCH = [
   { t: 'Ask to print or email a receipt',   tab: 'printer', sel: '#sel-receipt-mode',  k: 'after sale receipt print email both none prompt automatic' },
 
   { t: 'WinRx database connection',         tab: 'sql', sel: '#sql-server',            k: 'sql server patients prescriptions rx' },
+  { t: 'WinRx patient document table',      tab: 'sql', sel: '#sql-doc-table',         k: 'documents pickup upload winrx table dtnum' },
   { t: 'McKesson username & password',      tab: 'mckesson', sel: '#mk-user',          k: 'pharmaclik login' },
   { t: 'McKesson Account # (orders)',       tab: 'mckesson', sel: '#mk-account',       k: 'pharmaclik ordering' },
   { t: 'McKesson Customer # (invoices & catalog)', tab: 'mckesson', sel: '#mk-customer', k: 'pharmaclik invoice' },
@@ -4572,7 +4573,8 @@ class SettingsScreen {
     }
 
     // Load current config
-    const cfg = await window.electronAPI.getSqlConfig();
+    const cfg      = await window.electronAPI.getSqlConfig();
+    const docTable = (await Config.get('doc_table_name')) || '';
 
     content.innerHTML = `
       <div class="settings-section">
@@ -4621,6 +4623,19 @@ class SettingsScreen {
         </div>
         <div id="sql-test-result" style="margin-top:10px;font-size:13px;display:none;
              padding:8px 12px;border-radius:6px;"></div>
+
+        <hr style="margin:20px 0;" />
+        <h3>Patient Documents</h3>
+        <p class="text-muted" style="font-size:13px;margin-bottom:12px;">
+          When a pickup document is filed back to WinRx the app finds the patient document
+          table on its own (normally <code>DOCUMENTS</code>). Only fill this in if saving a
+          document fails and the error names a different table.
+        </p>
+        <div class="form-group">
+          <label>Document table <span style="font-weight:400;color:var(--text-muted);">(leave blank to detect automatically)</span></label>
+          <input type="text" id="sql-doc-table" value="${docTable}" placeholder="DOCUMENTS" />
+          <small class="text-muted" id="sql-doc-table-status"></small>
+        </div>
 
         <hr style="margin:20px 0;" />
         <div class="alert alert-info" style="font-size:12px;">
@@ -4683,6 +4698,15 @@ class SettingsScreen {
         ? `✓ Connected — ${cfg.server} / ${cfg.database}`
         : `✗ Not connected — ${res.message}`;
       if (res.ok) Audit.configChange('SQL connection credentials updated');
+    });
+
+    const docTableEl = content.querySelector('#sql-doc-table');
+    docTableEl.addEventListener('change', async () => {
+      const v = docTableEl.value.trim();
+      await Config.set('doc_table_name', v);
+      content.querySelector('#sql-doc-table-status').textContent =
+        v ? `Saved — documents will be written to ${v}.` : 'Saved — the table will be detected automatically.';
+      Audit.configChange(`WinRx document table set to ${v || '(automatic)'}`);
     });
   }
 

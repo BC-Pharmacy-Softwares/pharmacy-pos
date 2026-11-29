@@ -293,6 +293,7 @@ function getSqlConfigPath() {
    live one), the last good config is remembered, and ensureSqlPool() brings a
    closed pool back before a request is answered.                           */
 let lastSqlConfig   = null;   // what the live pool was opened with
+let refillRxCol     = null;   // REFILL's FK to RX on THIS database (see REFILL-FK)
 let sqlReconnecting = null;   // single-flight: one reconnect at a time
 let sqlLastFailAt   = 0;      // when the last reconnect attempt failed
 const SQL_RETRY_COOLDOWN_MS = 5000;
@@ -320,6 +321,7 @@ async function connectSQL(configOverride) {
     try { await sqlPool.close(); } catch (_) {}
     sqlPool = null;
   }
+  refillRxCol = null;      // another server/database may name its columns differently
 
   let config = configOverride;
   if (!config) {
@@ -393,6 +395,55 @@ async function testSqlConnection(config) {
   }
 }
 /* SQL-POOL-END */
+
+/* REFILL-FK-BEGIN  (tests/winrx-schema.test.js extracts this block)
+
+   REFILL points at RX through RERXNUM here, but a WinRx schema note from the
+   owner says the column is named REFILLRXNUM on some installs and that an
+   integration has to detect which one is present. Every Accounts Receivable
+   query joins REFILL to RX, so with the other name all of them throw "Invalid
+   column name" at once — and /getPatientProfile's only fallback covers the
+   DRUG join, not the FK, so the whole AR screen would fail rather than lose a
+   drug name. Resolve the name once per connection and reuse it.            */
+const REFILL_RX_CANDIDATES = ['RERXNUM', 'REFILLRXNUM'];
+let refillFkResolving = null;        // single-flight, like ensureSqlPool()
+
+/* Only ever a name read out of INFORMATION_SCHEMA or the list above, but it is
+   interpolated into SQL, so it is checked rather than trusted. */
+function safeSqlName(name) {
+  return /^[A-Za-z_][A-Za-z0-9_]*$/.test(String(name || '')) ? String(name) : null;
+}
+
+async function refillRxColumn() {
+  if (refillRxCol) return refillRxCol;
+  if (!refillFkResolving) {
+    refillFkResolving = (async () => {
+      try {
+        const result = await sqlPool.request().query(`
+          SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS
+          WHERE TABLE_NAME = 'REFILL'
+        `);
+        const have = result.recordset.map(r => String(r.COLUMN_NAME || '').toUpperCase());
+        const hit  = REFILL_RX_CANDIDATES.find(c => have.includes(c))
+          // Neither known name: anything else that reads like an Rx number, so
+          // a third spelling is found instead of failing every AR query.
+          || have.find(n => n.endsWith('RXNUM') && n !== 'RXNUM');
+        refillRxCol = safeSqlName(hit) || REFILL_RX_CANDIDATES[0];
+        if (refillRxCol !== REFILL_RX_CANDIDATES[0]) {
+          console.log(`WinRx REFILL joins RX on ${refillRxCol} (not ${REFILL_RX_CANDIDATES[0]})`);
+        }
+      } catch (e) {
+        // A read-only login may not be able to read the schema. Assume the name
+        // this pharmacy uses rather than refusing to answer at all.
+        console.warn(`Could not read REFILL's columns, assuming ${REFILL_RX_CANDIDATES[0]}:`, e.message);
+        refillRxCol = REFILL_RX_CANDIDATES[0];
+      }
+    })().then(() => { refillFkResolving = null; });
+  }
+  await refillFkResolving;
+  return refillRxCol;
+}
+/* REFILL-FK-END */
 
 /* ------------------------------------------------------------------
    IPC handlers — called from Settings → SQL Connection tab
@@ -1097,6 +1148,7 @@ function addSqlRoutes(expressApp) {
       // (REREVDATE IS NULL). Also grab RECOPAY as a more accurate copay source.
       let fillRow = null;
       try {
+        const rfRx = await refillRxColumn();
         const r2b = await sqlPool.request()
           .input('rxnum', sql.Float, rxNum)
           .query(`
@@ -1105,7 +1157,7 @@ function addSqlRoutes(expressApp) {
               RECOPAY AS FILLCOPAY,
               REEFDATE
             FROM REFILL
-            WHERE RERXNUM = @rxnum AND REREVDATE IS NULL
+            WHERE ${rfRx} = @rxnum AND REREVDATE IS NULL
             ORDER BY REEFDATE DESC
           `);
         if (r2b.recordset.length) fillRow = r2b.recordset[0];
@@ -1225,6 +1277,7 @@ function addSqlRoutes(expressApp) {
     if (!PHN) return res.status(400).json({ error: 'PHN required' });
     const inclStopped = (Stopped || 'N').toUpperCase() === 'Y';
     try {
+      const rfRx = await refillRxColumn();
       // Pull from REFILL = actual BILLED/dispensed fills (not every Rx on file).
       // Gives the billed qty (REQTY), real copay (RECOPAY) and fill date (REEFDATE),
       // excluding reversed fills (REREVDATE IS NULL). Most recent first.
@@ -1234,7 +1287,7 @@ function addSqlRoutes(expressApp) {
           .input('phn', sql.VarChar, String(PHN))
           .query(`
             SELECT TOP 60
-              rf.RERXNUM            AS RXNUM,
+              rf.${rfRx}            AS RXNUM,
               r.RXPANUM             AS PHN,
               rf.REQTY              AS QTY,
               rf.RECOPAY            AS RECOPAY,
@@ -1244,7 +1297,7 @@ function addSqlRoutes(expressApp) {
               CAST(d.DGDIN AS BIGINT) AS DIN,
               d.DGDESC              AS DRUG
             FROM REFILL rf
-            JOIN RX r ON r.RXNUM = rf.RERXNUM
+            JOIN RX r ON r.RXNUM = rf.${rfRx}
             LEFT JOIN DRUG d ON d.DGDIN = r.RXDIN
             WHERE r.RXPANUM = @phn AND rf.REREVDATE IS NULL
             ORDER BY rf.REEFDATE DESC
@@ -1255,14 +1308,14 @@ function addSqlRoutes(expressApp) {
           .input('phn', sql.VarChar, String(PHN))
           .query(`
             SELECT TOP 60
-              rf.RERXNUM  AS RXNUM,
+              rf.${rfRx}  AS RXNUM,
               r.RXPANUM   AS PHN,
               rf.REQTY    AS QTY,
               rf.RECOPAY  AS RECOPAY,
               rf.REEFDATE AS REEFDATE,
               r.RXLIM     AS REFILL
             FROM REFILL rf
-            JOIN RX r ON r.RXNUM = rf.RERXNUM
+            JOIN RX r ON r.RXNUM = rf.${rfRx}
             WHERE r.RXPANUM = @phn AND rf.REREVDATE IS NULL
             ORDER BY rf.REEFDATE DESC
           `);
@@ -1296,6 +1349,7 @@ function addSqlRoutes(expressApp) {
   expressApp.post('/getAllBilled', async (req, res) => {
     const { Cutoff, AsOf } = req.body || {};
     try {
+      const rfRx  = await refillRxColumn();
       const reqst = sqlPool.request();
       reqst.input('cutoff', sql.Date, Cutoff ? new Date(Cutoff) : null);
       reqst.input('asof',   sql.Date, AsOf   ? new Date(AsOf)   : null);
@@ -1305,7 +1359,7 @@ function addSqlRoutes(expressApp) {
           COUNT(*)                AS Fills,
           SUM(rf.RECOPAY)         AS Billed
         FROM REFILL rf
-        JOIN RX r ON r.RXNUM = rf.RERXNUM
+        JOIN RX r ON r.RXNUM = rf.${rfRx}
         WHERE rf.REREVDATE IS NULL AND rf.RECOPAY > 0
           AND (@cutoff IS NULL OR rf.REEFDATE >= @cutoff)
           AND (@asof   IS NULL OR rf.REEFDATE <= @asof)
@@ -1334,15 +1388,16 @@ function addSqlRoutes(expressApp) {
     const { PHN, Cutoff, AsOf } = req.body || {};
     if (!PHN) return res.status(400).json({ error: 'PHN required' });
     try {
-      const phn = String(PHN).trim();
+      const phn  = String(PHN).trim();
+      const rfRx = await refillRxColumn();
       const fills = await sqlPool.request()
         .input('phn',    sql.VarChar, phn)
         .input('cutoff', sql.Date, Cutoff ? new Date(Cutoff) : null)
         .input('asof',   sql.Date, AsOf   ? new Date(AsOf)   : null)
         .query(`
-          SELECT rf.RERXNUM AS RXNUM, rf.RECOPAY AS RECOPAY, rf.REEFDATE AS REEFDATE
+          SELECT rf.${rfRx} AS RXNUM, rf.RECOPAY AS RECOPAY, rf.REEFDATE AS REEFDATE
           FROM REFILL rf
-          JOIN RX r ON r.RXNUM = rf.RERXNUM
+          JOIN RX r ON r.RXNUM = rf.${rfRx}
           WHERE r.RXPANUM = @phn AND rf.REREVDATE IS NULL AND rf.RECOPAY > 0
             AND (@cutoff IS NULL OR rf.REEFDATE >= @cutoff)
             AND (@asof   IS NULL OR rf.REEFDATE <= @asof)
@@ -1369,18 +1424,19 @@ function addSqlRoutes(expressApp) {
   expressApp.post('/getAllBilledByRx', async (req, res) => {
     const { Cutoff, AsOf } = req.body || {};
     try {
+      const rfRx = await refillRxColumn();
       const result = await sqlPool.request()
         .input('cutoff', sql.Date, Cutoff ? new Date(Cutoff) : null)
         .input('asof',   sql.Date, AsOf   ? new Date(AsOf)   : null)
         .query(`
-          SELECT LTRIM(RTRIM(r.RXPANUM)) AS PHN, rf.RERXNUM AS RXNUM,
+          SELECT LTRIM(RTRIM(r.RXPANUM)) AS PHN, rf.${rfRx} AS RXNUM,
                  COUNT(*) AS Fills, SUM(rf.RECOPAY) AS Billed, MIN(rf.REEFDATE) AS FirstFill
           FROM REFILL rf
-          JOIN RX r ON r.RXNUM = rf.RERXNUM
+          JOIN RX r ON r.RXNUM = rf.${rfRx}
           WHERE rf.REREVDATE IS NULL AND rf.RECOPAY > 0
             AND (@cutoff IS NULL OR rf.REEFDATE >= @cutoff)
             AND (@asof   IS NULL OR rf.REEFDATE <= @asof)
-          GROUP BY LTRIM(RTRIM(r.RXPANUM)), rf.RERXNUM
+          GROUP BY LTRIM(RTRIM(r.RXPANUM)), rf.${rfRx}
         `);
       res.json(result.recordset.map(r => ({
         PHN: String(r.PHN || '').trim(), RXNUM: String(r.RXNUM),
@@ -1469,23 +1525,70 @@ function addSqlRoutes(expressApp) {
     }
   });
 
-  /* _discoverDocTable — search ALL tables for one with PHN + large image/text column.
-     Returns tableInfo object or null. Also returns candidateList for UI display. */
-  async function _discoverDocTable(overrideName) {
-    // If caller supplied a specific table name, use it directly (skip discovery)
-    if (overrideName) {
-      const result = await sqlPool.request().query(`
-        SELECT COLUMN_NAME, DATA_TYPE FROM INFORMATION_SCHEMA.COLUMNS
-        WHERE TABLE_NAME = '${overrideName.replace(/'/g,'')}'
+  /* DOC-TABLE-BEGIN  (tests/winrx-schema.test.js extracts this block)
+
+     Find the WinRx table that holds patient documents.
+
+     This could never find the real one. WinRx's table is DOCUMENTS and it keys
+     the patient as DTNUM, but the rule here only accepted a column containing
+     PANUM or named exactly PHN / PATPHN — so DOCUMENTS was not even a
+     candidate. Naming it by hand did not help either: _mapCols() resolved
+     phnCol with the same rule, returned null, and the route answered "No
+     suitable document table found", pointing at a setting that could not fix
+     it. The document column was matched by NAME too (IMAGE/CONTENT/BODY/…),
+     which DOCUMENTS' own column does not match; it is judged by TYPE now, with
+     the name only breaking ties.                                           */
+  const DOC_TABLE_NAME = 'DOCUMENTS';     // WinRx's own — preferred when present
+  const DOC_KEYWORDS   = ['DOC','NOTE','ATTACH','RECEIPT','CONSULT','COUNSEL','LOG','FILE'];
+  const DOC_BLOB_TYPES = new Set(['image','varbinary','text','ntext']);
+  const DOC_NAME_HINTS = ['IMAGE','CONTENT','BODY','BLOB','DOC','DATA','TEXT','NOTE','FILE'];
+
+  /* A patient key: PANUM (PATIENT), DTNUM (DOCUMENTS), or anything named …PHN… */
+  function _isPhnCol(name) {
+    const n = String(name || '').toUpperCase();
+    return n.includes('PANUM') || n.includes('PHN') || n === 'DTNUM';
+  }
+
+  /* Could this column hold a base64 document? 0 = no. */
+  function _docColScore(c) {
+    const type = String(c.type || '').toLowerCase();
+    const name = String(c.col  || '').toUpperCase();
+    let score;
+    if (DOC_BLOB_TYPES.has(type)) score = 100;
+    else if ((type === 'varchar' || type === 'nvarchar') &&
+             (Number(c.max) === -1 || Number(c.max) >= 1000)) score = 60;   // (max), or long
+    else return 0;                                     // too small for a document
+    if (DOC_NAME_HINTS.some(k => name.includes(k))) score += 10;
+    return score;
+  }
+
+  async function _docTableColumns(name) {
+    const result = await sqlPool.request()
+      .input('tbl', sql.VarChar, String(name))
+      .query(`
+        SELECT COLUMN_NAME, DATA_TYPE, CHARACTER_MAXIMUM_LENGTH
+        FROM INFORMATION_SCHEMA.COLUMNS
+        WHERE TABLE_NAME = @tbl
         ORDER BY ORDINAL_POSITION
       `);
-      const cols = result.recordset.map(r => ({ col: r.COLUMN_NAME, type: r.DATA_TYPE }));
-      return { tableInfo: _mapCols(overrideName, cols), candidates: [] };
+    return result.recordset.map(r => ({
+      col: r.COLUMN_NAME, type: r.DATA_TYPE, max: r.CHARACTER_MAXIMUM_LENGTH,
+    }));
+  }
+
+  /* Returns { tableInfo, candidates } — tableInfo is null when nothing fits.
+     `cols` comes back for an override so the error can say what is missing. */
+  async function _discoverDocTable(overrideName) {
+    // Caller named a table (Settings -> WinRx Connection): use exactly that one.
+    if (overrideName) {
+      const cols = await _docTableColumns(overrideName);
+      return { tableInfo: cols.length ? _mapCols(overrideName, cols) : null, candidates: [], cols };
     }
 
-    // Broad search — all base tables that have BOTH a PHN-like column AND a large text/image column
+    // Every base table that has BOTH a patient column AND a column big enough
+    // to hold a document.
     const schema = await sqlPool.request().query(`
-      SELECT c.TABLE_NAME, c.COLUMN_NAME, c.DATA_TYPE
+      SELECT c.TABLE_NAME, c.COLUMN_NAME, c.DATA_TYPE, c.CHARACTER_MAXIMUM_LENGTH
       FROM INFORMATION_SCHEMA.COLUMNS c
       JOIN INFORMATION_SCHEMA.TABLES t
         ON t.TABLE_NAME = c.TABLE_NAME AND t.TABLE_TYPE = 'BASE TABLE'
@@ -1495,29 +1598,23 @@ function addSqlRoutes(expressApp) {
     const tables = {};
     for (const row of schema.recordset) {
       if (!tables[row.TABLE_NAME]) tables[row.TABLE_NAME] = [];
-      tables[row.TABLE_NAME].push({ col: row.COLUMN_NAME, type: row.DATA_TYPE });
+      tables[row.TABLE_NAME].push({
+        col: row.COLUMN_NAME, type: row.DATA_TYPE, max: row.CHARACTER_MAXIMUM_LENGTH,
+      });
     }
 
-    const IMAGE_TYPES = new Set(['text','ntext','varchar','nvarchar','image','varbinary']);
     const candidates = [];
-
     for (const [tbl, cols] of Object.entries(tables)) {
-      const names = cols.map(c => c.col.toUpperCase());
-      const hasPhn   = names.some(n => n.includes('PANUM') || n === 'PHN' || n === 'PATPHN');
-      const hasImage = cols.some(c => IMAGE_TYPES.has(c.type.toLowerCase()) &&
-        (c.col.toUpperCase().includes('IMAGE') || c.col.toUpperCase().includes('TEXT') ||
-         c.col.toUpperCase().includes('CONTENT') || c.col.toUpperCase().includes('DATA') ||
-         c.col.toUpperCase().includes('BODY') || c.col.toUpperCase().includes('BLOB')));
-      if (hasPhn && hasImage) candidates.push({ tbl, cols });
+      const hasPhn = cols.some(c => _isPhnCol(c.col));
+      const best   = cols.reduce((m, c) => Math.max(m, _docColScore(c)), 0);
+      if (hasPhn && best > 0) candidates.push({ tbl, cols, score: best });
     }
 
-    // Prefer tables whose name suggests documents
-    const DOC_KEYWORDS = ['DOC','NOTE','ATTACH','RECEIPT','CONSULT','COUNSEL','LOG','FILE'];
-    candidates.sort((a, b) => {
-      const aScore = DOC_KEYWORDS.some(k => a.tbl.toUpperCase().includes(k)) ? 0 : 1;
-      const bScore = DOC_KEYWORDS.some(k => b.tbl.toUpperCase().includes(k)) ? 0 : 1;
-      return aScore - bScore;
-    });
+    // DOCUMENTS first, then anything else that reads like a document table,
+    // then by how well its best column suits a document.
+    const tier = t => t.toUpperCase() === DOC_TABLE_NAME ? 0
+      : (DOC_KEYWORDS.some(k => t.toUpperCase().includes(k)) ? 1 : 2);
+    candidates.sort((a, b) => tier(a.tbl) - tier(b.tbl) || b.score - a.score);
 
     const tableInfo = candidates.length ? _mapCols(candidates[0].tbl, candidates[0].cols) : null;
     return { tableInfo, candidates: candidates.map(c => c.tbl) };
@@ -1525,16 +1622,19 @@ function addSqlRoutes(expressApp) {
 
   function _mapCols(tbl, cols) {
     const find = (...keys) => cols.find(c => keys.some(k => c.col.toUpperCase().includes(k)))?.col || null;
+    const image = cols.filter(c => _docColScore(c) > 0)
+                      .sort((a, b) => _docColScore(b) - _docColScore(a))[0];
     return {
       tbl,
-      phnCol:   find('PANUM','PHN'),
-      imageCol: find('IMAGE','CONTENT','BODY','BLOB','TEXT','DATA'),
+      phnCol:   (cols.find(c => _isPhnCol(c.col)) || {}).col || null,
+      imageCol: image ? image.col : null,
       typeCol:  find('TYPE'),
       dateCol:  find('DATE'),
       descCol:  find('DESC','NAME','TITLE'),
       userCol:  find('USER','STAFF','TECH'),
     };
   }
+  /* DOC-TABLE-END */
 
   /* /saveDocument — insert a receipt PDF into the WinRx patient document table. */
   expressApp.post('/saveDocument', async (req, res) => {
@@ -1550,30 +1650,53 @@ function addSqlRoutes(expressApp) {
 
     let tableInfo = null;
     let candidates = [];
+    let overrideCols = null;
     try {
-      const found = await _discoverDocTable(TableOverride || null);
-      tableInfo  = found.tableInfo;
-      candidates = found.candidates;
+      const found  = await _discoverDocTable(TableOverride || null);
+      tableInfo    = found.tableInfo;
+      candidates   = found.candidates;
+      overrideCols = found.cols || null;
     } catch (schemaErr) {
       return res.status(500).json({ ok: false, error: `Schema discovery failed: ${schemaErr.message}`, candidates: [] });
     }
 
     if (!tableInfo || !tableInfo.phnCol || !tableInfo.imageCol) {
-      return res.status(500).json({
-        ok: false,
-        error: `No suitable document table found. Use Settings → Document Table to pick the correct table.`,
-        candidates,
-      });
+      // Say which of the two it is. The old message blamed the setting even
+      // when the setting was right, and named a page that had no such field.
+      const where = 'Settings → WinRx & McKesson → WinRx Connection';
+      let error;
+      if (TableOverride && !tableInfo) {
+        error = `WinRx has no table called "${TableOverride}". Clear or correct the document table in ${where}.`;
+      } else if (TableOverride) {
+        const missing = [
+          !tableInfo.phnCol   && 'a patient column (PANUM, DTNUM or …PHN)',
+          !tableInfo.imageCol && 'a column big enough to hold the document',
+        ].filter(Boolean).join(', and ');
+        error = `Table "${TableOverride}" has no ${missing}. Pick another in ${where}` +
+                (overrideCols && overrideCols.length
+                  ? ` — its columns are: ${overrideCols.map(c => c.col).join(', ')}.` : '.');
+      } else {
+        error = `No patient document table found in WinRx (looked for ${DOC_TABLE_NAME}, then any ` +
+                `table with a patient column and a document column). Name it in ${where}.`;
+      }
+      return res.status(500).json({ ok: false, error, candidates });
     }
 
     try {
       const { tbl, phnCol, imageCol, typeCol, dateCol, descCol, userCol } = tableInfo;
       const insertCols = [phnCol, imageCol];
       const insertVals = ['@phn', '@image'];
-      if (typeCol) { insertCols.push(typeCol); insertVals.push('@docType'); }
-      if (dateCol) { insertCols.push(dateCol); insertVals.push('@docDate'); }
-      if (descCol) { insertCols.push(descCol); insertVals.push('@desc'); }
-      if (userCol) { insertCols.push(userCol); insertVals.push('@userId'); }
+      // One column can match two rules (a 'DOCTYPE' that is also the biggest
+      // text column); listing it twice makes SQL Server reject the INSERT.
+      const add = (col, val) => {
+        if (col && !insertCols.some(c => c.toUpperCase() === col.toUpperCase())) {
+          insertCols.push(col); insertVals.push(val);
+        }
+      };
+      add(typeCol, '@docType');
+      add(dateCol, '@docDate');
+      add(descCol, '@desc');
+      add(userCol, '@userId');
 
       const request = sqlPool.request();
       request.input('phn',     sql.VarChar(20),      phn);
