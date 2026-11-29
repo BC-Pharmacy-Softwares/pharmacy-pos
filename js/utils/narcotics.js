@@ -496,17 +496,29 @@ const Narcotics = (() => {
     const have = new Set(db.narcDrugs({ activeOnly: false }).map(d => normDin(d.din)).filter(Boolean));
 
     const res = await api.getDrugCandidates({ Days: days });
+    /* The route filters to the schedule codes; this is the second line of
+       defence, so a route that answered unfiltered cannot quietly put ordinary
+       stock in front of a pharmacist as a narcotic suggestion. */
+    const CODES = (res.codes && res.codes.length ? res.codes : ['N', 'C'])
+      .map(c => String(c).toUpperCase());
+    const code = (d) => String(d.ScheduleFlag == null ? '' : d.ScheduleFlag).trim().toUpperCase();
     return {
       scheduleColumn: res.scheduleColumn || null,
+      filtered: res.filtered !== false,
+      codes: CODES,
+      reason: res.reason || null,
       columns: res.columns || [],
       rows: (res.drugs || [])
         .filter(d => !have.has(normDin(d.DIN)))
+        .filter(d => res.filtered === false || CODES.includes(code(d)))
         .map(d => ({
           din: normDin(d.DIN), drug_name: d.DrugName || null,
           form: d.Form || null, pack_size: d.PackSize || null,
           fills: num(d.Fills), qty: round3(num(d.Qty)),
           flag: d.ScheduleFlag == null ? null : String(d.ScheduleFlag).trim(),
-          drug_class: 'narcotic',
+          // C = controlled, N = narcotic (not controlled) — the same reading as
+          // the WEBCAT indicator, where "N" has never meant "no" (gotcha 13).
+          drug_class: code(d) === 'C' ? 'controlled' : 'narcotic',
           source: 'winrx',
           why: d.ScheduleFlag
             ? `WinRx ${res.scheduleColumn} = "${String(d.ScheduleFlag).trim()}"`

@@ -48,7 +48,7 @@ is a Mac (this repo). **Claude cannot run the app** — the user tests on Window
 - **Must stay in sync with** `electron-app/package.json` `"version"` (that names the installer `.exe`).
 - Shown in-app on the **login screen** and **Settings top-right**.
 - Scheme: `MAJOR.MINOR.PATCH`. Most builds = PATCH bump.
-- **Current version: 2.1.9**
+- **Current version: 2.1.10**
 - When making a build, bump both files and note it in the Work Log below.
 
 ---
@@ -280,7 +280,40 @@ pharmacy-pos/
 
 ## Work Log (newest first — append new entries here)
 
-### 2.1.9 — (current)
+### 2.1.10 — (current)
+**Asked (with a screenshot showing `WinRx DGTYPE = "N"`): "for suggestion, only suggest ones with
+'N' or 'C' as drug type."** **⚠ `main.js` changed → REBUILD REQUIRED.**
+- **This is the owner confirming what the codes mean, which is the one thing 2.1.3 would not
+  assume.** `/getDrugCandidates` deliberately ranked by dispensing history and only *displayed*
+  `DRUG.DGTYPE`, with the note "nothing confirms what those codes mean on this database". The owner
+  has now confirmed them: **`N` = narcotic, `C` = controlled** — the same two letters with the same
+  meanings as McKesson's WEBCAT indicator, where gotcha 13 records that **`N` has never meant "no"**.
+- **Filtered in the SQL**: `UPPER(LTRIM(RTRIM(CAST(d.<schedCol> AS varchar(10))))) IN ('N','C')`, so
+  padding, lower case and a non-char column cannot smuggle a value past it. The column name is still
+  only ever one resolved from `INFORMATION_SCHEMA` through `safeSqlName`.
+- **And filtered again in `suggestFromWinRx`.** A route that answered unfiltered must not put
+  ordinary stock in front of a pharmacist labelled as a narcotic — the busiest drug in a pharmacy is
+  usually an antibiotic or a statin, and this list is ranked by fills.
+- **`N` and `C` are no longer flattened together.** Every WinRx suggestion used to arrive as
+  `drug_class: 'narcotic'`; `C` now comes through as `controlled`.
+- **No schedule column → no suggestions, and the screen says why.** Returning the whole dispensing
+  history would be the exact opposite of what was asked. `IncludeUnclassified: true` still asks for
+  the old unfiltered list, for support.
+- **The screen's wording changed with it** — it said the flag was "a hint… judge each drug yourself,
+  because nothing confirms what those codes mean". It now says the list is narrowed to narcotic and
+  controlled and that everything else dispensed is left out. A human still confirms every drug.
+- **Tests — `node tests/narcotic-suggestions.test.js` (29 assertions)**: the real `suggestFromWinRx`
+  with a fake WinRx — a busy unscheduled drug dropped, blank and missing flags dropped, `N` and `C`
+  kept, a padded lower-case `" n "` kept, `C` classed as controlled and `N` as narcotic, drugs
+  already registered not offered twice, an unfiltered row from the route still dropped client-side,
+  and the no-column path returning nothing with its reason; plus the SQL, the escape hatch and the
+  new screen wording.
+- **Not run against real WinRx.** The filter is only as right as the owner's reading of `DGTYPE` —
+  if a drug that should be counted stops appearing in the suggestions, that is the first thing to
+  question, and the McKesson suggestion and **+ Add a drug** are both unaffected.
+- `?v=`: `version.js`(39), `narcotics.js`(2 util / 4 screen).
+
+### 2.1.9
 **Asked (with a screenshot of the Fax page): "one should be able to see what fax came in and what has
 been pushed to WinMail. Folder path setting to be part of Save Folder Section."** Both done.
 No `main.js`/`preload.js` change, but rebuild so `resources/app/` keeps up.

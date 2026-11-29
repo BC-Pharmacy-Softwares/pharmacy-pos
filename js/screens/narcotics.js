@@ -897,13 +897,15 @@ class NarcoticsScreen {
       box.innerHTML = '<span style="color:var(--text-muted);font-size:13px;">Asking WinRx…</span>';
       try {
         const res = await Narcotics.suggestFromWinRx({ days: 180 });
-        const note = res.scheduleColumn
-          ? `Ranked by fills in the last 180 days. WinRx's <code>DRUG.${_narcEsc(res.scheduleColumn)}</code>
-             looks like a schedule column, so its value is shown — treat it as a hint and judge each
-             drug yourself, because nothing confirms what those codes mean on this database.`
-          : `Ranked by fills in the last 180 days. WinRx has no column here that reads like a schedule
-             flag, so there is nothing to filter on — which is exactly why this list is ordered by what
-             you actually dispense rather than by a guessed column.`;
+        const note = res.filtered
+          ? `Only drugs whose <code>DRUG.${_narcEsc(res.scheduleColumn)}</code> is
+             <strong>${_narcEsc(res.codes.join('" or "'))}</strong> — narcotic or controlled —
+             ranked by fills in the last 180 days. Everything else dispensed is left out.
+             You still confirm each one before it enters the register.`
+          : (res.reason
+              ? _narcEsc(res.reason)
+              : `Ranked by fills in the last 180 days, <strong>unfiltered</strong> — judge each drug
+                 yourself.`);
         this._drawSuggestions(box, res.rows, note);
       } catch (e) {
         box.innerHTML = `<div style="color:var(--danger);font-size:13px;">${SettingsLink.linkify(_narcEsc(e.message))}</div>`;

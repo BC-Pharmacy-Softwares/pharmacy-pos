@@ -2389,20 +2389,49 @@ function addSqlRoutes(expressApp) {
     }
   });
 
-  /* /getDrugCandidates — help build the register. Body: { Days: 90, Limit: 400 }
+  /* Which DGTYPE values mean "count this". The owner confirmed the codes on
+     THIS database: N = narcotic, C = controlled — the same two letters, with
+     the same meanings, as McKesson's WEBCAT narcotic indicator (gotcha 13),
+     where `N` has never meant "no". Anything else, including blank, is not
+     offered. */
+  const NARCOTIC_SCHEDULE_CODES = ['N', 'C'];
+
+  /* /getDrugCandidates — help build the register.
+     Body: { Days: 90, Limit: 400, IncludeUnclassified: false }
 
      Ranked by fills in the window, because that is what the pharmacy really
-     keeps on the shelf, and it needs nothing from the schema. `ScheduleFlag` is
-     whatever the discovered column holds, passed through verbatim and
-     unfiltered — it is a hint for the pharmacist, not a decision. */
+     keeps on the shelf. Since 2.1.10 the list is also FILTERED to the schedule
+     codes above, at the owner's instruction, so the suggestions are narcotics
+     and controlled drugs rather than everything dispensed.
+
+     If no schedule column can be resolved there is nothing to filter on, and
+     returning the whole dispensing history would be the opposite of what was
+     asked — so it returns nothing and says why. `IncludeUnclassified: true`
+     asks for the old unfiltered list anyway, for support. */
   expressApp.post('/getDrugCandidates', async (req, res) => {
     const body  = req.body || {};
     const days  = Math.min(1095, Math.max(1, parseInt(body.Days, 10)  || 90));
     const limit = Math.min(2000, Math.max(1, parseInt(body.Limit, 10) || 400));
+    const includeUnclassified = body.IncludeUnclassified === true || body.IncludeUnclassified === 'true';
     try {
       const rfRx     = await refillRxColumn();
       const schedCol = await drugScheduleColumn();
       const have     = await drugColumnSet();
+
+      if (!schedCol && !includeUnclassified) {
+        return res.json({
+          scheduleColumn: null, filtered: false, codes: NARCOTIC_SCHEDULE_CODES,
+          columns: have ? [...have].sort() : [], days, limit, drugs: [],
+          reason: 'WinRx\'s DRUG table has no column that reads like a schedule flag, so the ' +
+                  'suggestions cannot be narrowed to narcotics and controlled drugs. Add the drugs ' +
+                  'by hand, or use the McKesson catalogue suggestion.',
+        });
+      }
+      // Only ever a name resolved from INFORMATION_SCHEMA and through safeSqlName.
+      const schedFilter = (schedCol && !includeUnclassified)
+        ? `AND UPPER(LTRIM(RTRIM(CAST(d.${schedCol} AS varchar(10))))) IN (${
+            NARCOTIC_SCHEDULE_CODES.map(c => `'${c}'`).join(', ')})`
+        : '';
 
       const result = await sqlPool.request()
         .input('days',  sql.Int, days)
@@ -2423,6 +2452,7 @@ function addSqlRoutes(expressApp) {
           WHERE rf.REEFDATE >= DATEADD(day, -@days, CAST(GETDATE() AS DATE))
             AND rf.REREVDATE IS NULL
             AND r.RXDIN IS NOT NULL
+            ${schedFilter}
           GROUP BY r.RXDIN${['DGDESC', 'DGFORM', 'DGSIZE', schedCol]
             .filter(c => c && (!have || have.has(String(c).toUpperCase())) && safeSqlName(c))
             .map(c => ', d.' + c).join('')}
@@ -2431,6 +2461,8 @@ function addSqlRoutes(expressApp) {
 
       res.json({
         scheduleColumn: schedCol || null,
+        filtered: !!(schedCol && !includeUnclassified),
+        codes: NARCOTIC_SCHEDULE_CODES,
         columns: have ? [...have].sort() : [],
         days, limit,
         drugs: result.recordset.map(r => ({
