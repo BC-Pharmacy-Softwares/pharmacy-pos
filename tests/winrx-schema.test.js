@@ -287,12 +287,17 @@ console.log('\nfiling a document: file first, then the row');
   const pos = fs.readFileSync(path.join(ROOT, 'js/screens/pos.js'), 'utf8');
   const signoff = pos.slice(pos.indexOf('const folderDoc = await Print.generateFolderDocBase64'),
                             pos.indexOf('const anyOk = folderOk || sqlOk;'));
-  check('the attached document is the same A5 the folder gets',
-        /saveDocument\([\s\S]{0,120}folderDoc\.base64/.test(signoff));
-  check('a second receipt PDF is no longer generated for it',
-        !/generateReceiptBase64/.test(signoff));
+  check('the attached document is the receipt as printed, as a PDF',
+        /saveDocument\([\s\S]{0,140}sqlDoc\.base64/.test(signoff));
+  check('…built by the thermal-receipt builder',
+        /generateReceiptBase64\(txn, items, payments, patient, rphInfo\)/.test(signoff));
+  check('…with real drug names (revealRx) as on every internal document',
+        /generateReceiptHTML\([^)]*rphInfo \|\| null, true\)/.test(
+          fs.readFileSync(path.join(ROOT, 'js/utils/print.js'), 'utf8')));
   check('the filename carries the transaction number',
-        /POS\$\{txn\.transaction_id\}_\$\{folderDoc\.filename\}/.test(signoff));
+        /POS\$\{txn\.transaction_id\}_\$\{sqlDoc\.filename\}/.test(signoff));
+  check('the inbox-folder A5 is still built for its own route',
+        /generateFolderDocBase64/.test(signoff));
 }
 
 console.log('\nmain.js wiring');

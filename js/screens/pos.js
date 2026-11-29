@@ -4761,14 +4761,17 @@ class POSScreen {
           }
         }
 
-        // Same A5 document, written into WinRx's PDF folder and attached to
-        // the patient by filename. Deliberately NOT a second, differently
-        // laid-out PDF — that would file the same sale twice.
+        // The receipt exactly as it prints, turned into a PDF — written into
+        // WinRx's PDF folder and attached to the patient by filename. (The
+        // owner asked for the printed receipt rather than the A5 above: it is
+        // what the patient record has always held.) Real drug names, as on
+        // every internal document — the customer's copy hides them.
         try {
-          if (folderDoc?.base64) {
+          const sqlDoc = await Print.generateReceiptBase64(txn, items, payments, patient, rphInfo);
+          if (sqlDoc?.base64) {
             const sqlSaved = await PharmacyDashboardAPI.saveDocument(
-              patient.phn, folderDoc.base64, 'RCPT', name || Auth.current()?.name,
-              `POS${txn.transaction_id}_${folderDoc.filename}`
+              patient.phn, sqlDoc.base64, 'RCPT', name || Auth.current()?.name,
+              `POS${txn.transaction_id}_${sqlDoc.filename}`
             );
             sqlOk = !!sqlSaved;
           }

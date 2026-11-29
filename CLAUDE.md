@@ -48,7 +48,7 @@ is a Mac (this repo). **Claude cannot run the app** — the user tests on Window
 - **Must stay in sync with** `electron-app/package.json` `"version"` (that names the installer `.exe`).
 - Shown in-app on the **login screen** and **Settings top-right**.
 - Scheme: `MAJOR.MINOR.PATCH`. Most builds = PATCH bump.
-- **Current version: 1.4.23**
+- **Current version: 1.4.24**
 - When making a build, bump both files and note it in the Work Log below.
 
 ---
@@ -226,7 +226,34 @@ pharmacy-pos/
 
 ## Work Log (newest first — append new entries here)
 
-### 1.4.23 — (current)
+### 1.4.24 — (current)
+**Asked: "are you generating a PDF? You can use same receipt that is being printed but turned into PDF."**
+Yes, and now it is that one. No `main.js` change — but rebuild so `resources/app/` stays in step.
+- The document attached to the patient is now **`generateReceiptBase64`** — the 80 mm receipt exactly as
+  it prints, rendered to PDF through the `generate-receipt-pdf` IPC. 1.4.23 attached the A5 *Pick Up
+  Confirmation* instead, on my reasoning that one sale should not produce two different-looking PDFs;
+  the owner's reasoning is better — the patient record has always held the receipt, so the attachment
+  should look like the receipt. The A5 is still built for the inbox-folder route, which is unchanged.
+- It carries **real drug names** (`revealRx = true`), like every internal document. The customer's
+  printed copy still shows `Rx #12345` only (1.3.0).
+- **CORRECTION to what I told the owner, and to gotcha 3's wording: the thermal receipt has NO barcode.**
+  `generateReceiptHTML` contains no `code128png` call at all — the header comment says so outright
+  ("No barcode — clean counter receipt for the customer"), and the only barcode the POS draws is on the
+  **A5 folder document** (`buildFolderDocHTML`, line ~585). So the paper carrying `RCPT{PHN}` that goes
+  through WinRx BatchScan is **not** the POS thermal receipt. It is either WinRx's own printout or
+  something else on the counter — worth settling before anyone relies on "our receipt is scannable".
+  Gotcha 3 is still right about the *encoding* (bars = `RCPT{PHN}`, label = `RCPT{PHN} - GIVEN SURNAME
+  DD-Mon-YYYY`); it just never said which document carries it. **None of this affects the attachment**,
+  which is filed by a database row and needs no barcode.
+- Filename unchanged in shape: `POS<txn>_<barcode label>.pdf`.
+- Tests — `tests/winrx-schema.test.js` still 70 assertions, four in the filing section rewritten: the
+  attachment is the thermal builder's output, real drug names are on it, the transaction number is in
+  the filename, and the A5 is still built for its own route.
+- **Still unverified on Windows** — 1.4.23's filing path has not been exercised yet either. Same first
+  test: set the WinRx PDF folder, do one pickup, open the row.
+- `?v=`: `version.js`(29), `pos.js`(91).
+
+### 1.4.23
 **TESTED ON THE REAL SYSTEM — and 1.4.22's document fix was built on a wrong assumption.**
 **⚠ `main.js` changed → REBUILD REQUIRED.**
 - **What the owner's screenshot showed.** WinRx's document list for the patient, type RCPT:
