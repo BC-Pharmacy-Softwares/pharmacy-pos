@@ -383,6 +383,65 @@ console.log('\nmain.js wiring');
           fs.readFileSync(path.join(ROOT, 'js/api/pharmacy-dashboard.js'), 'utf8')));
 }
 
+/* ── A document row must never leave a text column NULL (2.1.15) ──────────
+   WinRx's own screens are VB/WinForms and read columns with
+   Conversions.ToString(), which throws 'DBNull' to 'String' on the first null
+   and kills the screen before it paints. One partial POS row took WinMail's
+   Fax Inbox tab down in 2.1.10. /pushFax was fixed in 2.1.11; /saveDocument
+   inserts the same shape of partial row into DOCUMENTS and was not. */
+console.log('\na document row leaves no text column NULL');
+{
+  const route = mainSrc.slice(mainSrc.indexOf("expressApp.post('/saveDocument'"),
+                              mainSrc.indexOf('/* /list-document-tables'));
+
+  check('every writable text column is given at least a blank',
+        /for \(const c of await _tableColumns\(tbl\)\)[\s\S]{0,200}_isWritableText\(c\)/.test(route));
+  check('it runs after the mapped values, so it cannot overwrite one',
+        route.indexOf("add(userCol, '@userId')") < route.indexOf('_tableColumns(tbl)'));
+  check('and before the insert, so the blanks are in it',
+        route.indexOf('_tableColumns(tbl)') < route.indexOf('INSERT INTO'));
+  check('a column already given a value is skipped',
+        /insertCols\.some\(x => x\.toUpperCase\(\) === c\.col\.toUpperCase\(\)\)[\s\S]{0,40}continue/.test(route));
+  check('each blank gets its own parameter, not one shared name',
+        /const p = `blank\$\{blanks\+\+\}`/.test(route) && /request\.input\(p,/.test(route));
+  check('the blanks are parameters, never pasted into the SQL',
+        /insertVals\.push\(`@\$\{p\}`\)/.test(route) && !/VALUES[\s\S]{0,80}''/.test(route));
+  check('the route says how many it filled',  /filename: docName, blanks/.test(route));
+  check('it uses the ONE shared rule, not a second copy of the type list',
+        !/char\|nchar\|varchar/.test(route));
+  check('and the reason is written where the next person will read it',
+        /DBNull/.test(route) && /2\.1\.10/.test(route));
+
+  // The rule itself, run against a document table rather than the fax one.
+  const type = (name) => Object.assign((n) => `${name}(${n})`, { toString: () => name });
+  // The rule is shared with /pushFax — lifted from where it really lives.
+  const m = new Function('sqlPool', 'sql',
+    cut('  /* A column an empty string', '  /* Returns { table, cols, candidates }') +
+    '\nreturn { _isWritableText };'
+  )(null, { VarChar: type('varchar') });
+
+  const DOCUMENTS = [
+    { col: 'DTID',   type: 'int',      identity: true },
+    { col: 'DTNUM',  type: 'varchar',  max: 20  },
+    { col: 'DTNAME', type: 'varchar',  max: 255 },
+    { col: 'DTTYPE', type: 'varchar',  max: 4   },
+    { col: 'DTDATE', type: 'datetime'           },
+    { col: 'DTNOTE', type: 'varchar',  max: 255 },
+    { col: 'DTUSER', type: 'varchar',  max: 20  },
+    { col: 'DTDESC', type: 'text',     max: -1  },
+    { col: 'DTPAGES',type: 'int'                },
+    { col: 'DTCALC', type: 'varchar',  max: 50, computed: true },
+  ];
+  const filled = DOCUMENTS.filter(c => m._isWritableText(c)).map(c => c.col);
+  eq('on a DOCUMENTS table only the text columns are filled', filled,
+     ['DTNUM', 'DTNAME', 'DTTYPE', 'DTNOTE', 'DTUSER', 'DTDESC']);
+  check('the identity key is never written',  !filled.includes('DTID'));
+  check('a computed column is never written', !filled.includes('DTCALC'));
+  check('a date column is left alone — an epoch is a worse lie than a blank',
+        !filled.includes('DTDATE'));
+  check('a numeric column is left alone too', !filled.includes('DTPAGES'));
+}
+
 console.log(`\n${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);
 })();

@@ -1883,8 +1883,28 @@ function addSqlRoutes(expressApp) {
       request.input('note',    sql.VarChar(255), note);
       request.input('userId',  sql.VarChar(20),  userId);
 
+      /* NEVER LEAVE A TEXT COLUMN NULL IN A WinRx TABLE. WinRx's own screens
+         are VB/WinForms and read columns with Conversions.ToString(), which
+         throws "Conversion from type 'DBNull' to type 'String' is not valid"
+         on the FIRST null it meets — killing the whole screen before it
+         paints, not just that row. One partial POS row took WinMail's Fax
+         Inbox tab down in 2.1.10; /pushFax was fixed in 2.1.11 and this is
+         the same partial insert into a different WinRx table, so it gets the
+         same treatment. Identity and computed columns are skipped (writing
+         either fails the insert) and numeric and date columns are left alone:
+         a 0 in a column whose meaning we do not know is a worse lie than a
+         blank. */
+      let blanks = 0;
+      for (const c of await _tableColumns(tbl)) {
+        if (!_isWritableText(c)) continue;
+        if (insertCols.some(x => x.toUpperCase() === c.col.toUpperCase())) continue;
+        const p = `blank${blanks++}`;
+        request.input(p, sql.VarChar(8000), '');
+        insertCols.push(c.col); insertVals.push(`@${p}`);
+      }
+
       await request.query(`INSERT INTO ${tbl} (${insertCols.join(', ')}) VALUES (${insertVals.join(', ')})`);
-      res.json({ ok: true, table: tbl, filename: docName });
+      res.json({ ok: true, table: tbl, filename: docName, blanks });
     } catch (e) {
       res.status(500).json({ ok: false, error: e.message, table: tableInfo?.tbl, candidates });
     }
@@ -1983,7 +2003,7 @@ function addSqlRoutes(expressApp) {
     return /^[A-Za-z][A-Za-z0-9_]{0,127}$/.test(String(name || ''));
   }
 
-  async function _faxTableColumns(name) {
+  async function _tableColumns(name) {
     const result = await sqlPool.request()
       .input('tbl', sql.VarChar, String(name))
       .query(`
@@ -2004,8 +2024,9 @@ function addSqlRoutes(expressApp) {
 
   /* A column an empty string can safely be written into. Identity and
      computed columns would fail the insert; numeric and date columns are left
-     alone deliberately (see the loop in /pushFax). */
-  function _faxIsWritableText(c) {
+     alone deliberately. Used by BOTH WinRx writers — /pushFax and
+     /saveDocument — because both insert a partial row into a WinRx table. */
+  function _isWritableText(c) {
     if (!c || c.identity || c.computed) return false;
     return /^(char|nchar|varchar|nvarchar|text|ntext)$/.test(String(c.type || '').toLowerCase());
   }
@@ -2014,7 +2035,7 @@ function addSqlRoutes(expressApp) {
   async function _discoverFaxTable(overrideName) {
     if (overrideName) {
       if (!_isPlainIdent(overrideName)) return { table: null, cols: [], candidates: [], bad: true };
-      const cols = await _faxTableColumns(overrideName);
+      const cols = await _tableColumns(overrideName);
       return { table: cols.length ? overrideName : null, cols, candidates: [] };
     }
 
@@ -2394,7 +2415,7 @@ function addSqlRoutes(expressApp) {
          numeric and date columns are left alone, because a 0 or an epoch in a
          column whose meaning we do not know is a worse lie than a blank. */
       for (const c of cols) {
-        if (!_faxIsWritableText(c)) continue;
+        if (!_isWritableText(c)) continue;
         if (insertCols.some(x => x.toUpperCase() === c.col.toUpperCase())) continue;
         add(c, sql.VarChar(8000), '');
       }

@@ -48,7 +48,7 @@ is a Mac (this repo). **Claude cannot run the app** — the user tests on Window
 - **Must stay in sync with** `electron-app/package.json` `"version"` (that names the installer `.exe`).
 - Shown in-app on the **login screen** and **Settings top-right**.
 - Scheme: `MAJOR.MINOR.PATCH`. Most builds = PATCH bump.
-- **Current version: 2.1.14**
+- **Current version: 2.1.15**
 - When making a build, bump both files and note it in the Work Log below.
 
 ---
@@ -229,9 +229,10 @@ pharmacy-pos/
     only the columns it mapped and left `SRFAXID`, `SRFAXFILENAME` and `FAXNUM` null; **one POS row
     took WinMail's Fax Inbox tab down on load** (`DisplayInbox`, `frmMain.cs:1473`). WinRx's own
     writer always populates them, so it never null-checks. Any row we insert must look structurally
-    like one of WinRx's: `/pushFax` writes `''` into every writable text column
-    (`_faxIsWritableText`), skipping identity and computed columns. **`/saveDocument` inserts into
-    `DOCUMENTS` the same partial way and has not been audited for this.**
+    like one of WinRx's: **both writers** — `/pushFax` and, since 2.1.15, `/saveDocument` — write
+    `''` into every writable text column, through the one shared rule `_isWritableText`
+    (`_tableColumns` supplies the identity/computed flags), skipping identity and computed columns.
+    Any new INSERT into a WinRx table must do the same, or it is a screen waiting to die.
     **The 5-minute Windows schedule (2.1.14) is a SECOND sender, and two senders are two chances
     to copy one fax.** The `fax-schedule` IPC registers a Task Scheduler job that runs a PowerShell
     script the POS writes; that script and `copy-fax-file` share **one** marker file,
@@ -320,7 +321,50 @@ pharmacy-pos/
 
 ## Work Log (newest first — append new entries here)
 
-### 2.1.14 — (current)
+### 2.1.15 — (current)
+**Asked: "can you check if pdf receipt is being pushed to patient documents? directly by our app?"
+— it is, and tracing it found the hole 2.1.11 left behind.** ⚠ `main.js` changed →
+**REBUILD REQUIRED.**
+
+- **The answer to the question, for the record.** Yes, directly: any sale with a patient PHN opens
+  the RPh sign-off; pressing **Confirm** renders the thermal receipt exactly as it prints (real drug
+  names) to PDF, writes it into `winrx_pdf_folder`, then inserts a row in WinRx's `DOCUMENTS`
+  naming it. Five things switch it off, all of them quiet: no PHN on the sale, **Skip** on the
+  sign-off, `winrx_pdf_folder` blank (no default — blank is off), not the desktop app, WinRx SQL
+  not connected. Since 2.1.1 the button says which happened, and
+  **Settings → WinRx Connection → Check document filing** answers it without writing anything.
+- **THE BUG THAT WAS SITTING THERE: `/saveDocument` wrote a partial row.** It filled the patient,
+  filename, type, date, note and user columns and **left every other text column in `DOCUMENTS`
+  NULL** — the exact shape that took WinMail's Fax Inbox tab down in 2.1.10, because WinRx's
+  VB/WinForms screens read columns with `Conversions.ToString()` and throw
+  `InvalidCastException: 'DBNull' to 'String'` on the first null, killing the screen before it
+  paints. `/pushFax` was fixed in 2.1.11 and gotcha 17 has said ever since that `/saveDocument`
+  does the same thing and **has not been audited**. It had not. The only reason the document screen
+  still works here is that it happens not to read one of the columns we leave null — luck, not
+  safety, and a WinRx upgrade could spend it.
+- **FIX — the same blanket fill, through the SAME rule.** After the mapped values and before the
+  INSERT, every writable text column the table has gets `''`. Identity and computed columns are
+  skipped (writing either fails the whole insert) and numeric and date columns are left alone, on
+  2.1.11's reasoning that a 0 or an epoch in a column whose meaning we do not know is a worse lie
+  than a blank. Each blank is its own parameter; nothing is pasted into the SQL. The response now
+  reports how many it filled.
+- **One rule, not two copies** (the gotcha 12 habit). `_faxTableColumns` / `_faxIsWritableText` are
+  renamed **`_tableColumns` / `_isWritableText`**, because they are no longer fax-only — both WinRx
+  writers now share them. A second copy of that type list inside `/saveDocument` is how the two
+  would drift apart, so a test fails if one appears.
+- **Tests — `tests/winrx-schema.test.js` 100** (was 86): the fill runs after the mapped values and
+  before the insert, skips a column already given a value, gives each blank its own parameter,
+  pastes nothing into the SQL, reports its count, keeps no second copy of the type list, and
+  carries its reason in the code; plus the shared rule lifted out of `main.js` and run against a
+  `DOCUMENTS` fixture — the six text columns filled, the identity key, a computed column, the
+  datetime and the int all left alone. `fax-inbox` 221 still green after the rename; all 14 suites
+  pass.
+- **Still not exercised on Windows.** Nothing about the document path has been, since 1.4.23. After
+  installing: one Rx pickup, then open the new row in WinRx **and** open WinRx's document screen
+  for that patient — the screen painting is the half this release is about.
+- `?v=`: `version.js`(44). No renderer file changed — this is entirely in `main.js`.
+
+### 2.1.14
 **Asked: "lets make it cleaner and add option to run a command that would create a schedule inside
 windows to refresh and push faxes every 5 minutes", then "we should be able to control scheduler
 from inside the app".** ⚠ `main.js` + `preload.js` changed → **REBUILD REQUIRED.**

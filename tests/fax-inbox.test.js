@@ -98,7 +98,7 @@ function load(pool) {
     faxBlock + pushBlock +
     '\nreturn { _discoverFaxTable, _faxSelectExpr, _faxOrderBy, _faxFolders, _isPlainIdent,' +
     '         _mapFaxCols, _faxNameShape, _faxDateValue, _resolveFaxPatient,' +
-    '         _faxIsWritableText };'
+    '         _isWritableText };'
   )(pool, sql);
 }
 
@@ -318,7 +318,7 @@ const SCHEMA = {
   {
     const { pool } = fakePool(SCHEMA);
     const m = load(pool);
-    const yes = (t, extra = {}) => m._faxIsWritableText({ col: 'X', type: t, ...extra });
+    const yes = (t, extra = {}) => m._isWritableText({ col: 'X', type: t, ...extra });
     check('varchar can take an empty string',  yes('varchar'));
     check('nvarchar too',                      yes('nvarchar'));
     check('char and nchar too',                yes('char') && yes('nchar'));
@@ -330,7 +330,7 @@ const SCHEMA = {
     // Writing either of these fails the whole INSERT.
     check('an identity column is never written', !yes('varchar', { identity: true }));
     check('a computed column is never written',  !yes('varchar', { computed: true }));
-    check('nothing at all is not writable',    !m._faxIsWritableText(null));
+    check('nothing at all is not writable',    !m._isWritableText(null));
 
     // The three that actually broke WinMail: left NULL by 2.1.10.
     const map = m._mapFaxCols(WINMAIL);
@@ -339,10 +339,10 @@ const SCHEMA = {
       check(`${col} is not one of the mapped columns, so only the blanket fill reaches it`,
         !mapped.has(col));
       check(`${col} is text, so the blanket fill does reach it`,
-        m._faxIsWritableText(WINMAIL.find(c => c.col.toUpperCase() === col)));
+        m._isWritableText(WINMAIL.find(c => c.col.toUpperCase() === col)));
     }
     check('the identity ID column would be skipped',
-      !m._faxIsWritableText({ col: 'ID', type: 'int', identity: true }));
+      !m._isWritableText({ col: 'ID', type: 'int', identity: true }));
   }
 
   console.log('\nwiring in main.js');
@@ -372,7 +372,7 @@ const SCHEMA = {
     check('a read-only login is explained rather than shown as a raw SQL error',
       /permission\|denied[\s\S]{0,200}read-only/.test(route));
     check('every writable text column is filled, not just the mapped ones',
-      /for \(const c of cols\)[\s\S]{0,260}_faxIsWritableText\(c\)[\s\S]{0,260}add\(c, sql\.VarChar\(8000\), ''\)/.test(route));
+      /for \(const c of cols\)[\s\S]{0,260}_isWritableText\(c\)[\s\S]{0,260}add\(c, sql\.VarChar\(8000\), ''\)/.test(route));
     check('the blanket fill runs AFTER the mapped values, so it cannot overwrite one',
       route.indexOf('add(m.msgCol') < route.indexOf('for (const c of cols)'));
     check('and it skips a column already given a value',
