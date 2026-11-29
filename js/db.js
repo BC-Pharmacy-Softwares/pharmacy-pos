@@ -375,6 +375,86 @@ const DB = (() => {
     )`);
     _db.run(`CREATE INDEX IF NOT EXISTS idx_ar_patient ON ar_entries(patient_id)`);
 
+    /* ---- Narcotic & controlled drug inventory (2.1.3) ----------------------
+       Two tables, and the split between them matters:
+
+       narcotic_drugs is the REGISTER — the explicit list of drugs this pharmacy
+       keeps a count on. Nothing is counted because the app guessed it was a
+       narcotic; a drug is in the book because a human put it there. WinRx and
+       the McKesson catalogue only ever SUGGEST candidates (see
+       Narcotics.suggest*), and `source` records which suggestion a row came
+       from so an audit can tell a confirmed entry from an imported one.
+
+       narcotic_ledger is the COUNT BOOK, and it is APPEND-ONLY. Nothing is ever
+       UPDATEd or DELETEd: a mistake is corrected by a new entry, and a wrong
+       entry is marked `voided` with a reason and who did it. That is the whole
+       point of a perpetual inventory — a balance you can re-derive from the
+       movements, and a discrepancy that stays visible after it is resolved.
+
+       qty is SIGNED: positive is stock in, negative is stock out. The balance
+       is SUM(qty) over non-voided entries and is computed in exactly ONE place,
+       Narcotics.balances() — same rule as AR (gotcha 12), which went wrong
+       precisely because two places calculated it.                            */
+    _db.run(`CREATE TABLE IF NOT EXISTS narcotic_drugs (
+      nd_id            INTEGER PRIMARY KEY AUTOINCREMENT,
+      din              TEXT,              -- normalised, no leading zeros (Narcotics.normDin)
+      drug_name        TEXT NOT NULL,
+      strength         TEXT,
+      form             TEXT,
+      pack_size        REAL,              -- units per package, for receipt conversion
+      unit_label       TEXT,              -- 'tablet' | 'mL' | 'patch' | 'g'
+      drug_class       TEXT NOT NULL DEFAULT 'narcotic',
+                       -- 'narcotic' | 'controlled' | 'targeted' | 'btc'
+      product_id       INTEGER,           -- products.product_id  (BTC / OTC side)
+      custom_product_id INTEGER,          -- custom_products.custom_product_id
+      mckesson_item_no TEXT,
+      count_every_days INTEGER,           -- overrides the global count cadence
+      active           INTEGER DEFAULT 1,
+      source           TEXT DEFAULT 'manual',   -- 'manual' | 'winrx' | 'mckesson'
+      notes            TEXT,
+      created_at       DATETIME DEFAULT (datetime('now')),
+      updated_at       DATETIME DEFAULT (datetime('now'))
+    )`);
+    _db.run(`CREATE TABLE IF NOT EXISTS narcotic_ledger (
+      entry_id      INTEGER PRIMARY KEY AUTOINCREMENT,
+      nd_id         INTEGER NOT NULL REFERENCES narcotic_drugs(nd_id),
+      entry_date    DATETIME NOT NULL,   -- when the movement happened (LOCAL, not UTC)
+      entry_type    TEXT NOT NULL,
+          -- in : receipt | reversal | refund | transfer_in | count_adjust(+)
+          -- out: dispense | sale | loss | breakage | expiry | return | transfer_out
+          -- zero: count   (records counted vs expected; never moves the balance)
+      qty           REAL NOT NULL DEFAULT 0,   -- SIGNED. 0 for 'count'.
+      source        TEXT,                -- 'winrx' | 'mckesson' | 'pos' | 'manual'
+      source_ref    TEXT,                -- REFILLID / invoice no / txn # — de-dup key
+      rx_number     TEXT,
+      patient_name  TEXT,
+      supplier      TEXT,
+      invoice_no    TEXT,
+      lot_number    TEXT,
+      expiry        TEXT,
+      counted_qty   REAL,                -- 'count' only: what was physically counted
+      expected_qty  REAL,                -- 'count' only: the book balance at that moment
+      count_id      INTEGER,             -- 'count_adjust' only: the count it settles
+      staff_name    TEXT,
+      rph_name      TEXT,
+      rph_license   TEXT,
+      reason        TEXT,
+      note          TEXT,
+      voided        INTEGER DEFAULT 0,
+      voided_at     DATETIME,
+      voided_by     TEXT,
+      voided_reason TEXT,
+      created_at    DATETIME DEFAULT (datetime('now'))
+    )`);
+    _db.run(`CREATE INDEX IF NOT EXISTS idx_narc_led_drug ON narcotic_ledger(nd_id)`);
+    _db.run(`CREATE INDEX IF NOT EXISTS idx_narc_led_date ON narcotic_ledger(entry_date)`);
+    _db.run(`CREATE INDEX IF NOT EXISTS idx_narc_led_dedup ON narcotic_ledger(source, source_ref, entry_type)`);
+    _db.run(`CREATE INDEX IF NOT EXISTS idx_narc_drugs_din ON narcotic_drugs(din)`);
+    [
+      "ALTER TABLE narcotic_drugs ADD COLUMN count_every_days INTEGER",
+      "ALTER TABLE narcotic_drugs ADD COLUMN custom_product_id INTEGER",
+    ].forEach(sql => { try { _db.run(sql); } catch(_) {} });
+
     _persist();
     return _db;
   }
@@ -583,6 +663,269 @@ const DB = (() => {
        entry.supplier||null, entry.lot_number||null,
        entry.notes||null, entry.schedule_flag||'btc']);
     return lastInsertId();
+  }
+
+  /* ---- Narcotic & controlled inventory (2.1.3) ---------------------------
+     SQL only. Every balance figure the app shows comes from narcBalanceRows()
+     below and is interpreted by Narcotics.* — there is deliberately no second
+     place that adds up a running balance.                                   */
+
+  /* A DIN is 8 digits in WinRx but arrives from McKesson, a scan or a typed box
+     with leading zeros, spaces or as a number. Compare them normalised, the way
+     AR.normRx does for Rx numbers. */
+  function _normDin(din) {
+    const d = String(din == null ? '' : din).replace(/\D/g, '').replace(/^0+/, '');
+    return d || null;
+  }
+
+  function narcDrugs({ activeOnly = true, search = '', drugClass = '' } = {}) {
+    const where = [], params = [];
+    if (activeOnly) where.push('active = 1');
+    if (drugClass)  { where.push('drug_class = ?'); params.push(drugClass); }
+    if (search) {
+      where.push('(LOWER(drug_name) LIKE ? OR din LIKE ? OR LOWER(COALESCE(strength,\'\')) LIKE ?)');
+      const t = `%${search.toLowerCase()}%`;
+      params.push(t, `%${_normDin(search) || search}%`, t);
+    }
+    return all(`SELECT * FROM narcotic_drugs
+      ${where.length ? 'WHERE ' + where.join(' AND ') : ''}
+      ORDER BY drug_name, strength`, params);
+  }
+
+  function narcDrug(ndId) {
+    return get('SELECT * FROM narcotic_drugs WHERE nd_id=?', [ndId]);
+  }
+
+  function findNarcoticDrugByDin(din) {
+    const d = _normDin(din);
+    if (!d) return null;
+    return get('SELECT * FROM narcotic_drugs WHERE din=? AND active=1', [d]);
+  }
+
+  /* Match a till product to a register drug. Tries the explicit product link
+     first, then the item number, then the DIN — a BTC product may carry any of
+     the three depending on whether it came from the catalogue or was typed in. */
+  function findNarcoticDrugByProduct({ source, product_id, mckesson_item_no, din } = {}) {
+    if (product_id && source === 'catalog') {
+      const hit = get('SELECT * FROM narcotic_drugs WHERE product_id=? AND active=1', [product_id]);
+      if (hit) return hit;
+    }
+    if (product_id && source === 'custom') {
+      const hit = get('SELECT * FROM narcotic_drugs WHERE custom_product_id=? AND active=1', [product_id]);
+      if (hit) return hit;
+    }
+    if (mckesson_item_no) {
+      const hit = get('SELECT * FROM narcotic_drugs WHERE mckesson_item_no=? AND active=1', [mckesson_item_no]);
+      if (hit) return hit;
+    }
+    return findNarcoticDrugByDin(din);
+  }
+
+  const NARC_DRUG_COLS = ['din','drug_name','strength','form','pack_size','unit_label',
+    'drug_class','product_id','custom_product_id','mckesson_item_no','count_every_days',
+    'active','source','notes'];
+
+  /* The register is metadata, so it IS editable — unlike the ledger. Editing a
+     drug's name or pack size never changes a recorded movement. */
+  function saveNarcoticDrug(d) {
+    const v = {
+      din: _normDin(d.din), drug_name: d.drug_name, strength: d.strength || null,
+      form: d.form || null,
+      pack_size: d.pack_size == null || d.pack_size === '' ? null : parseFloat(d.pack_size),
+      unit_label: d.unit_label || null, drug_class: d.drug_class || 'narcotic',
+      product_id: d.product_id || null, custom_product_id: d.custom_product_id || null,
+      mckesson_item_no: d.mckesson_item_no || null,
+      count_every_days: d.count_every_days == null || d.count_every_days === ''
+        ? null : parseInt(d.count_every_days, 10),
+      active: d.active === 0 || d.active === false ? 0 : 1,
+      source: d.source || 'manual', notes: d.notes || null,
+    };
+    if (!v.drug_name) throw new Error('A drug name is required.');
+    if (d.nd_id) {
+      run(`UPDATE narcotic_drugs SET ${NARC_DRUG_COLS.map(c => c + '=?').join(',')},
+           updated_at=? WHERE nd_id=?`,
+        [...NARC_DRUG_COLS.map(c => v[c]), localISOStr(), d.nd_id]);
+      return d.nd_id;
+    }
+    run(`INSERT INTO narcotic_drugs(${NARC_DRUG_COLS.join(',')})
+         VALUES(${NARC_DRUG_COLS.map(() => '?').join(',')})`,
+      NARC_DRUG_COLS.map(c => v[c]));
+    return lastInsertId();
+  }
+
+  function setNarcoticDrugActive(ndId, active) {
+    run('UPDATE narcotic_drugs SET active=?, updated_at=? WHERE nd_id=?',
+      [active ? 1 : 0, localISOStr(), ndId]);
+  }
+
+  const NARC_IN  = ['receipt','reversal','refund','transfer_in','count_adjust'];
+  const NARC_OUT = ['dispense','sale','loss','breakage','expiry','return','transfer_out'];
+
+  /* Append a movement. qty is stored SIGNED, and the sign is derived from the
+     entry type rather than trusted from the caller — a 1.4.5-class bug (a
+     refund sent as a positive amount charged the customer) is exactly what
+     happens when two call sites each decide a sign. 'count_adjust' is the one
+     type that may go either way, so it keeps the sign it was given. */
+  function addNarcoticEntry(e) {
+    const type = String(e.entry_type || '');
+    if (!NARC_IN.includes(type) && !NARC_OUT.includes(type) && type !== 'count')
+      throw new Error(`Unknown narcotic entry type: ${type}`);
+    if (!e.nd_id) throw new Error('nd_id required');
+
+    const mag = Math.abs(parseFloat(e.qty) || 0);
+    let qty;
+    if (type === 'count')             qty = 0;
+    else if (type === 'count_adjust') qty = parseFloat(e.qty) || 0;
+    else                              qty = NARC_OUT.includes(type) ? -mag : mag;
+
+    run(`INSERT INTO narcotic_ledger(nd_id,entry_date,entry_type,qty,source,source_ref,
+         rx_number,patient_name,supplier,invoice_no,lot_number,expiry,
+         counted_qty,expected_qty,count_id,staff_name,rph_name,rph_license,reason,note)
+         VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+      [e.nd_id, e.entry_date || localISOStr(), type, qty,
+       e.source || 'manual', e.source_ref == null ? null : String(e.source_ref),
+       e.rx_number || null, e.patient_name || null, e.supplier || null,
+       e.invoice_no || null, e.lot_number || null, e.expiry || null,
+       e.counted_qty == null ? null : parseFloat(e.counted_qty),
+       e.expected_qty == null ? null : parseFloat(e.expected_qty),
+       e.count_id || null,
+       e.staff_name || null, e.rph_name || null, e.rph_license || null,
+       e.reason || null, e.note || null]);
+    return lastInsertId();
+  }
+
+  /* Bulk append for the WinRx sync — one transaction, one persist. Hundreds of
+     fills through addNarcoticEntry would be hundreds of full DB exports. */
+  function addNarcoticEntries(entries) {
+    if (!entries.length) return 0;
+    let n = 0;
+    _inTransaction(() => {
+      for (const e of entries) {
+        const type = String(e.entry_type || '');
+        if (!NARC_IN.includes(type) && !NARC_OUT.includes(type) && type !== 'count') continue;
+        const mag = Math.abs(parseFloat(e.qty) || 0);
+        const qty = type === 'count' ? 0
+          : type === 'count_adjust' ? (parseFloat(e.qty) || 0)
+          : (NARC_OUT.includes(type) ? -mag : mag);
+        _db.run(`INSERT INTO narcotic_ledger(nd_id,entry_date,entry_type,qty,source,source_ref,
+                 rx_number,patient_name,supplier,invoice_no,lot_number,expiry,
+                 staff_name,rph_name,rph_license,reason,note)
+                 VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+          [e.nd_id, e.entry_date || localISOStr(), type, qty,
+           e.source || 'manual', e.source_ref == null ? null : String(e.source_ref),
+           e.rx_number || null, e.patient_name || null, e.supplier || null,
+           e.invoice_no || null, e.lot_number || null, e.expiry || null,
+           e.staff_name || null, e.rph_name || null, e.rph_license || null,
+           e.reason || null, e.note || null]);
+        n++;
+      }
+    });
+    _persist();
+    return n;
+  }
+
+  /* De-dup key for imported movements. The WinRx sync is re-runnable, so a fill
+     already in the book must not be counted twice: REFILLID is unique per fill,
+     and a McKesson receipt is keyed by invoice + item. */
+  function narcEntryExists(source, sourceRef, entryType) {
+    if (!source || sourceRef == null) return false;
+    return !!get(`SELECT entry_id FROM narcotic_ledger
+      WHERE source=? AND source_ref=? AND entry_type=?`,
+      [source, String(sourceRef), entryType]);
+  }
+
+  function narcExistingRefs(source, entryType) {
+    return all(`SELECT DISTINCT source_ref FROM narcotic_ledger
+      WHERE source=? AND entry_type=? AND source_ref IS NOT NULL`, [source, entryType])
+      .map(r => String(r.source_ref));
+  }
+
+  function narcLedger({ ndId, from, to, includeVoided = true, limit = 0 } = {}) {
+    const where = [], params = [];
+    if (ndId) { where.push('l.nd_id = ?'); params.push(ndId); }
+    if (from) { where.push('date(l.entry_date) >= date(?)'); params.push(from); }
+    if (to)   { where.push('date(l.entry_date) <= date(?)'); params.push(to); }
+    if (!includeVoided) where.push('l.voided = 0');
+    return all(`SELECT l.*, d.drug_name, d.strength, d.unit_label, d.drug_class
+      FROM narcotic_ledger l JOIN narcotic_drugs d ON d.nd_id = l.nd_id
+      ${where.length ? 'WHERE ' + where.join(' AND ') : ''}
+      ORDER BY l.entry_date ASC, l.entry_id ASC
+      ${limit ? 'LIMIT ' + parseInt(limit, 10) : ''}`, params);
+  }
+
+  function narcEntry(entryId) {
+    return get('SELECT * FROM narcotic_ledger WHERE entry_id=?', [entryId]);
+  }
+
+  /* The ledger is append-only: a wrong entry is marked void, never removed, and
+     the reason and the person stay on the row. The balance ignores voided rows;
+     the printed register still shows them, struck through. */
+  function voidNarcoticEntry(entryId, by, reason) {
+    if (!reason) throw new Error('A reason is required to void a ledger entry.');
+    run(`UPDATE narcotic_ledger SET voided=1, voided_at=?, voided_by=?, voided_reason=?
+         WHERE entry_id=? AND voided=0`, [localISOStr(), by || null, reason, entryId]);
+  }
+
+  /* THE balance query. Narcotics.balances() is its only caller. */
+  function narcBalanceRows() {
+    return all(`SELECT d.*,
+        COALESCE(SUM(CASE WHEN l.voided=0 THEN l.qty ELSE 0 END), 0) AS on_hand,
+        MAX(CASE WHEN l.voided=0 AND l.entry_type='count' THEN l.entry_date END) AS last_count_at,
+        MAX(CASE WHEN l.voided=0 THEN l.entry_date END)                 AS last_move_at,
+        COUNT(CASE WHEN l.voided=0 AND l.entry_type<>'count' THEN 1 END) AS move_count
+      FROM narcotic_drugs d
+      LEFT JOIN narcotic_ledger l ON l.nd_id = d.nd_id
+      WHERE d.active = 1
+      GROUP BY d.nd_id
+      ORDER BY d.drug_name, d.strength`);
+  }
+
+  /* Balance as it stood at the end of a given day — for a count sheet dated in
+     the past, and for the year-end report. */
+  function narcBalanceAsOf(ndId, asOf) {
+    const r = get(`SELECT COALESCE(SUM(qty),0) AS bal FROM narcotic_ledger
+      WHERE nd_id=? AND voided=0 AND date(entry_date) <= date(?)`, [ndId, asOf]);
+    return r ? (parseFloat(r.bal) || 0) : 0;
+  }
+
+  /* The newest count per drug, with the adjustment that settled it (if any).
+     A count with no settling adjustment and a non-zero variance is an OPEN
+     discrepancy — that is what the dashboard and SettingsHealth flag. */
+  function narcCounts({ ndId, from, to } = {}) {
+    const where = ["l.entry_type='count'", 'l.voided=0'], params = [];
+    if (ndId) { where.push('l.nd_id=?'); params.push(ndId); }
+    if (from) { where.push('date(l.entry_date) >= date(?)'); params.push(from); }
+    if (to)   { where.push('date(l.entry_date) <= date(?)'); params.push(to); }
+    return all(`SELECT l.*, d.drug_name, d.strength, d.unit_label, d.drug_class,
+        (SELECT COALESCE(SUM(a.qty),0) FROM narcotic_ledger a
+           WHERE a.count_id = l.entry_id AND a.voided=0) AS settled_qty,
+        (SELECT COUNT(*) FROM narcotic_ledger a
+           WHERE a.count_id = l.entry_id AND a.voided=0) AS settled_n
+      FROM narcotic_ledger l JOIN narcotic_drugs d ON d.nd_id = l.nd_id
+      WHERE ${where.join(' AND ')}
+      ORDER BY l.entry_date DESC, l.entry_id DESC`, params);
+  }
+
+  /* Catalogue + custom products that LOOK like a narcotic, for the register's
+     suggestion list. Candidates only — Narcotics.suggestFromCatalogue filters
+     these and a human confirms each one before it enters the register. */
+  function narcCatalogueCandidates() {
+    const cat = all(`SELECT product_id, mckesson_item_no, description, din,
+        narcotic_indicator, schedule_flag, qty_on_hand
+        FROM products
+        WHERE (narcotic_indicator IS NOT NULL AND TRIM(narcotic_indicator) <> '')
+           OR schedule_flag IN ('btc','btc_ctrl')
+        ORDER BY description`);
+    // custom_products has no DIN column, and adding one with nowhere in Settings
+    // to type it would be another dead-end setting (the 1.4.8 "Worker URL"
+    // class). A hand-entered BTC product is matched by its custom_product_id
+    // link on the register row instead.
+    const cus = all(`SELECT custom_product_id, description, schedule_flag, qty_on_hand
+        FROM custom_products WHERE schedule_flag IN ('btc','btc_ctrl')
+        ORDER BY description`)
+      .map(r => ({ ...r, din: null, product_id: null, narcotic_indicator: null,
+                   mckesson_item_no: null }));
+    return [...cat, ...cus];
   }
 
   /* ---- Partial Refund ---- */
@@ -1301,6 +1644,13 @@ const DB = (() => {
     createTransaction, updateTransactionStatus, getTransaction,
     getTransactionsForPatient, getTransactionsForDate, reverseTransaction, saveRphSignoff,
     addBtcLog, getBtcLog, getBtcLogAll, addBtcReceived, createRefundTransaction,
+    // Narcotic & controlled inventory (2.1.3)
+    narcDrugs, narcDrug, saveNarcoticDrug, setNarcoticDrugActive,
+    findNarcoticDrugByDin, findNarcoticDrugByProduct,
+    addNarcoticEntry, addNarcoticEntries, narcEntryExists, narcExistingRefs,
+    narcLedger, narcEntry, voidNarcoticEntry, narcBalanceRows, narcBalanceAsOf, narcCounts,
+    narcCatalogueCandidates,
+    normDin: _normDin, NARC_IN, NARC_OUT,
     addShiftChecklist, getShiftChecklists, getShiftChecklistsAll, getShiftChecklist, setShiftChecklistPdf,
     addTransactionItem, getItemsForTransaction,
     addPayment, getPaymentsForTransaction,

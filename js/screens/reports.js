@@ -1554,6 +1554,21 @@ class ReportsScreen {
         self._showInvoiceReview(rows, (applied) => {
           applied.forEach(r => {
             DB.adjustStock('catalog', r.prod.product_id, r.units);
+            /* Narcotic count book (2.1.3). Keyed by invoice + item number, so
+               re-receiving the same invoice cannot add the stock twice. Returns
+               null for anything not in the narcotic register — the normal case
+               — and never throws: receiving stock must not fail over a ledger
+               entry. Note the classifier above already skips Rx/narcotic lines
+               for POS stock, but a BTC line CAN be a registered drug. */
+            try {
+              Narcotics.recordReceipt({
+                product: r.prod, units: r.units,
+                invoice_no: r.li.invoiceNumber || r.li.invoiceNo || null,
+                supplier: 'McKesson', item_no: r.li.itemNumber || null,
+                din: r.prod.din || null,
+                staff_name: Auth.current()?.name || null,
+              });
+            } catch (e) { console.warn('narcotic receipt entry failed:', e.message); }
             received.push({ desc: r.desc, source:'catalog', id:r.prod.product_id,
                             qty: r.units, newQty: (r.prod.qty_on_hand||0) + r.units });
           });

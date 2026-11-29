@@ -62,6 +62,12 @@
         el = s.render(params);
         break;
       }
+      case 'narcotics': {
+        const s = new NarcoticsScreen({ onNavigate: navigate });
+        currentScreen = s;
+        el = s.render(params);
+        break;
+      }
       default:
         navigate('login');
         return;

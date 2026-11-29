@@ -48,7 +48,7 @@ is a Mac (this repo). **Claude cannot run the app** — the user tests on Window
 - **Must stay in sync with** `electron-app/package.json` `"version"` (that names the installer `.exe`).
 - Shown in-app on the **login screen** and **Settings top-right**.
 - Scheme: `MAJOR.MINOR.PATCH`. Most builds = PATCH bump.
-- **Current version: 2.1.2**
+- **Current version: 2.1.3**
 - When making a build, bump both files and note it in the Work Log below.
 
 ---
@@ -70,7 +70,8 @@ pharmacy-pos/
 │   │   ├── patient.js
 │   │   ├── transaction.js
 │   │   ├── settings.js     # ALL settings tabs (largest file)
-│   │   └── reports.js      # reports + McKesson order/receive + BTC log
+│   │   ├── reports.js      # reports + McKesson order/receive + BTC log
+│   │   └── narcotics.js    # narcotic count book: on hand, counts, receive/adjust, register page, WinRx sync, reconciliation
 │   ├── api/
 │   │   ├── mckesson.js     # SOAP: catalog/upload/invoices (via electronAPI.mckessonSoap)
 │   │   ├── clover.js       # talks to local clover bridge
@@ -83,6 +84,8 @@ pharmacy-pos/
 │   │   ├── shelf-tags.js   # shelf price tags + EAN/UPC barcodes
 │   │   ├── scheduler.js    # automated daily/monthly report emails
 │   │   ├── settings-health.js  # SettingsHealth (setup checks) + SettingsLink (error → setting deep links)
+│   │   ├── ar.js           # THE Accounts Receivable reconciliation (one place — gotcha 12)
+│   │   ├── narcotics.js    # THE narcotic balance engine (one place — gotcha 19)
 │   │   ├── tax.js, audit.js, report-print.js
 │   └── parsers/            # barcode.js, webcat.js (McKesson catalog format)
 ├── electron-app/
@@ -215,6 +218,26 @@ pharmacy-pos/
     suite against exactly what is about to be committed. Also: a read-modify-write of a whole file can
     land in the same second as another session's — re-read immediately before writing.
 
+19. **The narcotic count book: a PHYSICAL COUNT NEVER SETS THE BALANCE, and
+    `Narcotics.balances()` is the only place a balance is computed** (same rule as AR,
+    gotcha 12). A count writes `entry_type='count'` with `qty = 0`, carrying `counted_qty` and the
+    `expected_qty` **snapshotted at that moment**; the book is only brought into line by a separate
+    signed `count_adjust` that references the count. So the discrepancy stays on the register page
+    after it is settled — which is the entire point of a perpetual inventory, and why a count must not
+    just overwrite the number. Snapshotting `expected` also matters: recomputing it later would give a
+    different answer once more movements land, and the variance would stop being reproducible.
+    Three more traps in the same feature:
+    **(a) The ledger is append-only.** No UPDATE, no DELETE — a wrong row is `voided` with a reason
+    and a name, stays on the printed page struck through, and drops out of the balance.
+    **(b) The sign comes from the entry TYPE, never the caller** (`NARC_IN` / `NARC_OUT` in `db.js`).
+    A caller that picks its own sign is how 1.4.5 charged a customer for a refund.
+    **(c) `/getNarcoticDispenses` is filtered to the register's DINs, so it can NEVER report a drug
+    that is MISSING from the register.** The "dispensed but not registered" warning therefore has to
+    come from the unfiltered `/getDrugCandidates` — asking the filtered query and counting its misses
+    always returns zero and quietly implies the register is complete. Caught by a test, not by review.
+    Also: a reversed fill is booked as the dispense **and** a reversal, both dated. AR filters
+    reversals out (no money is owed); inventory must not, so the two must never share a query.
+
 ---
 
 ## What's Been Built (feature state)
@@ -227,6 +250,9 @@ pharmacy-pos/
 - Shelf tags: Avery + thermal presets, real UPC/EAN-13 barcodes, live preview
 - Reports: sales/tax/method/products/shifts/BTC; daily+monthly automated emails with selectable sections
 - Clover: in-app bridge, Settings-based device config, pair, sale, refund, no Clover receipt prompt
+- Narcotic & controlled perpetual inventory (2.1.3): explicit drug register, append-only ledger,
+  WinRx dispense import, blind physical counts with signed discrepancy resolution, loss/theft,
+  printable register page + count sheet + reconciliation
 - Settings (1.4.8): task-based navigation + search, Overview with setup health checks, ⚠ badges (sidebar + POS
   button), error messages that deep-link to the fix, real folder checks + Open folder, one Receipt Design page,
   SMTP-only Email with Gmail/Outlook quick setup
@@ -254,7 +280,93 @@ pharmacy-pos/
 
 ## Work Log (newest first — append new entries here)
 
-### 2.1.2 — (current)
+### 2.1.3 — (current)
+**Asked: "now we have complete picture of communicating with sql, lets build Inventory Management,
+especially for narcotics."** Agreed the shape first (count book / both Rx+BTC sides / register with
+WinRx+catalogue suggestions). **⚠ `main.js` changed → REBUILD REQUIRED.**
+
+- **What was there before: nothing.** The EOD checklist item at `checklists.js:95` says it outright —
+  *"Controlled, targeted & narcotic dispenses report printed from **WinRx** — RPh reviewed running
+  balance, signed and filed in **narcotic binder**."* The POS had `products.qty_on_hand` (a single
+  number, auto-deducted on an OTC sale, no history) and `btc_log` (a counselling/sales record, not a
+  balance). No receipts, no counts, no running balance, no reconciliation.
+- **Two tables, and the split is the design.** `narcotic_drugs` is the REGISTER — the explicit list of
+  what this pharmacy counts. `narcotic_ledger` is the COUNT BOOK, append-only. See **gotcha 19** for
+  the rules; the short version is that a count records rather than overwrites, and one function
+  computes every balance.
+- **A drug is in the book because a human put it there.** WinRx and the McKesson catalogue only
+  *suggest*. `narcotic_drugs.source` records which suggestion a row came from, so an audit can tell a
+  confirmed entry from an imported one. Inferring the list would silently miss drugs, and "we thought
+  that column meant that" is not an answer during an inspection.
+- **Nothing assumes a narcotic column in WinRx, because nobody has seen one.** `docs/winrx-schema.md`
+  lists `DRUG`'s columns from the owner's third-party notes and none is a schedule flag.
+  `/getDrugCandidates` therefore ranks candidates by **what the pharmacy has actually dispensed** —
+  which needs no schema knowledge at all — and *additionally* reports any schedule-ish column it finds
+  (`drugScheduleColumn()`, resolved once per connection from `INFORMATION_SCHEMA` exactly like 1.4.22's
+  REFILL FK, reset when the pool reopens, name validated before interpolation, width-checked so a
+  50-char `DGTYPE` description is not mistaken for a code). Its value is shown as a hint, never used
+  as a filter.
+- **`/getNarcoticDispenses`** pulls fills for the registered DINs (chunked 500 params/query like
+  `/getRxOwners`, resolves REFILL's FK). Re-runnable: keyed on `REFILLID`, so running it twice cannot
+  double-count, and a reversal arriving on a later sync than its dispense is still booked.
+- **The till and receiving post themselves.** A BTC sale of a registered drug, a refund of one, and a
+  received McKesson invoice line all write ledger entries — each de-duplicated, each wrapped so it can
+  never fail the sale or the receipt it rides on, each returning null for the ordinary case of a
+  product nobody registered.
+- **Blind count by default.** The book figure is hidden while you type. A count you can see the answer
+  to is not a count. Toggle is on the page; the printed count sheet has an empty quantity column for
+  the same reason.
+- **Loss/theft is steered away from being filed as a count correction.** The discrepancy modal says so
+  and points at the Loss/theft movement type, which warns that Health Canada wants it within 10 days
+  of discovery — and is explicit that the POS creates the inventory record, not the report.
+- **A balance below zero is called out as always wrong** (more recorded leaving than ever came in —
+  usually a missing opening receipt, or a WinRx sync run before the first count).
+- **Settings → Products & Checkout → Narcotic Inventory**: count interval and who may post an
+  adjustment. The admin-only switch is **enforced** in the reconcile modal, not just stored — a
+  setting with no effect is the 1.4.8 "Worker URL" dead end. Three `SETTINGS_SEARCH` entries,
+  `Settings → Narcotic Inventory` added to `SettingsLink`'s `MAP` (gotcha 11).
+- **`SettingsHealth`**: an empty register is **`setup`**, so a pharmacy not using this never lights the
+  POS badge; once drugs are registered, an unresolved discrepancy, a negative balance, a never-counted
+  drug with movements and an overdue count are each a **`warn`**.
+- **Tests — `node tests/narcotics.test.js` (171 assertions)**, real `db.js` functions on a real SQLite
+  schema plus the real engine. Pins: sign-from-type (a positive `loss` stored negative, a negative
+  `receipt` stored positive), a count not moving the balance, `expected` surviving later movements,
+  reconcile refusing twice / without a reason / without a pharmacist, void keeping the row, opening
+  balance carried onto a mid-month page, pack→unit conversion refusing when no pack size is set,
+  `mapFills` (reversals → two entries, duplicates, zero qty, both WinRx column spellings), the sync
+  idempotent over four runs, retire-keeps-history, till/receipt de-duplication, `'N'` still meaning
+  narcotic (gotcha 13), and wiring — both routes in `SQL_ROUTES` (gotcha 16), no hard-coded `RERXNUM`,
+  the dispense query NOT filtering reversals, and no second file touching `narcBalanceRows`.
+- **Two bugs the tests caught, both worth keeping in mind:** the "dispensed but not registered"
+  warning was **unreachable** (gotcha 19c) — it asked a DIN-filtered query and counted its misses, so
+  it would have reported zero for ever and implied the register was complete; and an unknown DIN whose
+  *first* fill carried no drug name kept `null` even when a later fill named it, showing the
+  pharmacist a bare number to identify.
+- **Verified in a real browser run** (static server + the real DB, no Electron — same method as 1.4.7
+  to 1.4.9): seeded three drugs and eight movements; On Hand showed 466 / 0 / −40 with the negative
+  row flagged and the header reading *"1 unresolved discrepancy · 1 negative · 1 count due"*; the
+  register page carried 500 → 470 → 410 → 470 → 466 with the count row showing its −4 and Void offered
+  only on the hand-entered row; a blind count of 5 against a book of 0 raised the modal, both guards
+  refused (no reason, no pharmacist), and resolving moved the balance to 5 while leaving the count row
+  intact with `settled_n = 1`; reconciliation arithmetic balanced on all three drugs; Settings search
+  for "narcotic" returned all three entries and landed on the page; catalogue suggestions offered `C`
+  as controlled and `N` as narcotic and excluded the vitamin. Fixed from that run: a pluralisation bug
+  in a health message.
+- **NOT verified against real WinRx** — no SQL Server is reachable from the Mac, so both new routes
+  are unexercised. **First things to check on Windows:** open Narcotics → WinRx Dispenses and run an
+  import; the result states how many fills came back and lists drugs dispensed but not registered. If
+  `scheduleColumn` shows up on the Drug Register's WinRx suggestion panel, note which column it found
+  — that is the first real evidence of how this WinRx marks a narcotic, and it belongs in
+  `docs/winrx-schema.md`.
+- **Deliberately not done:** ordinary (non-narcotic) stock is untouched — `qty_on_hand` still works
+  exactly as before, and the two are separate on purpose; no automatic Health Canada loss form; no
+  per-prescriber or per-patient narcotic analytics; a refunded controlled item is matched by DIN only
+  (a `transaction_items` row carries no product link), so an unregistered or DIN-less one must be put
+  back by hand.
+- `?v=`: `version.js`(32), `db.js`(38), `pharmacy-dashboard.js`(26), `settings-health.js`(6),
+  `pos.js`(93), `settings.js`(70), `reports.js`(30), `app.js`(11); new `narcotics.js`(1) ×2.
+
+### 2.1.2
 **Asked: "we have our faxes coming into our computer already. can we push them into ERX?"**
 Yes — but **not into `ERX`**, and the answer to that is the whole design. **⚠ `main.js` +
 `preload.js` changed → REBUILD REQUIRED.**

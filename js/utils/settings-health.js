@@ -102,6 +102,41 @@ const SettingsHealth = (() => {
     if (c.fax_in_folder && !c.winrx_fax_folder)
       add('fax', 'setup', 'Incoming faxes are listed but not pushed into WinRx — no WinRx fax folder set.', '#fax-winrx-folder');
 
+    /* Narcotic count book (2.1.3). An empty register is 'setup' — a pharmacy
+       not using the feature must not light the POS badge for ever (gotcha 11).
+       Once drugs ARE registered, each of these is the book quietly disagreeing
+       with the shelf, which is exactly what 'warn' is for. */
+    try {
+      if (DB.narcDrugs) {
+        const registered = DB.narcDrugs({ activeOnly: true });
+        if (!registered.length) {
+          add('narcotics', 'setup',
+            'No narcotics are being counted — the drug register is empty.', '#nx-open');
+        } else {
+          const days = parseInt(c.narc_count_days, 10);
+          const { rows, summary } = Narcotics.balances({ globalCountDays: days > 0 ? days : null });
+          if (summary.open_variances)
+            add('narcotics', 'warn',
+              `${summary.open_variances} narcotic count discrepanc${summary.open_variances === 1 ? 'y has' : 'ies have'} ` +
+              'not been resolved.', '#nx-open');
+          if (summary.negative)
+            add('narcotics', 'warn',
+              `${summary.negative} narcotic balance${summary.negative === 1 ? ' is' : 's are'} below zero — ` +
+              'more has been recorded leaving than ever came in.', '#nx-open');
+          const neverWithMoves = rows.filter(r => r.never_counted && r.move_count > 0).length;
+          if (neverWithMoves)
+            add('narcotics', 'warn',
+              `${neverWithMoves} narcotic${neverWithMoves === 1 ? '' : 's'} ha${neverWithMoves === 1 ? 's' : 've'} ` +
+              `movements recorded but ha${neverWithMoves === 1 ? 's' : 've'} never been counted against the shelf.`,
+              '#nx-open');
+          const overdue = summary.overdue - neverWithMoves;
+          if (overdue > 0)
+            add('narcotics', 'warn',
+              `${overdue} narcotic count${overdue === 1 ? ' is' : 's are'} overdue.`, '#nx-days');
+        }
+      }
+    } catch (_) { /* a check must never break the Settings page */ }
+
     if (c.auto_backup_enabled !== 'true') add('backup', 'warn', 'Nightly backup is off.', '#auto-backup-enabled');
     else if (!c.auto_backup_folder)       add('folders', 'warn', 'Nightly backup is on but has no folder to save to.', '#fd-backup');
 
@@ -138,6 +173,7 @@ const SettingsLink = (() => {
     ['Settings → Folders & Backup',                              'folders',      ''],
     ['Settings → Email & Reports',                               'emailreports', '#er-service'],
     ['Settings → Card Terminal',                                 'clover',       '#term-type'],
+    ['Settings → Narcotic Inventory',                            'narcotics',    '#nx-open'],
   ];
   const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
   const canOpen = () => typeof Auth !== 'undefined' && Auth.isManager();   // cashiers can't open Settings

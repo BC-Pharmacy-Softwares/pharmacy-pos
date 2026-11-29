@@ -470,8 +470,37 @@ const PharmacyDashboardAPI = (() => {
     return json;
   }
 
+  /* ── Narcotic inventory (2.1.3) ────────────────────────────────────────
+     Both are read-only. The count book lives in the POS database; WinRx is
+     only asked what was dispensed and which drugs are worth registering.    */
+
+  /* Fills for a set of DINs. Reversed fills come back WITH their REREVDATE —
+     the ledger records the dispense and the reversal as two movements, so
+     unlike AR this must not filter them out. */
+  async function getNarcoticDispenses({ DINs = [], From = null, To = null } = {}) {
+    if (!DINs.length) return { fills: [], dins: 0 };
+    const data = await _call('getNarcoticDispenses', {
+      DINs: DINs.map(String), From: From || null, To: To || null,
+    });
+    return { fills: data.fills || [], dins: data.dins || 0, refillFk: data.refillFk || null };
+  }
+
+  /* Candidates for the narcotic register, ranked by what has actually been
+     dispensed. `scheduleColumn` is null when WinRx has no column that looks
+     like a schedule flag — the list still works, it just carries no flag. */
+  async function getDrugCandidates({ Days = 90, Limit = 400 } = {}) {
+    const data = await _call('getDrugCandidates', { Days, Limit });
+    return {
+      scheduleColumn: data.scheduleColumn || null,
+      columns: data.columns || [],
+      drugs: data.drugs || [],
+      days: data.days || Days,
+    };
+  }
+
   return { getPatient, getPatients, getPatientProfile, getAllBilled, getPatientBilled, getAllBilledByRx, getRxOwners,
            getRxTx, getDrug, saveDocument, checkDocumentFiling, savePdfToFolder, ping, getPharmacyInfo,
-           getFaxInbox, pushFax };
+           getFaxInbox, pushFax,
+           getNarcoticDispenses, getDrugCandidates };
   // v10: dedicated POS worker; POST + JSON body; X-POS-Key auth; PHARMACY_ID in body
 })();

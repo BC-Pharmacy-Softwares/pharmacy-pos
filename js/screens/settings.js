@@ -37,6 +37,8 @@ const SETTINGS_NAV = [
   { icon: '🛒', group: 'Products & Checkout', pages: [
     { id: 'products', label: 'Products',
       about: 'Your custom products — prices, stock levels and tax flags.' },
+    { id: 'narcotics', label: 'Narcotic Inventory',
+      about: 'How often narcotics must be counted, and who may adjust the count book. The register itself lives on the Narcotics screen.' },
     { id: 'quickactions', label: 'Quick Action Buttons',
       about: 'One-tap buttons on the sales screen for common items and discounts.' },
     { id: 'barcode', label: 'Barcode Scanning',
@@ -93,6 +95,9 @@ const SETTINGS_SEARCH = [
   { t: 'Brand colours',                     tab: 'pharmacy', sel: '#sec-brand-kit',    k: 'colors color theme brand kit' },
   { t: 'Date, time & timezone',             tab: 'datetime', sel: '',                  k: 'clock time zone' },
 
+  { t: 'Narcotic count interval',           tab: 'narcotics', sel: '#nx-days',        k: 'controlled narcotic count every days perpetual inventory cadence' },
+  { t: 'Who may adjust the narcotic count', tab: 'narcotics', sel: '#nx-admin',       k: 'controlled permission reconcile discrepancy variance' },
+  { t: 'Narcotic register / count book',    tab: 'narcotics', sel: '#nx-open',        k: 'controlled drugs narcotics inventory ledger binder count sheet loss theft' },
   { t: 'Add a staff member',                tab: 'staff', sel: '#new-staff-name',      k: 'employee new user person' },
   { t: 'Staff PIN / change PIN',            tab: 'staff', sel: '#new-staff-pin',       k: 'password login code' },
   { t: 'Staff role (Admin / Manager / Cashier)', tab: 'staff', sel: '#new-staff-role', k: 'permission access' },
@@ -113,8 +118,6 @@ const SETTINGS_SEARCH = [
   { t: 'Ask to print or email a receipt',   tab: 'printer', sel: '#sel-receipt-mode',  k: 'after sale receipt print email both none prompt automatic' },
 
   { t: 'WinRx database connection',         tab: 'sql', sel: '#sql-server',            k: 'sql server patients prescriptions rx' },
-  { t: 'WinRx patient document table',      tab: 'sql', sel: '#sql-doc-table',         k: 'documents pickup upload winrx table dtnum' },
-  { t: 'WinRx PDF folder (patient documents)', tab: 'sql', sel: '#sql-pdf-folder',      k: 'documents pickup attach winrx pdf folder file not found' },
   { t: 'Incoming fax folder',              tab: 'fax', sel: '#fax-in-folder',   k: 'fax inbox folder where faxes land scan' },
   { t: 'WinRx fax folder',                 tab: 'fax', sel: '#fax-winrx-folder', k: 'winmail fax inbox push into winrx' },
   { t: 'Fax inbox table',                  tab: 'fax', sel: '#fax-table',        k: 'WINMAIL_RECEIVED table override' },
@@ -514,6 +517,7 @@ class SettingsScreen {
       case 'mckesson':     this._renderMcKesson(content);     break;
       case 'staff':        this._renderStaff(content);        break;
       case 'products':     this._renderProducts(content);     break;
+      case 'narcotics':    this._renderNarcotics(content);    break;
       case 'shelftags':    this._renderShelfTags(content);    break;
       case 'nametags':     this._renderNameTags(content);     break;
       case 'quickactions': this._renderQuickActions(content); break;
@@ -527,6 +531,95 @@ class SettingsScreen {
       case 'backup':       this._renderBackup(content);       break;
       case 'updates':      this._renderUpdates(content);      break;
     }
+  }
+
+  /* Narcotic Inventory — the two settings the count book needs. The register,
+     the counts and the ledger are a screen of their own (NarcoticsScreen):
+     they are daily work, not configuration. */
+  async _renderNarcotics(content) {
+    const days  = parseInt(await Config.get('narc_count_days'), 10);
+    const adminOnly = (await Config.get('narc_adjust_admin')) === 'true';
+    const drugs = DB.narcDrugs ? DB.narcDrugs({ activeOnly: false }) : [];
+    let health = { rows: [], summary: { drugs: 0, overdue: 0, open_variances: 0, negative: 0 } };
+    try { health = Narcotics.balances({ globalCountDays: days > 0 ? days : null }); } catch (_) {}
+
+    content.innerHTML = `
+      <div class="settings-section">
+        <h3>Narcotic &amp; controlled inventory</h3>
+        <p style="color:var(--text-muted);font-size:13px;line-height:1.6;max-width:760px;">
+          The POS keeps a perpetual inventory for the drugs you put in the narcotic register: receipts,
+          dispenses imported from WinRx, till sales, losses, and physical counts with their
+          discrepancies. The day-to-day work — counting, receiving, the register page and the
+          reconciliation report — is on its own screen.
+        </p>
+        <button class="btn btn-primary" id="nx-open">&#128138; Open the Narcotic Register</button>
+
+        <div style="display:flex;gap:10px;flex-wrap:wrap;margin:16px 0;">
+          ${[['Drugs in register', health.summary.drugs, false],
+             ['Counts due', health.summary.overdue, health.summary.overdue > 0],
+             ['Unresolved discrepancies', health.summary.open_variances, health.summary.open_variances > 0],
+             ['Negative balances', health.summary.negative, health.summary.negative > 0]]
+            .map(([l, v, bad]) => `
+            <div style="background:${bad ? '#f8d7da' : 'var(--surface2)'};border:1px solid var(--border);
+                  border-radius:var(--radius);padding:10px 14px;min-width:120px;">
+              <div style="font-size:11px;text-transform:uppercase;color:${bad ? '#842029' : 'var(--text-muted)'};">${l}</div>
+              <div style="font-size:20px;font-weight:700;color:${bad ? '#842029' : 'inherit'};">${v}</div>
+            </div>`).join('')}
+        </div>
+
+        <div class="form-group">
+          <label for="nx-days">Count narcotics every (days)</label>
+          <input type="number" id="nx-days" min="1" max="365" value="${days > 0 ? days : Narcotics.DEFAULT_COUNT_DAYS}"
+                 style="max-width:140px;" />
+          <div style="font-size:12px;color:var(--text-muted);margin-top:4px;max-width:700px;">
+            A drug that has not been counted within this many days is flagged as due, on the Narcotic
+            Register and on the Settings badge. An individual drug can override this in the register.
+            This is a reminder interval, not a legal one — check your own provincial requirement.
+          </div>
+        </div>
+
+        <div class="form-group">
+          <label style="display:flex;align-items:center;gap:8px;">
+            <input type="checkbox" id="nx-admin" ${adminOnly ? 'checked' : ''} />
+            Only Admins may adjust the count book
+          </label>
+          <div style="font-size:12px;color:var(--text-muted);margin-top:4px;max-width:700px;">
+            Anyone can record a count — that is the point of counting. This restricts who may post the
+            signed adjustment that changes the balance afterwards. Either way the adjustment needs a
+            reason and a pharmacist's name, and it stays on the register page permanently.
+          </div>
+        </div>
+
+        <div id="nx-status" style="font-size:13px;min-height:18px;margin-bottom:8px;"></div>
+        <button class="btn btn-primary" id="nx-save">Save</button>
+
+        ${drugs.length ? '' : `
+          <div style="margin-top:18px;background:#fff3cd;color:#664d03;border-radius:var(--radius);
+                padding:10px 14px;font-size:13px;max-width:760px;">
+            <strong>The narcotic register is empty, so nothing is being counted yet.</strong>
+            Open the register and add the drugs you keep in the safe — it can suggest them from your
+            own WinRx dispensing history and from the McKesson catalogue's narcotic flags.
+          </div>`}
+      </div>`;
+
+    content.querySelector('#nx-open').addEventListener('click', () => {
+      if (window.App) window.App.navigate('narcotics');
+    });
+    content.querySelector('#nx-save').addEventListener('click', async () => {
+      const st = content.querySelector('#nx-status');
+      const d  = parseInt(content.querySelector('#nx-days').value, 10);
+      if (!(d > 0 && d <= 365)) {
+        st.innerHTML = '<span style="color:var(--danger);">Enter a count interval between 1 and 365 days.</span>';
+        return;
+      }
+      // setMany, not two set() calls — concurrent Config.set races (gotcha 4).
+      await Config.setMany({
+        narc_count_days:   String(d),
+        narc_adjust_admin: content.querySelector('#nx-admin').checked ? 'true' : 'false',
+      });
+      Audit.configChange(`Narcotic inventory settings saved (count every ${d} days)`);
+      st.innerHTML = '<span style="color:var(--success);">&#10003; Saved.</span>';
+    });
   }
 
   async _renderPharmacy(content) {

@@ -295,6 +295,7 @@ function getSqlConfigPath() {
    closed pool back before a request is answered.                           */
 let lastSqlConfig   = null;   // what the live pool was opened with
 let refillRxCol     = null;   // REFILL's FK to RX on THIS database (see REFILL-FK)
+let drugScheduleCol = null;   // DRUG's schedule/narcotic column, '' = none found (see NARCOTIC)
 let sqlReconnecting = null;   // single-flight: one reconnect at a time
 let sqlLastFailAt   = 0;      // when the last reconnect attempt failed
 const SQL_RETRY_COOLDOWN_MS = 5000;
@@ -323,6 +324,7 @@ async function connectSQL(configOverride) {
     sqlPool = null;
   }
   refillRxCol = null;      // another server/database may name its columns differently
+  drugScheduleCol = null;
 
   let config = configOverride;
   if (!config) {
@@ -1009,7 +1011,8 @@ function addSqlRoutes(expressApp) {
   const SQL_ROUTES = ['/getPatient', '/getPatients', '/getRxTx', '/debug-rx', '/getPatientProfile',
     '/getAllBilled', '/getPatientBilled', '/getAllBilledByRx', '/getRxOwners', '/getStore',
     '/getDrug', '/saveDocument', '/list-document-tables', '/schema-search', '/all-tables',
-    '/getFaxInbox', '/pushFax'];
+    '/getFaxInbox', '/pushFax',
+    '/getNarcoticDispenses', '/getDrugCandidates'];
   expressApp.use(SQL_ROUTES, async (req, res, next) => {
     if (await ensureSqlPool()) return next();
     res.status(503).json({
@@ -2234,6 +2237,219 @@ function addSqlRoutes(expressApp) {
       res.status(500).json({ ok: false, error: e.message });
     }
   });
+
+  /* NARCOTIC-BEGIN ─────────────────────────────────────────────────────────
+     Narcotic & controlled drug inventory. READ ONLY — both routes only SELECT.
+
+     The POS keeps the count book (narcotic_drugs + narcotic_ledger); WinRx is
+     where the dispensing happened, so it is the authority on what left the
+     shelf. These two routes are the only things the book needs from it:
+     the fills for a known set of DINs, and help building the register.
+
+     What is NOT assumed here: that WinRx marks a narcotic in any particular
+     column. docs/winrx-schema.md lists DRUG's columns from the owner's
+     third-party notes and none of them is a schedule flag, so guessing one and
+     filtering on it would silently leave drugs out of the register — the
+     failure mode this project keeps hitting (1.4.10, 1.4.13, 1.4.16, 1.4.18:
+     the query succeeds and shows less than the truth). Instead
+     /getDrugCandidates ranks by what the pharmacy has ACTUALLY DISPENSED, which
+     needs no schema knowledge at all, and reports any schedule-ish column it
+     finds as extra information for the pharmacist to judge. Either way a human
+     confirms every drug before it enters the register.                      */
+
+  const DRUG_SCHEDULE_CANDIDATES = ['DGNARC', 'DGSCHED', 'DGSCHEDULE', 'DGNARCOTIC',
+                                    'DGCLASS', 'DGTYPE', 'DGCONTROL', 'DGTC'];
+  // drugScheduleCol lives at module scope beside refillRxCol so that reopening
+  // the pool against another database re-resolves it.
+  let drugScheduleResolving = null;  // single-flight, like refillRxColumn()
+
+  /* Resolve once per connection, the same way 1.4.22 resolves REFILL's FK. A
+     read-only login may not see INFORMATION_SCHEMA, in which case the answer is
+     "no column" and the candidate list still works — it just carries no flag. */
+  async function drugScheduleColumn() {
+    if (drugScheduleCol !== null) return drugScheduleCol;
+    if (!drugScheduleResolving) {
+      drugScheduleResolving = (async () => {
+        try {
+          const result = await sqlPool.request().query(`
+            SELECT COLUMN_NAME, DATA_TYPE, CHARACTER_MAXIMUM_LENGTH
+            FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_NAME = 'DRUG'
+          `);
+          const cols = result.recordset.map(r => ({
+            name: String(r.COLUMN_NAME || '').toUpperCase(),
+            type: String(r.DATA_TYPE || '').toLowerCase(),
+            max:  r.CHARACTER_MAXIMUM_LENGTH,
+          }));
+          const byName = new Map(cols.map(c => [c.name, c]));
+          /* A schedule flag is a short code, so a wide text column with a
+             promising name is not one — DGTYPE could as easily be a 50-char
+             description. Require something that can hold a code. */
+          const short = c => c && (c.max == null || (c.max > 0 && c.max <= 4) ||
+                                   /^(char|nchar|varchar|nvarchar|int|tinyint|smallint)$/.test(c.type));
+          const hit = DRUG_SCHEDULE_CANDIDATES.find(n => short(byName.get(n)));
+          drugScheduleCol = safeSqlName(hit) || '';
+          console.log(drugScheduleCol
+            ? `WinRx DRUG schedule column: ${drugScheduleCol}`
+            : 'WinRx DRUG has no recognisable schedule column — narcotic candidates ' +
+              'will be ranked by dispensing history only.');
+        } catch (e) {
+          console.warn('Could not read DRUG\'s columns:', e.message);
+          drugScheduleCol = '';
+        }
+      })().then(() => { drugScheduleResolving = null; });
+    }
+    await drugScheduleResolving;
+    return drugScheduleCol;
+  }
+
+  /* Which DRUG columns exist, so a SELECT only names real ones. WinRx's DRUG
+     layout differs between installs (mapDrug already copes with DGGNAME vs
+     DGDESC), and naming a missing column throws for the whole query. */
+  async function drugColumnSet() {
+    try {
+      const r = await sqlPool.request().query(`
+        SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_NAME = 'DRUG'`);
+      return new Set(r.recordset.map(x => String(x.COLUMN_NAME || '').toUpperCase()));
+    } catch (_) { return null; }
+  }
+
+  /* An optional column becomes NULL rather than an error when it is absent. */
+  function _optCol(have, name, alias) {
+    const safe = safeSqlName(name);
+    if (!safe) return `NULL AS ${alias}`;
+    if (have && !have.has(safe.toUpperCase())) return `NULL AS ${alias}`;
+    return `d.${safe} AS ${alias}`;
+  }
+
+  /* /getNarcoticDispenses — fills of the register's DINs in a date range.
+     Body: { DINs: ['2244703', …], From: 'YYYY-MM-DD', To: 'YYYY-MM-DD' }
+
+     REREVDATE is returned rather than filtered on: a reversed fill still left
+     the shelf and came back, and the count book records both movements. AR
+     filters those rows out because no money is owed on a reversal; inventory
+     must not, which is why this does not reuse an AR query.                 */
+  expressApp.post('/getNarcoticDispenses', async (req, res) => {
+    const body = req.body || {};
+    const dins = [...new Set((body.DINs || [])
+      .map(v => String(v).replace(/\D/g, '').replace(/^0+/, ''))
+      .filter(v => v && v.length <= 12))];
+    if (!dins.length) return res.json({ fills: [], dins: 0 });
+
+    try {
+      const rfRx = await refillRxColumn();
+      const have = await drugColumnSet();
+      const fills = [];
+
+      // SQL Server allows ~2100 parameters per query; /getRxOwners uses the
+      // same 500 chunk. Two of the three params below are the date range.
+      for (let i = 0; i < dins.length; i += 500) {
+        const chunk = dins.slice(i, i + 500);
+        const reqst = sqlPool.request()
+          .input('from', sql.Date, body.From ? new Date(body.From) : null)
+          .input('to',   sql.Date, body.To   ? new Date(body.To)   : null);
+        chunk.forEach((v, j) => reqst.input('d' + j, sql.Float, Number(v)));
+
+        const result = await reqst.query(`
+          SELECT rf.REFILLID        AS FillId,
+                 rf.${rfRx}         AS RxNumber,
+                 rf.REQTY           AS Qty,
+                 rf.REEFDATE        AS FillDate,
+                 rf.REREVDATE       AS ReversedDate,
+                 r.RXDIN            AS DIN,
+                 ${_optCol(have, 'DGDESC', 'DrugName')},
+                 ${_optCol(have, 'DGFORM', 'Form')},
+                 LTRIM(RTRIM(COALESCE(p.PASURNAME, ''))) + ', ' +
+                 LTRIM(RTRIM(COALESCE(p.PAGIVEN, '')))   AS PatientName
+          FROM REFILL rf
+          JOIN RX r          ON r.RXNUM  = rf.${rfRx}
+          LEFT JOIN DRUG d   ON d.DGDIN  = r.RXDIN
+          LEFT JOIN PATIENT p ON p.PANUM = r.RXPANUM
+          WHERE r.RXDIN IN (${chunk.map((_, j) => '@d' + j).join(',')})
+            AND (@from IS NULL OR rf.REEFDATE >= @from)
+            AND (@to   IS NULL OR rf.REEFDATE <= @to)
+          ORDER BY rf.REEFDATE, rf.REFILLID
+        `);
+
+        result.recordset.forEach(r => fills.push({
+          FillId:       r.FillId == null ? null : String(r.FillId),
+          RxNumber:     r.RxNumber == null ? null : String(r.RxNumber),
+          Qty:          r.Qty == null ? 0 : parseFloat(r.Qty),
+          FillDate:     r.FillDate     || null,
+          ReversedDate: r.ReversedDate || null,
+          DIN:          r.DIN == null ? null : String(Number(r.DIN)),
+          DrugName:     r.DrugName ? String(r.DrugName).trim() : null,
+          Form:         r.Form     ? String(r.Form).trim()     : null,
+          PatientName:  r.PatientName ? String(r.PatientName).replace(/^,\s*|,\s*$/g, '').trim() || null : null,
+        }));
+      }
+      res.json({ fills, dins: dins.length, refillFk: rfRx });
+    } catch (e) {
+      console.error('/getNarcoticDispenses error:', e.message);
+      res.status(500).json({ error: e.message });
+    }
+  });
+
+  /* /getDrugCandidates — help build the register. Body: { Days: 90, Limit: 400 }
+
+     Ranked by fills in the window, because that is what the pharmacy really
+     keeps on the shelf, and it needs nothing from the schema. `ScheduleFlag` is
+     whatever the discovered column holds, passed through verbatim and
+     unfiltered — it is a hint for the pharmacist, not a decision. */
+  expressApp.post('/getDrugCandidates', async (req, res) => {
+    const body  = req.body || {};
+    const days  = Math.min(1095, Math.max(1, parseInt(body.Days, 10)  || 90));
+    const limit = Math.min(2000, Math.max(1, parseInt(body.Limit, 10) || 400));
+    try {
+      const rfRx     = await refillRxColumn();
+      const schedCol = await drugScheduleColumn();
+      const have     = await drugColumnSet();
+
+      const result = await sqlPool.request()
+        .input('days',  sql.Int, days)
+        .input('limit', sql.Int, limit)
+        .query(`
+          SELECT TOP (@limit)
+                 r.RXDIN                AS DIN,
+                 ${_optCol(have, 'DGDESC', 'DrugName')},
+                 ${_optCol(have, 'DGFORM', 'Form')},
+                 ${_optCol(have, 'DGSIZE', 'PackSize')},
+                 ${_optCol(have, schedCol || '', 'ScheduleFlag')},
+                 COUNT(*)               AS Fills,
+                 SUM(COALESCE(rf.REQTY, 0)) AS Qty,
+                 MAX(rf.REEFDATE)       AS LastFill
+          FROM REFILL rf
+          JOIN RX r        ON r.RXNUM = rf.${rfRx}
+          LEFT JOIN DRUG d ON d.DGDIN = r.RXDIN
+          WHERE rf.REEFDATE >= DATEADD(day, -@days, CAST(GETDATE() AS DATE))
+            AND rf.REREVDATE IS NULL
+            AND r.RXDIN IS NOT NULL
+          GROUP BY r.RXDIN${['DGDESC', 'DGFORM', 'DGSIZE', schedCol]
+            .filter(c => c && (!have || have.has(String(c).toUpperCase())) && safeSqlName(c))
+            .map(c => ', d.' + c).join('')}
+          ORDER BY COUNT(*) DESC
+        `);
+
+      res.json({
+        scheduleColumn: schedCol || null,
+        columns: have ? [...have].sort() : [],
+        days, limit,
+        drugs: result.recordset.map(r => ({
+          DIN:          r.DIN == null ? null : String(Number(r.DIN)),
+          DrugName:     r.DrugName ? String(r.DrugName).trim() : null,
+          Form:         r.Form     ? String(r.Form).trim()     : null,
+          PackSize:     r.PackSize == null ? null : parseFloat(r.PackSize),
+          ScheduleFlag: r.ScheduleFlag == null ? null : String(r.ScheduleFlag).trim(),
+          Fills:        parseInt(r.Fills, 10) || 0,
+          Qty:          r.Qty == null ? 0 : parseFloat(r.Qty),
+          LastFill:     r.LastFill || null,
+        })),
+      });
+    } catch (e) {
+      console.error('/getDrugCandidates error:', e.message);
+      res.status(500).json({ error: e.message });
+    }
+  });
+  /* NARCOTIC-END */
 }
 
 /* ------------------------------------------------------------------

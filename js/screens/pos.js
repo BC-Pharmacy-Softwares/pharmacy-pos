@@ -34,6 +34,7 @@ class POSScreen {
           </button>
           <button class="btn btn-outline btn-sm" id="btn-history">&#128203; History</button>
           <button class="btn btn-outline btn-sm" id="btn-reports">&#128200; Reports</button>
+          <button class="btn btn-outline btn-sm" id="btn-narcotics" title="Narcotic &amp; controlled count book">&#128138; Narcotics</button>
           <button class="btn btn-outline btn-sm" id="btn-customer-display" title="Open Customer Display">&#128065;</button>
           <button class="btn btn-sm" id="btn-shift"
                   style="border:1px solid var(--border);border-radius:var(--radius);
@@ -168,6 +169,12 @@ class POSScreen {
     this._el.querySelector('#btn-search-patient').addEventListener('click', () => this._onNavigate('patient', { returnToPos: true }));
     this._el.querySelector('#btn-history').addEventListener('click', () => this._showHistoryModal());
     this._el.querySelector('#btn-reports').addEventListener('click', () => this._onNavigate('reports'));
+    // The count book is daily work at the counter, so it gets its own button
+    // rather than living only behind Settings.
+    this._el.querySelector('#btn-narcotics').addEventListener('click', () => {
+      if (this._cart.length) this._holdCart();   // same as auto-lock / SettingsLink.go
+      this._onNavigate('narcotics');
+    });
     this._el.querySelector('#btn-shift').addEventListener('click', () => this._showShiftModal());
     this._updateShiftIndicator();
     this._checkStaleShift();
