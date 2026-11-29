@@ -67,7 +67,66 @@ const Auth = (() => {
   function logout() {
     if (_currentStaff) DB.logEvent(_currentStaff.name, 'LOGOUT', 'Manual logout');
     _currentStaff = null;
+    controlledLock();                 // never carry a narcotic unlock past a logout
     clearTimeout(_lockTimer);
+  }
+
+  /* ── Controlled-drug access ───────────────────────────────────────────────
+     Who may open the narcotic count book: an Admin, or a pharmacist.
+
+     There is NO PHARMACIST role in this app — the roles are ADMIN / MANAGER /
+     CASHIER (see roleLabel) — so a pharmacist is identified the way the rest
+     of the app identifies one: by having a License # on their staff record,
+     the same rule the checklist "Sign as" list uses. 1.4.7 is the warning
+     here: code that tested for a PHARMACIST role silently matched nobody.
+
+     A Manager without a licence therefore cannot open it, and a Cashier who
+     IS a licensed pharmacist can. The staff row is re-read from the database
+     rather than taken from the login snapshot, so a License # added a minute
+     ago takes effect without signing out.
+
+     The PIN unlock lives here, not in a screen, so that both the Settings
+     page and the register itself ask the same question and a logout clears
+     it. */
+  function staffRow(s) {
+    const who = s || _currentStaff;
+    if (!who) return null;
+    const id = who.staff_id != null ? who.staff_id : who.id;
+    try { return (id != null && DB.getStaff) ? (DB.getStaff(id) || who) : who; }
+    catch (_) { return who; }
+  }
+
+  function isPharmacist() {
+    const s = staffRow();
+    return !!s && String(s.license_number || '').trim() !== '';
+  }
+
+  function isPharmacistOrAdmin() {
+    const s = staffRow();
+    if (!s) return false;
+    return String(s.role || '').toUpperCase() === 'ADMIN' || isPharmacist();
+  }
+
+  let _controlledUntil = 0;
+  let _controlledWho   = null;
+  const CONTROLLED_UNLOCK_MS = 10 * 60 * 1000;
+
+  function controlledUnlock() {
+    const s = staffRow();
+    if (!s) return false;
+    _controlledUntil = Date.now() + CONTROLLED_UNLOCK_MS;
+    _controlledWho   = s.staff_id != null ? s.staff_id : s.id;
+    return true;
+  }
+
+  function controlledLock() { _controlledUntil = 0; _controlledWho = null; }
+
+  function controlledUnlocked() {
+    const s = staffRow();
+    if (!s) return false;
+    const id = s.staff_id != null ? s.staff_id : s.id;
+    if (_controlledWho !== null && id !== _controlledWho) return false;   // not your unlock
+    return Date.now() < _controlledUntil;
   }
 
   function current() { return _currentStaff; }
@@ -109,5 +168,6 @@ const Auth = (() => {
     return DB.createStaff(name, hashed, 'ADMIN');
   }
 
-  return { setLockCallback, touch, login, logout, current, isLoggedIn, isAdmin, isManager, roleLabel, hashPin, verifyPin, createInitialAdmin };
+  return { setLockCallback, touch, login, logout, current, isLoggedIn, isAdmin, isManager, roleLabel, hashPin, verifyPin, createInitialAdmin,
+           isPharmacist, isPharmacistOrAdmin, controlledUnlock, controlledLock, controlledUnlocked };
 })();

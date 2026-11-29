@@ -48,7 +48,7 @@ is a Mac (this repo). **Claude cannot run the app** — the user tests on Window
 - **Must stay in sync with** `electron-app/package.json` `"version"` (that names the installer `.exe`).
 - Shown in-app on the **login screen** and **Settings top-right**.
 - Scheme: `MAJOR.MINOR.PATCH`. Most builds = PATCH bump.
-- **Current version: 2.1.6**
+- **Current version: 2.1.7**
 - When making a build, bump both files and note it in the Work Log below.
 
 ---
@@ -280,7 +280,52 @@ pharmacy-pos/
 
 ## Work Log (newest first — append new entries here)
 
-### 2.1.6 — (current)
+### 2.1.7 — (current)
+**Asked: "Keep narcotic counting in settings and need a pin to enter, only Admin and Pharmacist can
+enter."** All three done. No `main.js`/`preload.js` change, but rebuild so `resources/app/` keeps up.
+- **THE TRAP, and the reason this needed care: there is no PHARMACIST role in this app.** The roles
+  are ADMIN / MANAGER / CASHIER (`Auth.roleLabel`), and gotcha 11 / the 1.4.7 entry record what
+  happens to code that assumes otherwise — the checklist "Sign as" list matched nobody and silently
+  fell back to typed attestation. So "Pharmacist" here means what it means everywhere else in this
+  app: **a staff member with a License # on their record**. A Manager without one cannot open the
+  count book; a Cashier who IS a licensed pharmacist can. Had this been written as
+  `role === 'PHARMACIST'` it would have locked out every pharmacist in the building and nobody would
+  have seen why.
+- **The rule lives in `Auth`, not in a screen** — `isPharmacist()`, `isPharmacistOrAdmin()`,
+  `controlledUnlock/Lock/Unlocked()`. Two screens ask the same question of one place, which is the
+  gotcha 12 rule; a second copy in `settings.js` is how the old app came to disagree with itself.
+  The staff row is **re-read from the database**, not taken from the login snapshot, so a License #
+  an Admin adds right now lets that pharmacist in without signing out.
+- **PIN to enter.** Settings → Narcotic Inventory is marked `controlled: true` and renders a lock
+  screen until the signed-in person re-enters **their own** PIN (`Auth.verifyPin`, the same check the
+  RPh sign-off uses). The unlock lasts 10 minutes so that Settings → register → back does not ask
+  three times, **belongs to the person who entered it** (another login does not inherit it), and is
+  cleared by `logout()`. Both a successful and a failed entry are written to the audit log as
+  `NARCOTIC_ACCESS` — a controlled-drug record should say who opened it and who tried.
+- **Two ways in, both gated.** The *Open the Narcotic Register* button re-checks rather than trusting
+  the page it sits on, and `NarcoticsScreen.render()` refuses outright if the rule is not satisfied —
+  `App.navigate('narcotics')` is reachable on its own, so the screen cannot rely on the route.
+- **"Keep narcotic counting in settings" — unchanged, deliberately.** Settings → Narcotic Inventory
+  is still the only way in and still holds the interval and the who-may-adjust switch; the register
+  itself remains its own screen, reached only from there. **If what was wanted is the whole register
+  moved INTO the Settings page, that is not what this does** — say so and it is a separate piece of
+  work.
+- **Caught by writing the test, not by running it:** my locked screen's Back button called
+  `this.onNavigate`, but the property is `this._onNavigate` — it would have done nothing, trapping
+  whoever hit the lock screen. The test now asserts the property name and that no bare `onNavigate`
+  survives.
+- **Tests — `node tests/narcotic-access.test.js` (33 assertions)**: the real rule lifted out of
+  `auth.js` against a fake staff table — Admin in, licensed Cashier in, Manager out, Cashier out, a
+  whitespace-only licence out, nobody signed in out; a licence added mid-session taking effect; the
+  unlock being per-person, lockable and never inherited; and wiring — logout clears it, the nav entry
+  is marked, the page refuses then asks for a PIN, a wrong PIN does not unlock, both outcomes are
+  logged, the gating code keeps no second copy of the rule or its own clock, the button is gated, the
+  register screen checks for itself, and counting is still in Settings.
+- **Not exercised on Windows** — the lock screen, the PIN modal and the 10-minute window want one
+  real look.
+- `?v=`: `version.js`(36), `auth.js`(8), `settings.js`(73), `narcotics.js`(2).
+
+### 2.1.6
 **Asked: "Use the Logo, that looks better and little bit about pharmaid"** — About & Updates ended in
 a bare line of grey text. No `main.js`/`preload.js` change, but rebuild so `resources/app/` stays in
 step (and so the new image ships).

@@ -37,7 +37,7 @@ const SETTINGS_NAV = [
   { icon: '🛒', group: 'Products & Checkout', pages: [
     { id: 'products', label: 'Products',
       about: 'Your custom products — prices, stock levels and tax flags.' },
-    { id: 'narcotics', label: 'Narcotic Inventory',
+    { id: 'narcotics', label: 'Narcotic Inventory', controlled: true,
       about: 'How often narcotics must be counted, and who may adjust the count book. The register itself lives on the Narcotics screen.' },
     { id: 'quickactions', label: 'Quick Action Buttons',
       about: 'One-tap buttons on the sales screen for common items and discounts.' },
@@ -183,6 +183,8 @@ function _settingsPage(id) {
 }
 function _settingsVisible(page) { return !page.desktop || !!window.electronAPI; }
 
+/* Who may open the narcotic count book, and the PIN unlock, both live in
+   Auth — one rule, shared with the register screen, cleared on logout. */
 class SettingsScreen {
   constructor({ onNavigate }) {
     this._onNavigate = onNavigate;
@@ -346,8 +348,98 @@ class SettingsScreen {
       return;
     }
 
+    /* Narcotic pages: Admin or a licensed pharmacist, and a PIN to get in. */
+    if (found.page.controlled) {
+      if (!this._mayOpenControlled()) {
+        content.innerHTML = `
+          <div class="settings-section" style="text-align:center;padding:60px 40px;">
+            <div style="font-size:40px;margin-bottom:14px;">&#128274;</div>
+            <div style="font-weight:700;font-size:16px;margin-bottom:8px;">Admin or Pharmacist Only</div>
+            <div style="color:var(--text-muted);font-size:13px;max-width:420px;margin:0 auto;">
+              The narcotic count book can only be opened by an <strong>Admin</strong>, or by a
+              pharmacist &mdash; a staff member with a <strong>License #</strong> on their record.<br/><br/>
+              If you are a pharmacist and cannot get in, your License # is missing:
+              an Admin can add it in Settings &rarr; Staff &amp; Pharmacists.
+            </div>
+          </div>`;
+        return;
+      }
+      if (!this._controlledUnlocked()) {
+        content.innerHTML = `
+          <div class="settings-section" style="text-align:center;padding:60px 40px;">
+            <div style="font-size:40px;margin-bottom:14px;">&#128273;</div>
+            <div style="font-weight:700;font-size:16px;margin-bottom:8px;">Enter your PIN</div>
+            <div style="color:var(--text-muted);font-size:13px;margin-bottom:18px;">
+              The narcotic count book is a controlled-drug record, so it asks who is opening it.
+            </div>
+            <button class="btn btn-primary" id="nx-unlock">&#128273; Unlock</button>
+          </div>`;
+        content.querySelector('#nx-unlock').addEventListener('click', async () => {
+          if (await this._askControlledPin()) this.render({ tab, field: sel });
+        });
+        return;
+      }
+    }
+
     this._renderTab(tab);
     if (sel) this._highlight(sel);
+  }
+
+  _staffRow()           { return (typeof Auth !== 'undefined') ? Auth.current() : null; }
+  _mayOpenControlled()  { return typeof Auth !== 'undefined' && Auth.isPharmacistOrAdmin(); }
+  _controlledUnlocked() { return typeof Auth !== 'undefined' && Auth.controlledUnlocked(); }
+
+  /* Resolves true once the signed-in person re-enters their own PIN. */
+  _askControlledPin() {
+    return new Promise((resolve) => {
+      const staff = this._staffRow();
+      if (!staff) { resolve(false); return; }
+      const id = staff.staff_id != null ? staff.staff_id : staff.id;
+
+      const modal = document.createElement('div');
+      modal.className = 'modal-overlay';
+      modal.innerHTML = `
+        <div class="modal" style="max-width:360px;">
+          <h3 style="margin-top:0;">&#128273; Narcotic register</h3>
+          <p style="font-size:13px;color:var(--text-muted);">
+            Signed in as <strong>${String(staff.name || '').replace(/[&<>]/g, '')}</strong>.
+            Enter your PIN to open the controlled-drug count book.
+          </p>
+          <input type="password" id="nx-pin" inputmode="numeric" autocomplete="off"
+                 placeholder="PIN" style="width:100%;text-align:center;letter-spacing:6px;font-size:20px;" />
+          <div id="nx-pin-err" style="color:var(--danger);font-size:12px;min-height:16px;margin-top:6px;"></div>
+          <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:12px;">
+            <button class="btn btn-outline" id="nx-pin-cancel">Cancel</button>
+            <button class="btn btn-primary" id="nx-pin-ok">Unlock</button>
+          </div>
+        </div>`;
+      document.body.appendChild(modal);
+      const input = modal.querySelector('#nx-pin');
+      const err   = modal.querySelector('#nx-pin-err');
+      input.focus();
+
+      const close = (val) => { modal.remove(); resolve(val); };
+      const submit = async () => {
+        const pin = input.value.trim();
+        if (!pin) { err.textContent = 'Enter your PIN.'; return; }
+        const ok = await Auth.verifyPin(parseInt(id, 10), pin);
+        if (!ok) {
+          err.textContent = 'That PIN is not right.';
+          input.value = ''; input.focus();
+          try { DB.logEvent(staff.name, 'NARCOTIC_ACCESS', 'Failed PIN at the narcotic register'); } catch (_) {}
+          return;
+        }
+        Auth.controlledUnlock();
+        try { DB.logEvent(staff.name, 'NARCOTIC_ACCESS', 'Opened the narcotic register'); } catch (_) {}
+        close(true);
+      };
+      modal.querySelector('#nx-pin-ok').addEventListener('click', submit);
+      modal.querySelector('#nx-pin-cancel').addEventListener('click', () => close(false));
+      input.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter')  { e.preventDefault(); submit(); }
+        if (e.key === 'Escape') { e.preventDefault(); close(false); }
+      });
+    });
   }
 
   /* Scroll to a field and flash it. Several pages render asynchronously,
@@ -602,7 +694,11 @@ class SettingsScreen {
           </div>`}
       </div>`;
 
-    content.querySelector('#nx-open').addEventListener('click', () => {
+    content.querySelector('#nx-open').addEventListener('click', async () => {
+      // Reached only from a page that is already gated, but the register is a
+      // controlled-drug record — check again rather than trust the route in.
+      if (!this._mayOpenControlled()) return;
+      if (!this._controlledUnlocked() && !(await this._askControlledPin())) return;
       if (window.App) window.App.navigate('narcotics');
     });
     content.querySelector('#nx-save').addEventListener('click', async () => {

@@ -32,6 +32,32 @@ class NarcoticsScreen {
     if (params.tab)  this._tab  = params.tab;
     if (params.ndId) this._ndId = params.ndId;
 
+    /* The count book is a controlled-drug record. Settings gates the way in,
+       but this screen is reachable by navigate('narcotics') on its own, so it
+       checks for itself rather than trusting the route. Same rule, same place:
+       Auth. No PIN prompt here — the unlock is what the PIN bought. */
+    if (typeof Auth !== 'undefined' && !(Auth.isPharmacistOrAdmin() && Auth.controlledUnlocked())) {
+      this._el = document.createElement('div');
+      this._el.className = 'settings-screen';
+      this._el.innerHTML = `
+        <div class="topbar">
+          <button class="btn btn-outline btn-sm" id="btn-back">&#8592; Back</button>
+          <span style="font-weight:600;font-size:15px;margin-left:8px;">Narcotic &amp; Controlled Inventory</span>
+        </div>
+        <div style="text-align:center;padding:70px 40px;">
+          <div style="font-size:40px;margin-bottom:14px;">&#128274;</div>
+          <div style="font-weight:700;font-size:16px;margin-bottom:8px;">Locked</div>
+          <div style="color:var(--text-muted);font-size:13px;max-width:430px;margin:0 auto;">
+            The narcotic count book opens from
+            <strong>Settings &rarr; Narcotic Inventory</strong>, which asks for your PIN.
+            Only an Admin or a pharmacist (a staff member with a License #) can open it.
+          </div>
+        </div>`;
+      this._el.querySelector('#btn-back')
+        .addEventListener('click', () => this._onNavigate && this._onNavigate('pos'));
+      return this._el;
+    }
+
     this._el = document.createElement('div');
     this._el.className = 'settings-screen';
     this._el.innerHTML = `
