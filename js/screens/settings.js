@@ -129,7 +129,7 @@ const SETTINGS_SEARCH = [
   { t: 'Send faxes automatically',         tab: 'fax', sel: '#fax-sched-on',    k: 'schedule windows task scheduler every 5 minutes automatic background refresh push' },
   { t: 'How often faxes are sent',         tab: 'fax', sel: '#fax-sched-mins',  k: 'interval minutes schedule automatic fax' },
   { t: 'WinRx patient document table',      tab: 'sql', sel: '#sql-doc-table',         k: 'documents pickup upload winrx table dtnum' },
-  { t: 'WinRx PDF folder (patient documents)', tab: 'sql', sel: '#sql-pdf-folder',      k: 'documents pickup attach winrx pdf folder file not found' },
+  { t: 'WinRx PDF folder (patient documents)', tab: 'folders', sel: '#fd-doc-pdf',     k: 'documents pickup attach winrx pdf folder file not found save folders' },
   { t: 'McKesson username & password',      tab: 'mckesson', sel: '#mk-user',          k: 'pharmaclik login' },
   { t: 'McKesson Account # (orders)',       tab: 'mckesson', sel: '#mk-account',       k: 'pharmaclik ordering' },
   { t: 'McKesson Customer # (invoices & catalog)', tab: 'mckesson', sel: '#mk-customer', k: 'pharmaclik invoice' },
@@ -4212,6 +4212,11 @@ class SettingsScreen {
         what: 'The folder WinRx reads its faxes from. A fax sent from the POS is copied here, and WinMail lists it itself on Refresh — the POS does not write the inbox row, so one fax is one entry.',
         ph: 'e.g. D:\\WinRX\\fax',
         unset: 'Faxes will NOT be pushed into WinRx.' },
+      { key: 'winrx_pdf_folder', id: 'fd-doc-pdf',
+        title: 'WinRx Patient Documents',
+        what: 'WinRx keeps a patient document as a file here and stores only its filename against the patient, so this must be the folder WinRx itself opens documents from — the one named in a &ldquo;File Not Found&rdquo; message. Each Rx pickup confirmation is written here and attached. Check it with <a href="#" data-goto="sql" data-goto-field="#btn-doc-check">WinRx &amp; McKesson → WinRx Connection</a>.',
+        ph: 'e.g. D:\\WinRX\\pdf',
+        unset: 'Pickup receipts will NOT be attached to the patient in WinRx.' },
       { key: 'auto_backup_folder', id: 'fd-backup', admin: true,
         title: 'Nightly Backup',
         what: 'A copy of the whole database, saved every night. Ideally a OneDrive, network or external-drive folder, so a copy lives off this PC. The schedule is under <a href="#" data-goto="backup" data-goto-field="#auto-backup-enabled">Backup &amp; Restore</a>.',
@@ -4967,19 +4972,22 @@ class SettingsScreen {
         <h3>Patient Documents</h3>
         <p class="text-muted" style="font-size:13px;margin-bottom:12px;">
           WinRx keeps patient documents as files in its own PDF folder and stores only the
-          filename against the patient. Set that folder below and each Rx pickup confirmation
-          is written there and attached to the patient automatically. <strong>Leave it blank
+          filename against the patient. With that folder set, each Rx pickup confirmation is
+          written there and attached to the patient automatically. <strong>Leave it blank
           and nothing is attached</strong> — scanning the printed receipt keeps working either way.
         </p>
         <div class="form-group">
-          <label>WinRx PDF folder <span style="font-weight:400;color:var(--text-muted);">(blank = don't attach documents)</span></label>
-          <div style="display:flex;gap:8px;">
-            <input type="text" id="sql-pdf-folder" value="${pdfDir}" placeholder="D:\WinRX\pdf" />
-            <button class="btn btn-outline" data-browse="#sql-pdf-folder" style="white-space:nowrap;">&#128193; Browse</button>
+          <label>WinRx PDF folder</label>
+          <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;">
+            <code id="sql-pdf-folder-show" style="font-size:13px;">${pdfDir
+              ? String(pdfDir).replace(/[&<>]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]))
+              : '<span style="color:var(--danger);">not set — nothing is attached</span>'}</code>
+            <a href="#" data-goto="folders" data-goto-field="#fd-doc-pdf" style="font-size:13px;">Change in Save Folders &rarr;</a>
           </div>
-          <small class="text-muted" id="sql-pdf-folder-status">
-            This is the folder WinRx opens documents from — the same one named in a
-            &ldquo;File Not Found&rdquo; message.
+          <small class="text-muted">
+            The folder WinRx opens documents from — the same one named in a
+            &ldquo;File Not Found&rdquo; message. It lives with every other folder the POS writes
+            to, under Folders &amp; Backup &rarr; Save Folders.
           </small>
         </div>
         <div class="form-group">
@@ -5066,27 +5074,7 @@ class SettingsScreen {
       Audit.configChange(`WinRx document table set to ${v || '(automatic)'}`);
     });
 
-    const pdfDirEl = content.querySelector('#sql-pdf-folder');
-    const pdfDirSave = async () => {
-      const v = pdfDirEl.value.trim();
-      await Config.set('winrx_pdf_folder', v);
-      const statusEl = content.querySelector('#sql-pdf-folder-status');
-      if (!v) {
-        statusEl.textContent = 'Saved — pickup documents will not be attached in WinRx.';
-        statusEl.style.color = '';
-      } else {
-        statusEl.textContent = `Saved — checking ${v}…`;
-        statusEl.style.color = '';
-        const chk = window.electronAPI?.checkFolder ? await window.electronAPI.checkFolder(v) : null;
-        if (!chk)                  statusEl.textContent = `Saved — documents will be written to ${v}.`;
-        else if (!chk.exists)      { statusEl.textContent = '⚠ Folder not found — is the WinRx drive connected?'; statusEl.style.color = 'var(--danger)'; }
-        else if (!chk.isDir)       { statusEl.textContent = '⚠ That is a file, not a folder.'; statusEl.style.color = 'var(--danger)'; }
-        else if (!chk.writable)    { statusEl.textContent = '⚠ The POS is not allowed to write there — documents cannot be attached.'; statusEl.style.color = 'var(--danger)'; }
-        else                       { statusEl.textContent = `✓ Folder found — pickup documents will be written to ${v}.`; statusEl.style.color = 'var(--success)'; }
-      }
-      Audit.configChange(`WinRx PDF folder set to ${v || '(not attaching documents)'}`);
-    };
-    pdfDirEl.addEventListener('change', pdfDirSave);
+    // The WinRx PDF folder moved to Folders & Backup → Save Folders (2.1.18).
 
     // Read-only end-to-end check — the two things that stop a document being
     // attached are the folder and the table, and neither showed itself before:

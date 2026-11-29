@@ -368,9 +368,29 @@ console.log('\nmain.js wiring');
         !/Settings → Document Table/.test(mainSrc));
   const settings = fs.readFileSync(path.join(ROOT, 'js/screens/settings.js'), 'utf8');
   check('the document table now has a field', /id="sql-doc-table"/.test(settings));
-  check('the WinRx PDF folder has a field',   /id="sql-pdf-folder"/.test(settings));
-  check('…saved under winrx_pdf_folder',      /Config\.set\('winrx_pdf_folder'/.test(settings));
-  check('…and is findable by search',         /sel: '#sql-pdf-folder'/.test(settings));
+  /* The folder moved to Folders & Backup → Save Folders in 2.1.18, where every
+     other folder the POS writes to already lives (the 1.4.8 one-place rule).
+     A second input for one setting is what that rule exists to prevent. */
+  check('the WinRx PDF folder is a Save Folders row',
+        /key: 'winrx_pdf_folder', id: 'fd-doc-pdf'/.test(settings));
+  check('…and the WinRx page no longer owns an input for it',
+        !/id="sql-pdf-folder"/.test(settings) && !/pdfDirEl/.test(settings));
+  check('…but still shows it and links to where it is changed',
+        /id="sql-pdf-folder-show"/.test(settings) &&
+        /data-goto="folders" data-goto-field="#fd-doc-pdf"/.test(settings));
+  check('…and is findable by search, at its new home',
+        /tab: 'folders', sel: '#fd-doc-pdf'/.test(settings));
+  check('…it is write-checked, because the POS writes PDFs there',
+        !/id: 'fd-doc-pdf', readOnly/.test(settings));
+  check('…and a blank folder is called out rather than left looking fine',
+        /not set — nothing is attached/.test(settings));
+  check('the no-folder error names the new place',
+        /PDF folder is not set — Settings → Folders & Backup → Save Folders/.test(
+          fs.readFileSync(path.join(ROOT, 'js/api/pharmacy-dashboard.js'), 'utf8')));
+  /* The placeholder was written as "D:\WinRX\pdf" inside a template literal,
+     so JavaScript ate \W and \p and the page suggested "D:WinRXpdf". */
+  check('no single-backslash path is left in a template literal',
+        !/placeholder="[^"]*[^\\]\\[A-Za-z]/.test(settings));
   check('…which saves to the config key the uploader reads',
         /Config\.set\('doc_table_name'/.test(settings));
   check('…and can be found by search (gotcha 11)',

@@ -199,7 +199,7 @@ const PharmacyDashboardAPI = (() => {
     const pdfFolder = String(await Config.get('winrx_pdf_folder') || '').trim();
     if (!pdfFolder) {
       return no('no-folder',
-        'the WinRx PDF folder is not set — Settings → WinRx & McKesson → WinRx Connection');
+        'the WinRx PDF folder is not set — Settings → Folders & Backup → Save Folders');
     }
     if (!window.electronAPI?.savePdfFile) {
       return no('no-desktop', 'this only works in the desktop app');

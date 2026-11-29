@@ -48,7 +48,7 @@ is a Mac (this repo). **Claude cannot run the app** — the user tests on Window
 - **Must stay in sync with** `electron-app/package.json` `"version"` (that names the installer `.exe`).
 - Shown in-app on the **login screen** and **Settings top-right**.
 - Scheme: `MAJOR.MINOR.PATCH`. Most builds = PATCH bump.
-- **Current version: 2.1.17**
+- **Current version: 2.1.18**
 - When making a build, bump both files and note it in the Work Log below.
 
 ---
@@ -321,7 +321,44 @@ pharmacy-pos/
 
 ## Work Log (newest first — append new entries here)
 
-### 2.1.17 — (current)
+### 2.1.18 — (current)
+**Asked (with a screenshot of Patient Documents): "this should be in 'Save Folders' section with
+option to save the path."** No `main.js`/`preload.js` change, but rebuild so `resources/app/` keeps
+up.
+
+- **The screenshot showed a bug before it showed the request.** The box read **`D:WinRXpdf`** — no
+  backslashes — because that is the **placeholder**, written as `placeholder="D:\WinRX\pdf"`
+  **inside a JavaScript template literal**, where `\W` and `\p` are not escape sequences and the
+  backslashes are simply dropped. Two consequences: the page suggested a path shape that cannot
+  work, and — because what showed was the placeholder — **`winrx_pdf_folder` was never set on this
+  install, so no pickup receipt has ever been attached to a patient.** That is the concrete answer
+  to the question asked two releases ago. A test now fails on any single-backslash path left in a
+  template literal.
+- **The folder moved to Folders & Backup → Save Folders** as `#fd-doc-pdf`, beside the four that
+  are already there — the 1.4.8 rule that a setting lives in one place, and the same move the two
+  fax folders made in 2.1.9. It is **write-checked** (unlike the incoming-fax folder, the POS
+  really does write PDFs there) and its row says plainly that nothing is attached while it is
+  blank. Permissions are unchanged: the WinRx Connection page was never Admin-only, so the row is
+  not either.
+- **The WinRx Connection page keeps a read-only summary and a link**, the pattern Backup & Restore
+  and the Fax page already use: the current path in a `<code>`, *not set — nothing is attached* in
+  red when it is blank, and *Change in Save Folders →*. **Check document filing** and the document
+  table box stay where they are, and the Save Folders row links back to that button.
+- **Loose ends chased, because a dead deep link flashes nothing (2.1.9).** The `SETTINGS_SEARCH`
+  entry now points at `tab: 'folders', sel: '#fd-doc-pdf'`; `saveDocument`'s *no-folder* message
+  names **Settings → Folders & Backup → Save Folders**, a phrase already in `SettingsLink`'s `MAP`
+  so it becomes a link; and the old `pdfDirEl` handler is deleted rather than left orphaned.
+- **Tests — `tests/winrx-schema.test.js` 105** (was 100): the folder is a Save Folders row, the
+  WinRx page owns no input for it and no handler, it still shows the path and links to where it is
+  changed, search points at the new id, the row is write-checked, a blank folder is called out, the
+  error names the new place, and no single-backslash path survives in a template literal. All 14
+  suites green.
+- **First thing on the till: set it.** Folders & Backup → Save Folders → **WinRx Patient
+  Documents** → `D:\WinRX\pdf` (the folder named in WinRx's own "File Not Found" message), then
+  WinRx Connection → **Check document filing**, then one pickup.
+- `?v=`: `version.js`(47), `pharmacy-dashboard.js`(31), `settings.js`(81).
+
+### 2.1.17
 **Reported: "scheduler is popping up but not pushing faxes", then "i think pushing worked, but do
 check if any bugs, it was slow", and "no need to tell trivia".** ⚠ `main.js` changed →
 **REBUILD REQUIRED.**
