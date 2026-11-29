@@ -48,7 +48,7 @@ is a Mac (this repo). **Claude cannot run the app** — the user tests on Window
 - **Must stay in sync with** `electron-app/package.json` `"version"` (that names the installer `.exe`).
 - Shown in-app on the **login screen** and **Settings top-right**.
 - Scheme: `MAJOR.MINOR.PATCH`. Most builds = PATCH bump.
-- **Current version: 2.1.18**
+- **Current version: 2.1.19**
 - When making a build, bump both files and note it in the Work Log below.
 
 ---
@@ -321,7 +321,43 @@ pharmacy-pos/
 
 ## Work Log (newest first — append new entries here)
 
-### 2.1.18 — (current)
+### 2.1.19 — (current)
+**Sent the saved PDF itself: "there is a bug on the saved, not proper sizing."**
+⚠ `main.js` changed → **REBUILD REQUIRED.**
+
+- **The attached receipt was a page 80,000 INCHES wide.** Read straight off the file the owner
+  sent (`POS2350_RCPT…pdf`): `/MediaBox [0 0 5760000 144000000]`. 5,760,000 pt ÷ 72 = 80,000 in,
+  and 80000 is exactly the microns in the old `pageSize: { width: 80000, height: 2000000 }`.
+  **`printToPDF`'s custom page size moved from microns to INCHES in Electron 21** (this app is on
+  29), so the numbers were taken at face value. The content renders in the top-left corner of a
+  page two million inches tall, which is why it looked blank and mis-sized.
+- **`webContents.print()` is STILL microns, and that is why only the saved file was wrong.** The
+  silent thermal print has been correct all along. The two calls now deliberately differ, with the
+  reason in a comment and a test that fails if someone "makes them consistent" — this is exactly
+  the kind of tidy-up that would reintroduce the bug.
+- **FIX — 80 mm as `80 / 25.4` inches, and the height measured from the content**, the way
+  `print-receipt-html` has always done it: `document.documentElement.scrollHeight` + 8 px (so
+  rounding cannot spill a second page) ÷ 96, clamped to 2–200 in, falling back to 8 in if the
+  measurement throws. A fixed 2 m roll would have attached a mostly blank page to a patient's
+  record.
+- **`marginsType: 1` was removed in the same Electron change** and is gone from both `printToPDF`
+  calls, replaced by `margins: { top: 0, bottom: 0, left: 0, right: 0 }`. The A5 path was
+  otherwise fine — it uses `preferCSSPageSize: true` and never passed a custom size, which is why
+  the folder-drop document always looked right.
+- **This affected every PDF built from the thermal receipt** — the one attached to the patient and
+  the one emailed — not just the filed copy.
+- **Tests — `tests/winrx-schema.test.js` 114** (was 105): the width is given in inches, no micron
+  number is passed as a page size, the height follows the rendered content and is clamped, a
+  failed measurement still produces a PDF, the margins option is the one this Electron has,
+  `marginsType` appears nowhere in `main.js`, and `webContents.print` keeps its microns. All 14
+  suites green.
+- **Not run on Windows.** Checked by reading the broken file's `/MediaBox` and the Electron API
+  change, not by producing a new PDF. **After installing, do one pickup and open the attached
+  document** — it should be a normal 80 mm receipt a page or so long. If it is still wrong, the
+  `/MediaBox` of the new file is the first thing to read.
+- `?v=`: `version.js`(48). No renderer file changed — this is entirely in `main.js`.
+
+### 2.1.18
 **Asked (with a screenshot of Patient Documents): "this should be in 'Save Folders' section with
 option to save the path."** No `main.js`/`preload.js` change, but rebuild so `resources/app/` keeps
 up.

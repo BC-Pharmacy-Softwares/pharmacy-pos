@@ -476,10 +476,25 @@ function registerIpcHandlers() {
         win.webContents.once('did-finish-load', async () => {
           // Wait for layout/paint to complete before capturing
           await new Promise(r => setTimeout(r, 500));
+          /* printToPDF's custom pageSize is in INCHES (Electron 21 changed it
+             from microns; webContents.print below is still microns, which is
+             why silent printing was fine and the saved PDF was not). The old
+             80000 x 2000000 was therefore read as an 80,000-inch page.
+             The height follows the measured content, as the silent-print path
+             already does — a fixed 2 m roll would attach a mostly blank page
+             to the patient's record. */
+          let heightIn = 8;
+          try {
+            const px = await win.webContents.executeJavaScript(
+              'Math.ceil(document.documentElement.scrollHeight)');
+            if (px > 0) heightIn = (px + 8) / 96;          // +8px so rounding cannot spill a 2nd page
+          } catch (_) {}
+          heightIn = Math.min(Math.max(heightIn, 2), 200);
+
           try {
             const pdfBuffer = await win.webContents.printToPDF({
-              marginsType:       1,                                   // no margins
-              pageSize:          { width: 80000, height: 2000000 },  // 80mm × 2m roll
+              margins:           { top: 0, bottom: 0, left: 0, right: 0 },
+              pageSize:          { width: 80 / 25.4, height: heightIn },  // 80 mm roll, inches
               printBackground:   true,
               landscape:         false,
               preferCSSPageSize: false,
@@ -547,7 +562,7 @@ function registerIpcHandlers() {
             await new Promise(r => setTimeout(r, 200));
 
             const pdfBuffer = await win.webContents.printToPDF({
-              marginsType:       1,     // no Electron margins — @page CSS handles margins
+              margins:           { top: 0, bottom: 0, left: 0, right: 0 },  // @page CSS handles margins
               preferCSSPageSize: true,  // use @page{size:A5 portrait} from the HTML
               printBackground:   true,
               landscape:         false,

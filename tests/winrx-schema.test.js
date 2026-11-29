@@ -462,6 +462,38 @@ console.log('\na document row leaves no text column NULL');
   check('a numeric column is left alone too', !filled.includes('DTPAGES'));
 }
 
+/* ── The attached PDF's page size (2.1.19) ────────────────────────────────
+   The receipt filed against a patient came out as a page 80,000 INCHES wide:
+   printToPDF's custom pageSize moved from microns to inches in Electron 21
+   and the old numbers were never converted. webContents.print() is still
+   microns, which is why printing looked right and only the saved file was
+   wrong — so the two must not be "made consistent". */
+console.log('\nthe saved receipt PDF is receipt-sized');
+{
+  const pdf = mainSrc.slice(mainSrc.indexOf("ipcMain.handle('generate-receipt-pdf'"),
+                            mainSrc.indexOf("ipcMain.handle('generate-a5-pdf'"));
+  check('the roll width is given in inches',      /width: 80 \/ 25\.4/.test(pdf));
+  check('and no micron number is passed as a page size',
+        !/pageSize:[^\n]*(80000|2000000)/.test(pdf));
+  check('the height follows the rendered content',
+        /scrollHeight/.test(pdf) && /heightIn = \(px \+ 8\) \/ 96/.test(pdf));
+  check('a page that cannot be measured still has a sane size',
+        /let heightIn = 8;/.test(pdf) &&
+        /heightIn = Math\.min\(Math\.max\(heightIn, 2\), 200\)/.test(pdf));
+  check('a failed measurement does not lose the PDF',
+        /executeJavaScript\([\s\S]{0,260}catch \(_\) \{\}/.test(pdf));
+  check('margins use the option this Electron has',
+        /margins:\s+\{ top: 0, bottom: 0, left: 0, right: 0 \}/.test(pdf));
+  check('marginsType is gone from every printToPDF call',
+        !/marginsType/.test(mainSrc));
+  // The silent-print path is a different API and was never broken.
+  const printer = mainSrc.slice(mainSrc.indexOf("ipcMain.handle('print-receipt-html'"));
+  check('webContents.print keeps its microns',
+        /pageSize:\s+\{ width: widthMm \* 1000, height: Math\.round\(contentMm \* 1000\) \}/.test(printer));
+  check('the reason the two differ is written down',
+        /Electron 21 changed it[\s\S]{0,120}still microns/.test(pdf));
+}
+
 console.log(`\n${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);
 })();
