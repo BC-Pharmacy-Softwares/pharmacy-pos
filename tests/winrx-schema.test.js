@@ -8,6 +8,11 @@
       column there is DTNUM, and the rule only accepted PANUM / PHN / PATPHN —
       so DOCUMENTS was not even a candidate, and naming it by hand failed the
       same way, with an error pointing at a setting that did not exist.
+      1a. Fixing that revealed the deeper fault, confirmed on the real system:
+      WinRx stores documents as FILES under its PDF folder and keeps only the
+      filename in the table. 1.4.22 inserted the PDF as base64, so the row
+      listed in WinRx and then answered "File Not Found". The row must name a
+      file the POS has already written into that folder.
    2. REFILL joins RX on RERXNUM here but REFILLRXNUM on other installs. Every
       AR query hard-coded RERXNUM, so the other name broke all of them.
 
@@ -92,7 +97,7 @@ function loadFk(pool) {
 function loadDoc(pool) {
   const sql = { VarChar: 'varchar' };
   return new Function('sqlPool', 'sql',
-    docBlock + '\nreturn { _discoverDocTable, _mapCols, _isPhnCol, _docColScore };'
+    docBlock + '\nreturn { _discoverDocTable, _mapCols, _isPhnCol, _isNameCol };'
   )(pool, sql);
 }
 
@@ -131,11 +136,12 @@ console.log('\nthe document table: the fault, and the fix');
   check('an ordinary column is not',                 !d._isPhnCol('DTDATE'));
 
   const { tableInfo, candidates } = await d._discoverDocTable(null);
-  eq('DOCUMENTS is found',            tableInfo && tableInfo.tbl, 'DOCUMENTS');
-  eq('…keyed by DTNUM',               tableInfo.phnCol,  'DTNUM');
-  eq('…the document goes in DTNOTE',  tableInfo.imageCol,'DTNOTE');
-  eq('…type, date and name map too',
-     [tableInfo.typeCol, tableInfo.dateCol, tableInfo.descCol], ['DTTYPE', 'DTDATE', 'DTNAME']);
+  eq('DOCUMENTS is found',              tableInfo && tableInfo.tbl, 'DOCUMENTS');
+  eq('…keyed by DTNUM',                 tableInfo.phnCol,  'DTNUM');
+  eq('…the FILENAME column is DTNAME',  tableInfo.nameCol, 'DTNAME');
+  eq('…type and date map too',
+     [tableInfo.typeCol, tableInfo.dateCol], ['DTTYPE', 'DTDATE']);
+  eq('…and a note column is found',     tableInfo.noteCol, 'DTNOTE');
   check('DOCUMENTS is listed for the Settings picker', candidates.includes('DOCUMENTS'));
   check('BRANCH is not a candidate', !candidates.includes('BRANCH'));
 }
@@ -143,7 +149,9 @@ console.log('\nthe document table: the fault, and the fix');
 {
   // DOCUMENTS wins even when another table also qualifies and sorts first.
   const { pool } = fakePool({
-    ARCHIVEDOCLOG: [{ col: 'PANUM', type: 'varchar', max: 20 }, { col: 'DOCIMAGE', type: 'image' }],
+    ARCHIVEDOCLOG: [{ col: 'PANUM', type: 'varchar', max: 20 },
+                    { col: 'DOCNAME', type: 'varchar', max: 120 },
+                    { col: 'DOCDATE', type: 'datetime' }],
     DOCUMENTS:     DOCUMENTS_COLS,
   });
   const { tableInfo, candidates } = await loadDoc(pool)._discoverDocTable(null);
@@ -154,30 +162,30 @@ console.log('\nthe document table: the fault, and the fix');
 {
   // A pharmacy whose install has a differently-named table still works.
   const { pool } = fakePool({
-    PATDOCS: [{ col: 'PATPHN', type: 'varchar', max: 20 }, { col: 'CONTENT', type: 'varbinary', max: -1 }],
+    PATDOCS: [{ col: 'PATPHN', type: 'varchar', max: 20 },
+              { col: 'FILEPATH', type: 'varchar', max: 255 },
+              { col: 'DOCTYPE', type: 'varchar', max: 4 }],
   });
   const { tableInfo } = await loadDoc(pool)._discoverDocTable(null);
   eq('a non-WinRx-named document table is still found', tableInfo.tbl, 'PATDOCS');
-  eq('…with its own columns', [tableInfo.phnCol, tableInfo.imageCol], ['PATPHN', 'CONTENT']);
+  eq('…with its own columns', [tableInfo.phnCol, tableInfo.nameCol], ['PATPHN', 'FILEPATH']);
 }
 
-console.log('\nthe document column is judged by type, not name');
+console.log('\nthe filename column');
 {
   const d = loadDoc(fakePool(WINRX).pool);
-  check('text holds a document',               d._docColScore({ col: 'DTNOTE', type: 'text' }) > 0);
-  check('image holds a document',              d._docColScore({ col: 'X',      type: 'image' }) > 0);
-  check('varchar(MAX) holds a document',       d._docColScore({ col: 'X', type: 'varchar', max: -1 }) > 0);
-  check('varchar(20) does NOT',                d._docColScore({ col: 'DTNUM', type: 'varchar', max: 20 }) === 0);
-  check('a date does NOT',                     d._docColScore({ col: 'DTDATE', type: 'datetime' }) === 0);
-  check('a name hint breaks the tie',
-        d._docColScore({ col: 'DOCIMAGE', type: 'text' }) > d._docColScore({ col: 'XX', type: 'text' }));
-  // The biggest/best column wins, not merely the first one with a matching name.
-  const info = d._mapCols('T', [
-    { col: 'PANUM',    type: 'varchar', max: 20 },
-    { col: 'DATAFLAG', type: 'varchar', max: 2  },       // name matches, far too small
-    { col: 'BLOBDATA', type: 'image'           },
-  ]);
-  eq('a tiny column whose name matched is not chosen', info.imageCol, 'BLOBDATA');
+  check('DTNAME is a filename column', d._isNameCol('DTNAME'));
+  check('so is FILEPATH',              d._isNameCol('FILEPATH'));
+  check('so is DOCUMENTDESC',          d._isNameCol('DOCUMENTDESC'));
+  check('DTNUM is not',                !d._isNameCol('DTNUM'));
+  check('DTDATE is not',               !d._isNameCol('DTDATE'));
+  // A patient number beside a name, with nothing document-like, is not one.
+  const { pool } = fakePool({
+    PATIENTALIAS: [{ col: 'PANUM', type: 'varchar', max: 20 },
+                   { col: 'ALIASNAME', type: 'varchar', max: 60 }],
+  });
+  const r = await loadDoc(pool)._discoverDocTable(null);
+  eq('a name beside a patient number is not a document table', r.tableInfo, null);
 }
 
 console.log('\nnaming a table by hand');
@@ -194,6 +202,7 @@ console.log('\nnaming a table by hand');
 
   const wrong = await d._discoverDocTable('BRANCH');
   eq('a real table with no patient column is rejected', wrong.tableInfo.phnCol, null);
+  check('…so the route refuses it', !(wrong.tableInfo.phnCol && wrong.tableInfo.nameCol));
   check('…and its columns come back for the message', wrong.cols.map(c => c.col).includes('BRDESC'));
 }
 
@@ -251,6 +260,41 @@ console.log('\nREFILL → RX: which column');
   eq('nor does a blank',              m.safeSqlName(''), null);
 }
 
+console.log('\nfiling a document: file first, then the row');
+{
+  const pd = fs.readFileSync(path.join(ROOT, 'js/api/pharmacy-dashboard.js'), 'utf8');
+  const fn = pd.slice(pd.indexOf('async function saveDocument'),
+                      pd.indexOf('/* ── getDrug'));
+  check('a filename is required', /!phn \|\| !base64 \|\| !filename/.test(fn));
+  check('no folder set → no row at all',
+        /winrx_pdf_folder[\s\S]{0,200}if \(!pdfFolder\)[\s\S]{0,160}return false/.test(fn));
+  check('the PDF is written BEFORE the row is inserted',
+        fn.indexOf('savePdfFile(') !== -1 &&
+        fn.indexOf('savePdfFile(') < fn.indexOf('/saveDocument'));
+  check('a failed write stops the insert', /if \(!wrote\?\.ok\)[\s\S]{0,160}throw/.test(fn));
+  check('the filename is sent, not the document',
+        /DocumentName:\s*name/.test(fn) && !/DocumentImage/.test(fn));
+
+  // The route itself
+  const route = mainSrc.slice(mainSrc.indexOf("expressApp.post('/saveDocument'"),
+                              mainSrc.indexOf('/* /list-document-tables'));
+  check('the route requires a name, not a blob', /!PHN \|\| !DocumentName/.test(route));
+  check('the row stores the filename',           /@docName/.test(route));
+  check('a path outside the folder is refused',  /DocumentName must be relative/.test(route));
+  check('base64 is gone from the route',         !/DocumentImage|sql\.MAX/.test(route));
+
+  // One PDF per pickup — not a second, differently laid out one.
+  const pos = fs.readFileSync(path.join(ROOT, 'js/screens/pos.js'), 'utf8');
+  const signoff = pos.slice(pos.indexOf('const folderDoc = await Print.generateFolderDocBase64'),
+                            pos.indexOf('const anyOk = folderOk || sqlOk;'));
+  check('the attached document is the same A5 the folder gets',
+        /saveDocument\([\s\S]{0,120}folderDoc\.base64/.test(signoff));
+  check('a second receipt PDF is no longer generated for it',
+        !/generateReceiptBase64/.test(signoff));
+  check('the filename carries the transaction number',
+        /POS\$\{txn\.transaction_id\}_\$\{folderDoc\.filename\}/.test(signoff));
+}
+
 console.log('\nmain.js wiring');
 {
   // No AR query may still hard-code the column.
@@ -280,6 +324,9 @@ console.log('\nmain.js wiring');
         !/Settings → Document Table/.test(mainSrc));
   const settings = fs.readFileSync(path.join(ROOT, 'js/screens/settings.js'), 'utf8');
   check('the document table now has a field', /id="sql-doc-table"/.test(settings));
+  check('the WinRx PDF folder has a field',   /id="sql-pdf-folder"/.test(settings));
+  check('…saved under winrx_pdf_folder',      /Config\.set\('winrx_pdf_folder'/.test(settings));
+  check('…and is findable by search',         /sel: '#sql-pdf-folder'/.test(settings));
   check('…which saves to the config key the uploader reads',
         /Config\.set\('doc_table_name'/.test(settings));
   check('…and can be found by search (gotcha 11)',

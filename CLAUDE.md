@@ -48,7 +48,7 @@ is a Mac (this repo). **Claude cannot run the app** — the user tests on Window
 - **Must stay in sync with** `electron-app/package.json` `"version"` (that names the installer `.exe`).
 - Shown in-app on the **login screen** and **Settings top-right**.
 - Scheme: `MAJOR.MINOR.PATCH`. Most builds = PATCH bump.
-- **Current version: 1.4.22**
+- **Current version: 1.4.23**
 - When making a build, bump both files and note it in the Work Log below.
 
 ---
@@ -226,7 +226,68 @@ pharmacy-pos/
 
 ## Work Log (newest first — append new entries here)
 
-### 1.4.22 — (current)
+### 1.4.23 — (current)
+**TESTED ON THE REAL SYSTEM — and 1.4.22's document fix was built on a wrong assumption.**
+**⚠ `main.js` changed → REBUILD REQUIRED.**
+- **What the owner's screenshot showed.** WinRx's document list for the patient, type RCPT:
+  our new row `Receipt 2026-11-28` (29 Nov) above the working scanned one
+  `BatchScan\2026-11\0005399_RCPT6047…` (28 Nov). Opening ours gave
+  **`D:\WinRX\pdf\Receipt 2026-11-28  Not Found`**.
+- **ROOT CAUSE — WinRx does NOT store the document in the database.** It stores a **file on disk**
+  under its own PDF folder and keeps only the **path relative to that folder** in the table; opening a
+  row makes WinRx look for `<PDF folder>\<that value>`. 1.4.22 put the PDF in as base64 and a
+  description in the filename column, so the row listed and then could not be opened. The insert was
+  working — the model was wrong. Note what the error leaked, and it is the whole fix: the base folder
+  (`D:\WinRX\pdf`) and the fact that the "Filename" column is what gets appended to it.
+  The scanned row proves the shape: a relative path, with subfolders, written by WinRx's own scanner.
+- **Fix — write the file first, then name it in the row.** `pharmacy-dashboard.js` `saveDocument()` now
+  writes the PDF into the WinRx PDF folder via `savePdfFile`, and only then inserts a row whose filename
+  column holds that name. **Order matters:** a row written before the file is exactly the broken entry
+  above, so a failed write throws and no row is created.
+- **Off unless the folder is set.** New Config **`winrx_pdf_folder`**, blank by default → `saveDocument`
+  returns at once and **nothing is inserted**, so an install that does not set it behaves exactly as it
+  did before 1.4.22. Field on Settings → WinRx & McKesson → WinRx Connection, with Browse and a live
+  ✓ found / ⚠ not found / ⚠ not writable check (`checkFolder`), plus a `SETTINGS_SEARCH` entry (gotcha 11).
+- **One document per pickup, not two.** The sign-off used to build a *second*, thermal-layout PDF just
+  for the SQL path. It now files the **same A5 Pick Up Confirmation** that goes to the inbox folder,
+  named `POS<txn>_<barcode label>.pdf` so two pickups for one patient on one day cannot collide.
+- **`/saveDocument` is now path-based only.** Body is `{ PHN, DocumentType, DocumentName, Note, UserId,
+  TableOverride }`; `DocumentImage` and the whole "find a column big enough for a blob" idea are gone —
+  it never worked and keeping it would mean keeping a known-broken feature. A `DocumentName` containing
+  `..` or a drive letter is refused, so a row cannot be filed against something outside WinRx's folder.
+  Table discovery now wants a patient column **and a filename column and a type/date column** (a name
+  beside a patient number is not a document table). `noteCol` is filled with "Pharmacy POS" so staff can
+  see where a row came from.
+- **Clean up the test row:** the `Receipt 2026-11-28` entry from 1.4.22 is an orphan and will always say
+  File Not Found. Delete it in WinRx.
+- **Also in this release:** "Powered by pharmaid.ca" on Settings → About & Updates, opened with
+  `electronAPI.openExternal` — a plain `<a href>` would navigate the POS window away from the running
+  app (same trap as the `mailto` branch in 1.4.7/1.4.8).
+- **Three routes put a receipt into a patient's WinRx documents — do not confuse them:**
+  1. **Paper + barcode (the pharmacy's actual workflow, and the one that works):** `printReceipt` prints
+     the `RCPT{PHN}` barcode; staff scan the paper through WinRx's scanning module. Entirely outside the
+     app. Untouched by 1.4.22 and 1.4.23. The only thing that can break it is **1.4.14's Print / Email /
+     Both / None prompt** — "None" means no paper to scan (the 15 s timeout still prints).
+  2. **Folder drop:** A5 PDF → `doc_folder_path`. Untouched.
+  3. **File + row (this release):** the same A5 PDF → `winrx_pdf_folder`, attached by filename.
+- **`_saveTransaction` (`pos.js` 2551) is DEAD CODE** — nothing calls it; every sale goes through
+  `_saveTransactionMulti`. It holds an unconditional `Print.printReceipt` (removed from the live path in
+  1.4.14) and the app's only other `saveDocument` call, which now does nothing without a filename. So
+  documents are filed at the RPh sign-off only — never on an OTC sale. Worth deleting next time `pos.js`
+  is open; it reads like a live second sale path.
+- **Tests — `node tests/winrx-schema.test.js` (70 assertions, was 54)**: the filename column (`DTNAME`,
+  `FILEPATH`, and what is *not* one), a patient number beside a plain name rejected, `DOCUMENTS`
+  preferred, the override failures, the name passed as a parameter, and a new **"file first, then the
+  row"** section asserting the write happens before the insert, that a failed write throws, that no
+  folder means no row, that the route refuses `..` and drive letters, that no base64 is sent any more,
+  and that the sign-off files the A5 rather than generating a second PDF.
+- **Verified against the real system for the DIAGNOSIS only** (the screenshot). The new filing path has
+  not yet run on Windows: **after installing, set the WinRx PDF folder to `D:\WinRX\pdf`, do one Rx
+  pickup, and open the new row in WinRx.** If it still says File Not Found, the filename column is not
+  the one being appended to the base folder — the row's own "Filename" cell will show what we wrote.
+- `?v=`: `version.js`(28), `pharmacy-dashboard.js`(23), `pos.js`(90), `settings.js`(67).
+
+### 1.4.22
 **The owner found a WinRx table reference and shared it.** Cross-checking it against every query in
 `main.js` turned up two faults. **⚠ `main.js` changed → REBUILD REQUIRED.**
 Reference saved as **`docs/winrx-schema.md`** — with the caution that it is *not* vendor documentation

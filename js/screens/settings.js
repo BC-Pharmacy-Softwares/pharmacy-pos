@@ -112,6 +112,7 @@ const SETTINGS_SEARCH = [
 
   { t: 'WinRx database connection',         tab: 'sql', sel: '#sql-server',            k: 'sql server patients prescriptions rx' },
   { t: 'WinRx patient document table',      tab: 'sql', sel: '#sql-doc-table',         k: 'documents pickup upload winrx table dtnum' },
+  { t: 'WinRx PDF folder (patient documents)', tab: 'sql', sel: '#sql-pdf-folder',      k: 'documents pickup attach winrx pdf folder file not found' },
   { t: 'McKesson username & password',      tab: 'mckesson', sel: '#mk-user',          k: 'pharmaclik login' },
   { t: 'McKesson Account # (orders)',       tab: 'mckesson', sel: '#mk-account',       k: 'pharmaclik ordering' },
   { t: 'McKesson Customer # (invoices & catalog)', tab: 'mckesson', sel: '#mk-customer', k: 'pharmaclik invoice' },
@@ -4574,7 +4575,8 @@ class SettingsScreen {
 
     // Load current config
     const cfg      = await window.electronAPI.getSqlConfig();
-    const docTable = (await Config.get('doc_table_name')) || '';
+    const docTable = (await Config.get('doc_table_name'))   || '';
+    const pdfDir   = (await Config.get('winrx_pdf_folder')) || '';
 
     content.innerHTML = `
       <div class="settings-section">
@@ -4627,10 +4629,22 @@ class SettingsScreen {
         <hr style="margin:20px 0;" />
         <h3>Patient Documents</h3>
         <p class="text-muted" style="font-size:13px;margin-bottom:12px;">
-          When a pickup document is filed back to WinRx the app finds the patient document
-          table on its own (normally <code>DOCUMENTS</code>). Only fill this in if saving a
-          document fails and the error names a different table.
+          WinRx keeps patient documents as files in its own PDF folder and stores only the
+          filename against the patient. Set that folder below and each Rx pickup confirmation
+          is written there and attached to the patient automatically. <strong>Leave it blank
+          and nothing is attached</strong> — scanning the printed receipt keeps working either way.
         </p>
+        <div class="form-group">
+          <label>WinRx PDF folder <span style="font-weight:400;color:var(--text-muted);">(blank = don't attach documents)</span></label>
+          <div style="display:flex;gap:8px;">
+            <input type="text" id="sql-pdf-folder" value="${pdfDir}" placeholder="D:\WinRX\pdf" />
+            <button class="btn btn-outline" data-browse="#sql-pdf-folder" style="white-space:nowrap;">&#128193; Browse</button>
+          </div>
+          <small class="text-muted" id="sql-pdf-folder-status">
+            This is the folder WinRx opens documents from — the same one named in a
+            &ldquo;File Not Found&rdquo; message.
+          </small>
+        </div>
         <div class="form-group">
           <label>Document table <span style="font-weight:400;color:var(--text-muted);">(leave blank to detect automatically)</span></label>
           <input type="text" id="sql-doc-table" value="${docTable}" placeholder="DOCUMENTS" />
@@ -4708,6 +4722,28 @@ class SettingsScreen {
         v ? `Saved — documents will be written to ${v}.` : 'Saved — the table will be detected automatically.';
       Audit.configChange(`WinRx document table set to ${v || '(automatic)'}`);
     });
+
+    const pdfDirEl = content.querySelector('#sql-pdf-folder');
+    const pdfDirSave = async () => {
+      const v = pdfDirEl.value.trim();
+      await Config.set('winrx_pdf_folder', v);
+      const statusEl = content.querySelector('#sql-pdf-folder-status');
+      if (!v) {
+        statusEl.textContent = 'Saved — pickup documents will not be attached in WinRx.';
+        statusEl.style.color = '';
+      } else {
+        statusEl.textContent = `Saved — checking ${v}…`;
+        statusEl.style.color = '';
+        const chk = window.electronAPI?.checkFolder ? await window.electronAPI.checkFolder(v) : null;
+        if (!chk)                  statusEl.textContent = `Saved — documents will be written to ${v}.`;
+        else if (!chk.exists)      { statusEl.textContent = '⚠ Folder not found — is the WinRx drive connected?'; statusEl.style.color = 'var(--danger)'; }
+        else if (!chk.isDir)       { statusEl.textContent = '⚠ That is a file, not a folder.'; statusEl.style.color = 'var(--danger)'; }
+        else if (!chk.writable)    { statusEl.textContent = '⚠ The POS is not allowed to write there — documents cannot be attached.'; statusEl.style.color = 'var(--danger)'; }
+        else                       { statusEl.textContent = `✓ Folder found — pickup documents will be written to ${v}.`; statusEl.style.color = 'var(--success)'; }
+      }
+      Audit.configChange(`WinRx PDF folder set to ${v || '(not attaching documents)'}`);
+    };
+    pdfDirEl.addEventListener('change', pdfDirSave);
   }
 
   _renderBackup(content) {
@@ -4894,10 +4930,24 @@ class SettingsScreen {
         <div id="update-status" style="font-size:13px;color:var(--text-muted);min-height:24px;"></div>
         <div id="update-action" style="margin-top:14px;display:none;"></div>
       </div>
+
+      <div style="max-width:520px;margin-top:16px;font-size:12px;color:var(--text-muted);">
+        Powered by <a href="https://pharmaid.ca" id="about-pharmaid"
+           style="color:var(--primary);font-weight:600;text-decoration:none;">pharmaid.ca</a>
+      </div>
       `;
 
     const statusEl = content.querySelector('#update-status');
     const actionEl = content.querySelector('#update-action');
+
+    // Open in the real browser — a plain link would navigate the POS window
+    // away from the running app (same trap as the mailto branch in 1.4.8).
+    content.querySelector('#about-pharmaid').addEventListener('click', (e) => {
+      e.preventDefault();
+      const url = 'https://pharmaid.ca';
+      if (window.electronAPI?.openExternal) window.electronAPI.openExternal(url);
+      else window.open(url, '_blank', 'noopener');
+    });
 
     content.querySelector('#btn-check-update').addEventListener('click', async () => {
       statusEl.textContent = 'Checking for updates…';

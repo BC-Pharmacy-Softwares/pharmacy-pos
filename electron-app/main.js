@@ -1527,21 +1527,26 @@ function addSqlRoutes(expressApp) {
 
   /* DOC-TABLE-BEGIN  (tests/winrx-schema.test.js extracts this block)
 
-     Find the WinRx table that holds patient documents.
+     Find the WinRx table that holds patient documents, and file a document
+     into it.
 
-     This could never find the real one. WinRx's table is DOCUMENTS and it keys
-     the patient as DTNUM, but the rule here only accepted a column containing
-     PANUM or named exactly PHN / PATPHN — so DOCUMENTS was not even a
-     candidate. Naming it by hand did not help either: _mapCols() resolved
-     phnCol with the same rule, returned null, and the route answered "No
-     suitable document table found", pointing at a setting that could not fix
-     it. The document column was matched by NAME too (IMAGE/CONTENT/BODY/…),
-     which DOCUMENTS' own column does not match; it is judged by TYPE now, with
-     the name only breaking ties.                                           */
+     WinRx does NOT store the document in the database. It stores a FILE on
+     disk under a base folder, and the table row holds the file's path
+     RELATIVE to that folder — WinRx's own scanner writes rows like
+     `BatchScan\2026-11\0005399_RCPT6047053644.pdf`. Opening a row makes
+     WinRx look for <base folder>\<that value>, and it says "File Not Found"
+     when nothing is there.
+
+     1.4.22 inserted the PDF itself as base64 into the biggest text column and
+     put a description in the filename column, which produced a row that
+     WinRx listed and then could not open. So this writes the PDF into the
+     folder WinRx reads (Settings -> WinRx Connection -> WinRx PDF folder)
+     and inserts the FILENAME. With no folder set, nothing is inserted at all.
+
+     Earlier still (<= 1.4.21) the table was never found: WinRx keys the
+     patient as DTNUM and the rule only accepted PANUM / PHN / PATPHN.     */
   const DOC_TABLE_NAME = 'DOCUMENTS';     // WinRx's own — preferred when present
   const DOC_KEYWORDS   = ['DOC','NOTE','ATTACH','RECEIPT','CONSULT','COUNSEL','LOG','FILE'];
-  const DOC_BLOB_TYPES = new Set(['image','varbinary','text','ntext']);
-  const DOC_NAME_HINTS = ['IMAGE','CONTENT','BODY','BLOB','DOC','DATA','TEXT','NOTE','FILE'];
 
   /* A patient key: PANUM (PATIENT), DTNUM (DOCUMENTS), or anything named …PHN… */
   function _isPhnCol(name) {
@@ -1549,17 +1554,12 @@ function addSqlRoutes(expressApp) {
     return n.includes('PANUM') || n.includes('PHN') || n === 'DTNUM';
   }
 
-  /* Could this column hold a base64 document? 0 = no. */
-  function _docColScore(c) {
-    const type = String(c.type || '').toLowerCase();
-    const name = String(c.col  || '').toUpperCase();
-    let score;
-    if (DOC_BLOB_TYPES.has(type)) score = 100;
-    else if ((type === 'varchar' || type === 'nvarchar') &&
-             (Number(c.max) === -1 || Number(c.max) >= 1000)) score = 60;   // (max), or long
-    else return 0;                                     // too small for a document
-    if (DOC_NAME_HINTS.some(k => name.includes(k))) score += 10;
-    return score;
+  /* The column WinRx reads as the file's path. On DOCUMENTS that is DTNAME —
+     the "Filename" column in WinRx's document list. */
+  function _isNameCol(name) {
+    const n = String(name || '').toUpperCase();
+    return n.includes('NAME') || n.includes('FILE') || n.includes('PATH') ||
+           n.includes('DESC') || n.includes('TITLE');
   }
 
   async function _docTableColumns(name) {
@@ -1585,8 +1585,7 @@ function addSqlRoutes(expressApp) {
       return { tableInfo: cols.length ? _mapCols(overrideName, cols) : null, candidates: [], cols };
     }
 
-    // Every base table that has BOTH a patient column AND a column big enough
-    // to hold a document.
+    // Every base table with BOTH a patient column and a filename column.
     const schema = await sqlPool.request().query(`
       SELECT c.TABLE_NAME, c.COLUMN_NAME, c.DATA_TYPE, c.CHARACTER_MAXIMUM_LENGTH
       FROM INFORMATION_SCHEMA.COLUMNS c
@@ -1605,16 +1604,18 @@ function addSqlRoutes(expressApp) {
 
     const candidates = [];
     for (const [tbl, cols] of Object.entries(tables)) {
-      const hasPhn = cols.some(c => _isPhnCol(c.col));
-      const best   = cols.reduce((m, c) => Math.max(m, _docColScore(c)), 0);
-      if (hasPhn && best > 0) candidates.push({ tbl, cols, score: best });
+      const hasPhn  = cols.some(c => _isPhnCol(c.col));
+      const hasName = cols.some(c => _isNameCol(c.col));
+      // A document row also carries a type or a date; without either this is
+      // some other table that merely has a name beside a patient number.
+      const hasMeta = cols.some(c => /TYPE|DATE/i.test(c.col));
+      if (hasPhn && hasName && hasMeta) candidates.push({ tbl, cols });
     }
 
-    // DOCUMENTS first, then anything else that reads like a document table,
-    // then by how well its best column suits a document.
+    // DOCUMENTS first, then anything else that reads like a document table.
     const tier = t => t.toUpperCase() === DOC_TABLE_NAME ? 0
       : (DOC_KEYWORDS.some(k => t.toUpperCase().includes(k)) ? 1 : 2);
-    candidates.sort((a, b) => tier(a.tbl) - tier(b.tbl) || b.score - a.score);
+    candidates.sort((a, b) => tier(a.tbl) - tier(b.tbl));
 
     const tableInfo = candidates.length ? _mapCols(candidates[0].tbl, candidates[0].cols) : null;
     return { tableInfo, candidates: candidates.map(c => c.tbl) };
@@ -1622,31 +1623,40 @@ function addSqlRoutes(expressApp) {
 
   function _mapCols(tbl, cols) {
     const find = (...keys) => cols.find(c => keys.some(k => c.col.toUpperCase().includes(k)))?.col || null;
-    const image = cols.filter(c => _docColScore(c) > 0)
-                      .sort((a, b) => _docColScore(b) - _docColScore(a))[0];
     return {
       tbl,
-      phnCol:   (cols.find(c => _isPhnCol(c.col)) || {}).col || null,
-      imageCol: image ? image.col : null,
-      typeCol:  find('TYPE'),
-      dateCol:  find('DATE'),
-      descCol:  find('DESC','NAME','TITLE'),
-      userCol:  find('USER','STAFF','TECH'),
+      phnCol:  (cols.find(c => _isPhnCol(c.col))  || {}).col || null,
+      nameCol: (cols.find(c => _isNameCol(c.col)) || {}).col || null,   // the path WinRx opens
+      typeCol: find('TYPE'),
+      dateCol: find('DATE'),
+      noteCol: find('NOTE','COMMENT','REMARK'),
+      userCol: find('USER','STAFF','TECH'),
     };
   }
   /* DOC-TABLE-END */
 
-  /* /saveDocument — insert a receipt PDF into the WinRx patient document table. */
+  /* /saveDocument — attach an already-written file to a patient in WinRx.
+
+     Takes the FILENAME the caller wrote into WinRx's PDF folder, not the file
+     itself: WinRx opens <its PDF folder>\<this value>. Sending the document
+     as base64 produced a row that listed but would not open. */
   expressApp.post('/saveDocument', async (req, res) => {
-    const { PHN, DocumentType, DocumentImage, Description, UserId, TableOverride } = req.body || {};
-    if (!PHN || !DocumentImage) {
-      return res.status(400).json({ ok: false, error: 'PHN and DocumentImage are required' });
+    const { PHN, DocumentType, DocumentName, Note, UserId, TableOverride } = req.body || {};
+    if (!PHN || !DocumentName) {
+      return res.status(400).json({ ok: false, error: 'PHN and DocumentName are required' });
     }
 
-    const docType = String(DocumentType || 'RCPT').slice(0, 4).toUpperCase();
-    const desc    = String(Description  || `Receipt ${new Date().toLocaleDateString('en-CA')}`).slice(0, 255);
-    const userId  = String(UserId || 'POS').slice(0, 20);
-    const phn     = String(PHN).trim();
+    const docType  = String(DocumentType || 'RCPT').slice(0, 4).toUpperCase();
+    // A path, relative to WinRx's PDF folder. Keep it relative and keep it
+    // inside that folder — '..' or a drive letter would file the row against
+    // something outside it.
+    const docName  = String(DocumentName).replace(/^[\\/]+/, '').slice(0, 255);
+    const note     = String(Note || '').slice(0, 255);
+    const userId   = String(UserId || 'POS').slice(0, 20);
+    const phn      = String(PHN).trim();
+    if (/\.\./.test(docName) || /^[A-Za-z]:/.test(docName)) {
+      return res.status(400).json({ ok: false, error: 'DocumentName must be relative to the WinRx PDF folder' });
+    }
 
     let tableInfo = null;
     let candidates = [];
@@ -1660,34 +1670,32 @@ function addSqlRoutes(expressApp) {
       return res.status(500).json({ ok: false, error: `Schema discovery failed: ${schemaErr.message}`, candidates: [] });
     }
 
-    if (!tableInfo || !tableInfo.phnCol || !tableInfo.imageCol) {
-      // Say which of the two it is. The old message blamed the setting even
-      // when the setting was right, and named a page that had no such field.
+    if (!tableInfo || !tableInfo.phnCol || !tableInfo.nameCol) {
       const where = 'Settings → WinRx & McKesson → WinRx Connection';
       let error;
       if (TableOverride && !tableInfo) {
         error = `WinRx has no table called "${TableOverride}". Clear or correct the document table in ${where}.`;
       } else if (TableOverride) {
         const missing = [
-          !tableInfo.phnCol   && 'a patient column (PANUM, DTNUM or …PHN)',
-          !tableInfo.imageCol && 'a column big enough to hold the document',
+          !tableInfo.phnCol  && 'a patient column (PANUM, DTNUM or …PHN)',
+          !tableInfo.nameCol && 'a filename column',
         ].filter(Boolean).join(', and ');
         error = `Table "${TableOverride}" has no ${missing}. Pick another in ${where}` +
                 (overrideCols && overrideCols.length
                   ? ` — its columns are: ${overrideCols.map(c => c.col).join(', ')}.` : '.');
       } else {
         error = `No patient document table found in WinRx (looked for ${DOC_TABLE_NAME}, then any ` +
-                `table with a patient column and a document column). Name it in ${where}.`;
+                `table with a patient column and a filename column). Name it in ${where}.`;
       }
       return res.status(500).json({ ok: false, error, candidates });
     }
 
     try {
-      const { tbl, phnCol, imageCol, typeCol, dateCol, descCol, userCol } = tableInfo;
-      const insertCols = [phnCol, imageCol];
-      const insertVals = ['@phn', '@image'];
-      // One column can match two rules (a 'DOCTYPE' that is also the biggest
-      // text column); listing it twice makes SQL Server reject the INSERT.
+      const { tbl, phnCol, nameCol, typeCol, dateCol, noteCol, userCol } = tableInfo;
+      const insertCols = [phnCol, nameCol];
+      const insertVals = ['@phn', '@docName'];
+      // One column can match two rules; listing it twice makes SQL Server
+      // reject the whole INSERT.
       const add = (col, val) => {
         if (col && !insertCols.some(c => c.toUpperCase() === col.toUpperCase())) {
           insertCols.push(col); insertVals.push(val);
@@ -1695,19 +1703,19 @@ function addSqlRoutes(expressApp) {
       };
       add(typeCol, '@docType');
       add(dateCol, '@docDate');
-      add(descCol, '@desc');
+      if (note) add(noteCol, '@note');
       add(userCol, '@userId');
 
       const request = sqlPool.request();
-      request.input('phn',     sql.VarChar(20),      phn);
-      request.input('image',   sql.VarChar(sql.MAX), String(DocumentImage));
-      request.input('docType', sql.VarChar(10),      docType);
-      request.input('docDate', sql.DateTime,         new Date());
-      request.input('desc',    sql.VarChar(255),     desc);
-      request.input('userId',  sql.VarChar(20),      userId);
+      request.input('phn',     sql.VarChar(20),  phn);
+      request.input('docName', sql.VarChar(255), docName);
+      request.input('docType', sql.VarChar(10),  docType);
+      request.input('docDate', sql.DateTime,     new Date());
+      request.input('note',    sql.VarChar(255), note);
+      request.input('userId',  sql.VarChar(20),  userId);
 
       await request.query(`INSERT INTO ${tbl} (${insertCols.join(', ')}) VALUES (${insertVals.join(', ')})`);
-      res.json({ ok: true, table: tbl });
+      res.json({ ok: true, table: tbl, filename: docName });
     } catch (e) {
       res.status(500).json({ ok: false, error: e.message, table: tableInfo?.tbl, candidates });
     }

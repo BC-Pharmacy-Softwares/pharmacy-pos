@@ -178,16 +178,41 @@ const PharmacyDashboardAPI = (() => {
    * @param {string} [docType]   - 4-char document type (default "RCPT")
    * @returns {Promise<boolean>} - true if uploaded successfully
    */
-  /* Save receipt to WinRx DOCUMENT table via local SQL endpoint.
-     Only works when running in Electron with a local SQL connection.
+  /* Attach a receipt to a patient in WinRx.
+
+     WinRx keeps documents as FILES under its own PDF folder and stores only
+     the filename in the document table — opening a row makes it look for
+     <PDF folder>\\<filename>. So: write the PDF into that folder FIRST, then
+     insert the row naming it. (Writing the row first would leave staff a
+     listed document that answers "File Not Found" — which is exactly what
+     1.4.22 produced by sending the PDF as base64.)
+
+     No folder configured → no row at all. Needs Electron + the local SQL API.
      Silent failure — never blocks the POS. */
-  async function saveDocument(phn, base64, docType = 'RCPT', staffName = '') {
-    if (!phn || !base64) return false;
+  async function saveDocument(phn, base64, docType = 'RCPT', staffName = '', filename = '') {
+    if (!phn || !base64 || !filename) return false;
+
+    const pdfFolder = String(await Config.get('winrx_pdf_folder') || '').trim();
+    if (!pdfFolder) {
+      console.info('saveDocument: WinRx PDF folder not set — not filing a document row');
+      return false;
+    }
+    if (!window.electronAPI?.savePdfFile) {
+      console.info('saveDocument: desktop app required to write the PDF');
+      return false;
+    }
     if (!_localApi()) {
       console.info('saveDocument: no local SQL API — skipping receipt save');
       return false;
     }
+
+    const name = String(filename).replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 200);
     try {
+      const wrote = await window.electronAPI.savePdfFile({ base64, filename: name, folderPath: pdfFolder });
+      if (!wrote?.ok) {
+        throw new Error(`Could not write ${name} into ${pdfFolder} — ${wrote?.error || 'unknown error'}`);
+      }
+
       const tableOverride = await Config.get('doc_table_name') || '';
       const resp = await fetch(`${_localApi()}/saveDocument`, {
         method:  'POST',
@@ -195,7 +220,8 @@ const PharmacyDashboardAPI = (() => {
         body: JSON.stringify({
           PHN:           String(phn),
           DocumentType:  String(docType).slice(0, 4).toUpperCase(),
-          DocumentImage: base64,
+          DocumentName:  name,
+          Note:          'Pharmacy POS',
           UserId:        staffName || 'POS',
           TableOverride: tableOverride || undefined,
         }),
@@ -206,7 +232,7 @@ const PharmacyDashboardAPI = (() => {
         console.warn(`saveDocument failed: ${msg}`, json);
         throw new Error(msg);
       }
-      console.log(`saveDocument: receipt saved for PHN ${phn} → table: ${json.table || 'unknown'}`);
+      console.log(`saveDocument: ${name} filed for PHN ${phn} → table: ${json.table || 'unknown'}`);
       return true;
     } catch (e) {
       console.warn('saveDocument error:', e.message);

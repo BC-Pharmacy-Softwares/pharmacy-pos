@@ -4761,17 +4761,19 @@ class POSScreen {
           }
         }
 
-        // 80mm PDF — SQL INSERT into WinRx patient document table
+        // Same A5 document, written into WinRx's PDF folder and attached to
+        // the patient by filename. Deliberately NOT a second, differently
+        // laid-out PDF — that would file the same sale twice.
         try {
-          const sqlDoc = await Print.generateReceiptBase64(txn, items, payments, patient, rphInfo);
-          if (sqlDoc?.base64) {
+          if (folderDoc?.base64) {
             const sqlSaved = await PharmacyDashboardAPI.saveDocument(
-              patient.phn, sqlDoc.base64, 'RCPT', name || Auth.current()?.name
+              patient.phn, folderDoc.base64, 'RCPT', name || Auth.current()?.name,
+              `POS${txn.transaction_id}_${folderDoc.filename}`
             );
             sqlOk = !!sqlSaved;
           }
         } catch (sqlErr) {
-          console.warn('SQL document save failed:', sqlErr.message);
+          console.warn('WinRx document save failed:', sqlErr.message);
         }
 
         if (!folderOk && !sqlOk) {

@@ -24,7 +24,7 @@ endpoints" — those describe someone's integration, not WinRx itself.
 | `ERX` | Electronic prescription inbox/outbox; `XSOURCE='LLM'` marks AI-generated entries |
 | `PACMED` | Multi-dose packaging orders; `Home`, `Patient`, `Rx`, `MedDate`, `MedTime` |
 | `SCANS` | `SCBAR` (barcode), `SCRXNUM` (FK→RX), `SCORDER`, `SCTYPE` |
-| `DOCUMENTS` | `DTNUM` (FK→PATIENT), `DTTYPE` (FDA/FOD/…), `DTNAME`, `DTDATE`, `DTNOTE`, `DTAILMENT` |
+| `DOCUMENTS` | `DTNUM` (FK→PATIENT), `DTTYPE` (FDA/FOD/…), **`DTNAME` = the file's path RELATIVE to WinRx's PDF folder, not a title**, `DTDATE`, `DTNOTE`, `DTAILMENT` |
 | `Appointment` | `AppID`, `AppDateTime`, `CustomerPHN`, `CustomerName`, `Pharmacist`, `AppNote` |
 | `BRANCH` | `BRFEE`, `BRPERCENT`, `BRDOLLAR` — dispensing fee configuration |
 | `MARKUPS` | `PLHI`, `PLPCT`, `PLDOL` — markup table (`PLID='CASH'`, `PLTYPE='*'`) |
@@ -52,6 +52,19 @@ Note `TXNS` is **not** in the reference above but the POS depends on it
 (`/getRxTx` reads `AMT`, `ADJDATE`, `PLANID`, keyed by `RX`), and `REFILL.REQTY`,
 `RECOPAY` and `REREVDATE` — the backbone of AR (gotcha 12) — are likewise absent
 from it. So the reference is partial, not a full column list.
+
+## How WinRx stores a document (confirmed on the real system, 1.4.23)
+
+WinRx keeps the document as a **file on disk** under a base folder (`D:\WinRX\pdf` here) and stores
+only the **relative path** in `DOCUMENTS`. Opening a row makes WinRx read `<base folder>\<DTNAME>`;
+if nothing is there it says **"File Not Found"** and names the full path it tried — which is how the
+base folder was identified. WinRx's own scanner writes rows like
+`BatchScan\2026-11\0005399_RCPT6047053644.pdf`, so subfolders and a leading sequence number are
+normal but not required.
+
+**There is no blob column.** Anything that inserts the document itself produces a row that lists in
+WinRx and then cannot be opened. To file a document: write the PDF into the base folder first, then
+insert a row whose `DTNAME` is the name you used.
 
 ## Cross-check findings
 
