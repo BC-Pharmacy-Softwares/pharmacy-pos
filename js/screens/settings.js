@@ -5390,9 +5390,20 @@ class SettingsScreen {
         <div id="update-action" style="margin-top:14px;display:none;"></div>
       </div>
 
-      <div style="max-width:520px;margin-top:16px;font-size:12px;color:var(--text-muted);">
-        Powered by <a href="https://pharmaid.ca" id="about-pharmaid"
-           style="color:var(--primary);font-weight:600;text-decoration:none;">pharmaid.ca</a>
+      <div style="max-width:520px;margin-top:18px;display:flex;gap:14px;align-items:flex-start;
+                  background:var(--surface);border:1px solid var(--border);border-radius:8px;padding:16px;">
+        <img src="img/pharmaid-logo.png?v=1" alt="" id="about-pharmaid-logo" width="52" height="52"
+             style="flex:none;border-radius:12px;display:block;" />
+        <div style="font-size:12px;color:var(--text-muted);line-height:1.55;">
+          <div style="font-size:15px;font-weight:700;color:var(--text);margin-bottom:4px;">pharmaid</div>
+          Pharmacy POS is built by pharmaid for Canadian pharmacies — a till that works
+          <em>with</em> the dispensary rather than beside it, joining WinRx, McKesson and your card
+          terminal so prescriptions, stock and payments stay in step.
+          <div style="margin-top:10px;">
+            <a href="https://pharmaid.ca" id="about-pharmaid"
+               style="color:var(--primary);font-weight:600;text-decoration:none;">pharmaid.ca</a>
+          </div>
+        </div>
       </div>
       `;
 
@@ -5401,6 +5412,9 @@ class SettingsScreen {
 
     // Open in the real browser — a plain link would navigate the POS window
     // away from the running app (same trap as the mailto branch in 1.4.8).
+    const logoEl = content.querySelector('#about-pharmaid-logo');
+    if (logoEl) logoEl.addEventListener('error', () => { logoEl.style.display = 'none'; });
+
     content.querySelector('#about-pharmaid').addEventListener('click', (e) => {
       e.preventDefault();
       const url = 'https://pharmaid.ca';

@@ -48,7 +48,7 @@ is a Mac (this repo). **Claude cannot run the app** — the user tests on Window
 - **Must stay in sync with** `electron-app/package.json` `"version"` (that names the installer `.exe`).
 - Shown in-app on the **login screen** and **Settings top-right**.
 - Scheme: `MAJOR.MINOR.PATCH`. Most builds = PATCH bump.
-- **Current version: 2.1.5**
+- **Current version: 2.1.6**
 - When making a build, bump both files and note it in the Work Log below.
 
 ---
@@ -280,7 +280,40 @@ pharmacy-pos/
 
 ## Work Log (newest first — append new entries here)
 
-### 2.1.5 — (current)
+### 2.1.6 — (current)
+**Asked: "Use the Logo, that looks better and little bit about pharmaid"** — About & Updates ended in
+a bare line of grey text. No `main.js`/`preload.js` change, but rebuild so `resources/app/` stays in
+step (and so the new image ships).
+- **New `img/pharmaid-logo.png`** — the 256×256 frame lifted straight out of `electron-app/icon.ico`,
+  so it is the *same* mark as the taskbar icon rather than a second copy that can drift. Its corners
+  are transparent (alpha 0, verified), which matters: the flat artwork is on a white background and
+  would show a white box on any dark surface — the whole point of 1.4.21's flood-fill.
+  **`electron-app/**` is excluded from the build**, so the icon could not be referenced where it
+  lives; `img/` sits at the repo root, which `extraResources` does ship.
+- **The card** replaces "Powered by pharmaid.ca": logo at 52px, the name, two lines on what pharmaid
+  and this POS are, and the link — styled as the same `--surface` card as the updates box above it
+  and capped at the same 520px, so the page reads as two cards rather than a card and a stray line.
+  **Gold is ~1.9:1 on white and carries no text here** (1.4.21); the link stays `--primary` green.
+- **The link still goes through `openExternal`.** The existing `#about-pharmaid` id and its handler
+  are untouched — a plain `<a href>` would navigate the POS window away from the running app, the
+  same trap as the `mailto` branch in 1.4.7/1.4.8 and the reason that handler exists.
+- **A missing file hides the image** rather than showing a broken-image icon, so an install whose
+  `resources/app/img` predates this release degrades to the text it had before.
+- **I wrote the pharmaid wording myself** from what the repo says this app is — it is descriptive,
+  not approved marketing copy. Change it if it is not how the business should be described.
+- **Checked by actually rendering it**, not by reading the markup: the real `_renderUpdates` template
+  was extracted, wrapped in the app's own `style.css` and screenshotted in a browser. Both cards come
+  out the same width and the mark reads cleanly on the light surface.
+- **Tests — `node tests/branding.test.js` (14 assertions)**: the PNG exists, is 256×256 RGBA with an
+  alpha channel and small enough to ship; the page references that exact path; the error handler
+  hides a failed load; the link still routes through `openExternal`; no gold hex anywhere on the
+  card; and — the one that guards the real failure — **nothing in electron-builder's filter excludes
+  `img/`**, which is the only thing standing between this and a broken image in the installed app.
+- **2.1.5's build was still in progress** when this was written, so the app correctly reported
+  "Latest: v2.1.2". That is the updater working, not a fault.
+- `?v=`: `version.js`(35), `settings.js`(72).
+
+### 2.1.5
 **Reported by a peer session against the SHIPPED 2.1.2: the Fax page warned that the POS "cannot
 write" to the INCOMING fax folder, which it only ever reads.** No `main.js`/`preload.js` change —
 but rebuild so `resources/app/` stays in step.
