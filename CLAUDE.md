@@ -48,7 +48,7 @@ is a Mac (this repo). **Claude cannot run the app** — the user tests on Window
 - **Must stay in sync with** `electron-app/package.json` `"version"` (that names the installer `.exe`).
 - Shown in-app on the **login screen** and **Settings top-right**.
 - Scheme: `MAJOR.MINOR.PATCH`. Most builds = PATCH bump.
-- **Current version: 1.4.24**
+- **Current version: 2.1.1**
 - When making a build, bump both files and note it in the Work Log below.
 
 ---
@@ -226,7 +226,62 @@ pharmacy-pos/
 
 ## Work Log (newest first — append new entries here)
 
-### 1.4.24 — (current)
+### 2.1.1 — (current)
+*Numbered 2.1.1 at the owner's request — a deliberate jump from the 1.4.x line,
+not a patch bump. The in-app updater compares semver, so 2.1.1 supersedes 1.4.24 normally.*
+
+**Reported: "still only the one scanned by scanning module is getting attached."** No POS row appeared at
+all — and the till had no way to say why, because I built the attachment to fail silently.
+**⚠ `main.js` changed → REBUILD REQUIRED.**
+- **MY BUG, same family as 1.4.10 / 1.4.13 / 1.4.16 / 1.4.20: it failed while reporting success.**
+  `saveDocument` returned a bare `false` with only a `console.info` when the WinRx PDF folder was not
+  set, and the sign-off still showed **"✓ Pick Up Confirmation saved (folder)"** — `folderOk` alone was
+  enough to print a green tick. Staff get a success message while nothing reaches the patient's record.
+  I wrote that in 1.4.23, and this project's own rule says not to.
+- **`saveDocument` never throws and never returns a bare false.** It returns
+  `{ ok:true, filename, table }` or `{ ok:false, reason, message }` — reasons `no-input` · `no-folder` ·
+  `no-desktop` · `no-local-api` · `write-failed` · `insert-failed`, each with a sentence fit to show a
+  cashier.
+- **The sign-off now says whether the PATIENT RECORD was updated**, not whether a file was written:
+  *"✓ Saved to folder + attached to patient"* / *"✓ Attached to the patient in WinRx"* /
+  **"✓ Saved to folder — NOT attached in WinRx"** in amber with the reason underneath, linked to the
+  field that fixes it. A genuine fault (write or insert failed) holds the modal 6 s; plain "not set up"
+  closes at the usual 1.8 s, so a pharmacy that does not use the feature is not nagged on every pickup.
+- **New: Settings → WinRx Connection → "Check document filing".** Read-only — **writes nothing**, touches
+  no patient record. Reports the folder (found / writable) and the table (which one, and the columns it
+  would use, e.g. *"DOCUMENTS — patient DTNUM, filename DTNAME"*), then states plainly whether pickups
+  will be attached. `/list-document-tables` now returns the column mapping and takes `?table=` to test an
+  override. New `PharmacyDashboardAPI.checkDocumentFiling()`.
+- **Most likely cause of the report:** the WinRx PDF folder was never set, so nothing was ever inserted.
+  One button-press to confirm now, instead of a guess.
+- **Tests — `node tests/winrx-schema.test.js` (86 assertions, was 72)**: the new contract (never throws,
+  every reason present, success names the table), plus a section asserting a folder-only save no longer
+  reads as success, the reason is shown to staff rather than logged, it links to the setting, "not set
+  up" is not treated as a fault, and the Settings check writes nothing.
+- `?v=`: `version.js`(30), `pos.js`(92); `pharmacy-dashboard.js`(24) and `settings.js`(68) were already
+  bumped by the fax work below, and one bump covers both sets of edits.
+
+**Released on its own, ahead of two other features.** Three sessions were writing this checkout at
+once, so 2.1.1 carries ONLY the document-filing work above. Two more features were in the same working
+tree and were deliberately left out of this commit:
+- **Fax inbox → WinRx `WINMAIL_RECEIVED`** (`preload.js`, the `list-fax-files` IPC, the `FAX-INBOX`
+  region of `main.js`, `getFaxInbox`/`pushFax`, a Fax settings page, `settings-health.js`,
+  `tests/fax-inbox.test.js`) — ships as **2.1.2**.
+- **Narcotic & controlled inventory** (`js/db.js`, `js/utils/narcotics.js`, the `NARCOTIC` region of
+  `main.js`, `drugScheduleCol`, `getNarcoticDispenses`/`getDrugCandidates`) — not yet numbered.
+
+Four files held more than one session's work (`main.js`, `settings.js`, `pharmacy-dashboard.js`,
+`index.html`), so this commit was staged by rebuilding each of those four from `HEAD` plus this
+session's own edits and checking the result, rather than by slicing hunks out of the working tree —
+a `git diff -U0` + `git apply --unidiff-zero` split was tried in another session and silently
+misplaced code while `git apply --check` passed. `index.html` therefore still says
+`settings-health.js?v=4` here: that file is not in this commit.
+
+**Lesson for the next time two sessions share a checkout:** never `git add -A`, agree who owns which
+file before writing, and re-read a shared file immediately before writing it — two whole-file writes
+to `pharmacy-dashboard.js` landed in the same second today and both survived only by luck.
+
+### 1.4.24
 **Asked: "are you generating a PDF? You can use same receipt that is being printed but turned into PDF."**
 Yes, and now it is that one. No `main.js` change — but rebuild so `resources/app/` stays in step.
 - The document attached to the patient is now **`generateReceiptBase64`** — the 80 mm receipt exactly as

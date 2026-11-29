@@ -1721,11 +1721,21 @@ function addSqlRoutes(expressApp) {
     }
   });
 
-  /* /list-document-tables — find all candidate document tables (for Settings UI) */
+  /* /list-document-tables — which document table would be used, and how its
+     columns map. Settings shows this so a pharmacy can see the answer without
+     filing a document into a real patient's record. */
   expressApp.all('/list-document-tables', async (req, res) => {
     try {
-      const { tableInfo, candidates } = await _discoverDocTable(null);
-      res.json({ recommended: tableInfo?.tbl || null, candidates });
+      const override = req.body?.TableOverride || req.query?.table || null;
+      const { tableInfo, candidates } = await _discoverDocTable(override);
+      res.json({
+        recommended: tableInfo?.tbl || null,
+        phnCol:      tableInfo?.phnCol  || null,
+        nameCol:     tableInfo?.nameCol || null,
+        typeCol:     tableInfo?.typeCol || null,
+        dateCol:     tableInfo?.dateCol || null,
+        candidates,
+      });
     } catch (e) {
       res.status(500).json({ error: e.message, candidates: [] });
     }

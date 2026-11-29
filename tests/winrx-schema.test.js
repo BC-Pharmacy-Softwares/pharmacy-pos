@@ -267,11 +267,18 @@ console.log('\nfiling a document: file first, then the row');
                       pd.indexOf('/* ── getDrug'));
   check('a filename is required', /!phn \|\| !base64 \|\| !filename/.test(fn));
   check('no folder set → no row at all',
-        /winrx_pdf_folder[\s\S]{0,200}if \(!pdfFolder\)[\s\S]{0,160}return false/.test(fn));
+        /winrx_pdf_folder[\s\S]{0,200}if \(!pdfFolder\)[\s\S]{0,200}no\('no-folder'/.test(fn));
+  check('it never throws — the caller must be able to say why',
+        !/\bthrow\b/.test(fn));
+  check('every refusal carries a reason and a message',
+        ['no-input','no-folder','no-desktop','no-local-api','write-failed','insert-failed']
+          .every(r => fn.includes(`'${r}'`)));
+  check('success reports the table it used', /ok: true, filename: name, table/.test(fn));
   check('the PDF is written BEFORE the row is inserted',
         fn.indexOf('savePdfFile(') !== -1 &&
         fn.indexOf('savePdfFile(') < fn.indexOf('/saveDocument'));
-  check('a failed write stops the insert', /if \(!wrote\?\.ok\)[\s\S]{0,160}throw/.test(fn));
+  check('a failed write stops the insert',
+        /if \(!wrote\?\.ok\)[\s\S]{0,160}no\('write-failed'/.test(fn));
   check('the filename is sent, not the document',
         /DocumentName:\s*name/.test(fn) && !/DocumentImage/.test(fn));
 
@@ -298,6 +305,38 @@ console.log('\nfiling a document: file first, then the row');
         /POS\$\{txn\.transaction_id\}_\$\{sqlDoc\.filename\}/.test(signoff));
   check('the inbox-folder A5 is still built for its own route',
         /generateFolderDocBase64/.test(signoff));
+}
+
+console.log('\nthe till says whether the PATIENT RECORD was updated');
+{
+  const pos = fs.readFileSync(path.join(ROOT, 'js/screens/pos.js'), 'utf8');
+  const signoff = pos.slice(pos.indexOf('let folderOk'), pos.indexOf('skipBtn.disabled = false;'));
+  check('a folder-only save no longer reads as full success',
+        /NOT attached in WinRx/.test(signoff));
+  check('…and an attached one says so',
+        /attached to patient|Attached to the patient/.test(signoff));
+  check('the reason is shown to staff, not just logged',
+        /Not added to the patient's WinRx documents: \$\{attachNote\}/.test(signoff));
+  check('…and links to the setting that fixes it',
+        /SettingsLink\.linkify\([\s\S]{0,160}#sql-pdf-folder/.test(signoff));
+  check('"not set up" is not treated as a fault',
+        /\['no-folder', 'no-desktop', 'no-input'\]\.includes/.test(signoff));
+  check('a real fault stays on screen longer',
+        /attachBad\) \? 6000 : 1800/.test(signoff));
+
+  const settings = fs.readFileSync(path.join(ROOT, 'js/screens/settings.js'), 'utf8');
+  check('Settings can check filing without filing anything',
+        /id="btn-doc-check"/.test(settings) && /checkDocumentFiling\(\)/.test(settings));
+  const pd = fs.readFileSync(path.join(ROOT, 'js/api/pharmacy-dashboard.js'), 'utf8');
+  const chk = pd.slice(pd.indexOf('async function checkDocumentFiling'),
+                       pd.indexOf('/* ── getDrug'));
+  check('…the check writes nothing',
+        !/savePdfFile|\/saveDocument/.test(chk));
+  check('…and reports the folder and the table separately',
+        /folderOk/.test(chk) && /tableOk/.test(chk));
+  check('checkDocumentFiling is exported', /saveDocument, checkDocumentFiling/.test(pd));
+  check('the route reports the column mapping',
+        /nameCol:\s*tableInfo\?\.nameCol/.test(mainSrc));
 }
 
 console.log('\nmain.js wiring');

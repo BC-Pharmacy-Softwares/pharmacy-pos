@@ -4650,6 +4650,12 @@ class SettingsScreen {
           <input type="text" id="sql-doc-table" value="${docTable}" placeholder="DOCUMENTS" />
           <small class="text-muted" id="sql-doc-table-status"></small>
         </div>
+        <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;">
+          <button class="btn btn-outline" id="btn-doc-check">&#9654; Check document filing</button>
+          <span class="text-muted" style="font-size:12px;">Checks the folder and the table. Files nothing.</span>
+        </div>
+        <div id="doc-check-result" style="margin-top:10px;font-size:13px;display:none;
+             padding:10px 12px;border-radius:6px;background:var(--surface);border:1px solid var(--border);"></div>
 
         <hr style="margin:20px 0;" />
         <div class="alert alert-info" style="font-size:12px;">
@@ -4744,6 +4750,35 @@ class SettingsScreen {
       Audit.configChange(`WinRx PDF folder set to ${v || '(not attaching documents)'}`);
     };
     pdfDirEl.addEventListener('change', pdfDirSave);
+
+    // Read-only end-to-end check — the two things that stop a document being
+    // attached are the folder and the table, and neither showed itself before:
+    // a pickup just said "saved (folder)" and nothing reached the patient.
+    const docCheckEl = content.querySelector('#doc-check-result');
+    content.querySelector('#btn-doc-check').addEventListener('click', async () => {
+      docCheckEl.style.display = 'block';
+      docCheckEl.textContent   = 'Checking…';
+      let r;
+      try {
+        r = await PharmacyDashboardAPI.checkDocumentFiling();
+      } catch (e) {
+        docCheckEl.innerHTML = '<span style="color:var(--danger);">Check failed: </span>';
+        docCheckEl.firstChild.appendChild(document.createTextNode(e.message));
+        return;
+      }
+      const row = (ok, label, msg) =>
+        `<div style="margin:3px 0;"><span style="color:${ok ? 'var(--success)' : 'var(--danger)'};">` +
+        `${ok ? '&#10003;' : '&#9888;'}</span> <strong>${label}:</strong> ${msg}</div>`;
+      const both = r.folderOk && r.tableOk;
+      docCheckEl.innerHTML =
+        row(r.folderOk, 'WinRx PDF folder', r.folderMsg) +
+        row(r.tableOk,  'Document table',   r.tableMsg) +
+        `<div style="margin-top:8px;font-weight:600;color:${both ? 'var(--success)' : 'var(--danger)'};">` +
+        (both
+          ? 'Pickup documents will be attached to the patient in WinRx.'
+          : 'Pickup documents are NOT being attached — fix the item(s) above.') +
+        '</div>';
+    });
   }
 
   _renderBackup(content) {

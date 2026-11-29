@@ -184,35 +184,44 @@ const PharmacyDashboardAPI = (() => {
      the filename in the document table — opening a row makes it look for
      <PDF folder>\\<filename>. So: write the PDF into that folder FIRST, then
      insert the row naming it. (Writing the row first would leave staff a
-     listed document that answers "File Not Found" — which is exactly what
-     1.4.22 produced by sending the PDF as base64.)
+     listed document that answers "File Not Found" — which is what 1.4.22
+     produced by sending the PDF as base64.)
 
-     No folder configured → no row at all. Needs Electron + the local SQL API.
-     Silent failure — never blocks the POS. */
+     NEVER THROWS and never returns a bare false: it returns
+     { ok:true, filename, table } or { ok:false, reason, message }, because
+     the caller has to be able to say WHY nothing was attached. 1.4.23/1.4.24
+     returned false with only a console line, so a pickup reported
+     "saved (folder)" while nothing reached the patient's record at all. */
   async function saveDocument(phn, base64, docType = 'RCPT', staffName = '', filename = '') {
-    if (!phn || !base64 || !filename) return false;
+    const no = (reason, message) => ({ ok: false, reason, message });
+    if (!phn || !base64 || !filename) return no('no-input', 'Nothing to file.');
 
     const pdfFolder = String(await Config.get('winrx_pdf_folder') || '').trim();
     if (!pdfFolder) {
-      console.info('saveDocument: WinRx PDF folder not set — not filing a document row');
-      return false;
+      return no('no-folder',
+        'the WinRx PDF folder is not set — Settings → WinRx & McKesson → WinRx Connection');
     }
     if (!window.electronAPI?.savePdfFile) {
-      console.info('saveDocument: desktop app required to write the PDF');
-      return false;
+      return no('no-desktop', 'this only works in the desktop app');
     }
     if (!_localApi()) {
-      console.info('saveDocument: no local SQL API — skipping receipt save');
-      return false;
+      return no('no-local-api',
+        'WinRx is not connected — Settings → WinRx & McKesson → WinRx Connection');
     }
 
     const name = String(filename).replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 200);
-    try {
-      const wrote = await window.electronAPI.savePdfFile({ base64, filename: name, folderPath: pdfFolder });
-      if (!wrote?.ok) {
-        throw new Error(`Could not write ${name} into ${pdfFolder} — ${wrote?.error || 'unknown error'}`);
-      }
 
+    let wrote;
+    try {
+      wrote = await window.electronAPI.savePdfFile({ base64, filename: name, folderPath: pdfFolder });
+    } catch (e) {
+      return no('write-failed', `could not write into ${pdfFolder} — ${e.message}`);
+    }
+    if (!wrote?.ok) {
+      return no('write-failed', `could not write into ${pdfFolder} — ${wrote?.error || 'unknown error'}`);
+    }
+
+    try {
       const tableOverride = await Config.get('doc_table_name') || '';
       const resp = await fetch(`${_localApi()}/saveDocument`, {
         method:  'POST',
@@ -228,16 +237,56 @@ const PharmacyDashboardAPI = (() => {
       });
       const json = await resp.json().catch(() => ({}));
       if (!resp.ok || !json.ok) {
-        const msg = json.error || `HTTP ${resp.status}`;
-        console.warn(`saveDocument failed: ${msg}`, json);
-        throw new Error(msg);
+        return no('insert-failed', json.error || `HTTP ${resp.status}`);
       }
       console.log(`saveDocument: ${name} filed for PHN ${phn} → table: ${json.table || 'unknown'}`);
-      return true;
+      return { ok: true, filename: name, table: json.table || null };
     } catch (e) {
-      console.warn('saveDocument error:', e.message);
-      throw e;   // re-throw so modal can show the message
+      return no('insert-failed', e.message);
     }
+  }
+
+  /* Can the POS file a document into WinRx? Checks the two things that can
+     stop it — the folder and the table — and writes NOTHING. Read-only, so it
+     can be run from Settings without touching a patient's record. */
+  async function checkDocumentFiling() {
+    const out = { folder: null, folderOk: false, folderMsg: '', tableOk: false, tableMsg: '' };
+
+    out.folder = String(await Config.get('winrx_pdf_folder') || '').trim();
+    if (!out.folder) {
+      out.folderMsg = 'Not set — nothing is attached to patients in WinRx.';
+    } else if (!window.electronAPI?.checkFolder) {
+      out.folderMsg = 'Cannot check from a browser — use the desktop app.';
+    } else {
+      const c = await window.electronAPI.checkFolder(out.folder);
+      if (!c || !c.exists)     out.folderMsg = `Not found — is the WinRx drive connected? (${out.folder})`;
+      else if (!c.isDir)       out.folderMsg = 'That path is a file, not a folder.';
+      else if (!c.writable)    out.folderMsg = 'The POS is not allowed to write there.';
+      else { out.folderOk = true; out.folderMsg = `Found and writable — ${out.folder}`; }
+    }
+
+    if (!_localApi()) {
+      out.tableMsg = 'WinRx is not connected, so the document table cannot be checked.';
+      return out;
+    }
+    try {
+      const tableOverride = await Config.get('doc_table_name') || '';
+      const url  = `${_localApi()}/list-document-tables` +
+                   (tableOverride ? `?table=${encodeURIComponent(tableOverride)}` : '');
+      const resp = await fetch(url);
+      const json = await resp.json().catch(() => ({}));
+      if (!resp.ok)            out.tableMsg = json.error || `HTTP ${resp.status}`;
+      else if (!json.recommended) out.tableMsg = 'No patient document table found in WinRx.';
+      else if (!json.phnCol || !json.nameCol) {
+        out.tableMsg = `${json.recommended} is missing a ${!json.phnCol ? 'patient' : 'filename'} column.`;
+      } else {
+        out.tableOk  = true;
+        out.tableMsg = `${json.recommended} — patient ${json.phnCol}, filename ${json.nameCol}`;
+      }
+    } catch (e) {
+      out.tableMsg = e.message;
+    }
+    return out;
   }
 
   /* ── getDrug ─────────────────────────────────────────────────── */
@@ -369,6 +418,6 @@ const PharmacyDashboardAPI = (() => {
   }
 
   return { getPatient, getPatients, getPatientProfile, getAllBilled, getPatientBilled, getAllBilledByRx, getRxOwners,
-           getRxTx, getDrug, saveDocument, savePdfToFolder, ping, getPharmacyInfo };
+           getRxTx, getDrug, saveDocument, checkDocumentFiling, savePdfToFolder, ping, getPharmacyInfo };
   // v10: dedicated POS worker; POST + JSON body; X-POS-Key auth; PHARMACY_ID in body
 })();

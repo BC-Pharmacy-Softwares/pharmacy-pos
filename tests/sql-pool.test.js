@@ -235,13 +235,26 @@ const CFG2 = { server: 'WINRX-PC', database: 'winrxdata', user: 'someone_else', 
   // Every route that queries WinRx must sit behind the reconnect middleware.
   const routeRe = /expressApp\.(?:post|get|all)\('([^']+)'/g;
   const listed  = (mainSrc.match(/const SQL_ROUTES = \[([\s\S]*?)\];/) || [, ''])[1];
+  // Take the handler's OWN body by matching braces. Slicing "up to the next
+  // expressApp." used to sweep in any helper function written after a route —
+  // which made /save-pdf-file (it writes a file, it queries nothing) look like
+  // a WinRx route as soon as another session added SQL helpers below it.
+  const bodyOf = (from) => {
+    const open = mainSrc.indexOf('{', from);
+    if (open === -1) return '';
+    let depth = 0;
+    for (let i = open; i < mainSrc.length; i++) {
+      const c = mainSrc[i];
+      if (c === '{') depth++;
+      else if (c === '}' && --depth === 0) return mainSrc.slice(open, i + 1);
+    }
+    return mainSrc.slice(open);
+  };
   const missing = [];
   let mm;
   while ((mm = routeRe.exec(mainSrc))) {
     const route = mm[1];
-    const start = mm.index;
-    const next  = mainSrc.indexOf('expressApp.', start + 10);
-    const body  = mainSrc.slice(start, next === -1 ? undefined : next);
+    const body  = bodyOf(mm.index);
     if (/sqlPool\.request\(\)/.test(body) && !listed.includes(`'${route}'`)) missing.push(route);
   }
   eq('every WinRx route is covered by the reconnect check', missing, []);

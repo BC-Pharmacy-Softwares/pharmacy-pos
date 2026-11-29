@@ -1252,6 +1252,22 @@ class POSScreen {
         const refundTxnId = DB.createRefundTransaction(txnId, returnItems, Auth.current()?.name);
         Audit.refund(txnId, `Partial refund #${refundTxnId} — ${reason} — by ${Auth.current()?.name}`);
 
+        /* A refunded controlled item is physically back on the shelf, so the
+           narcotic count book has to know. Matched by DIN — a transaction_items
+           row carries no product link — so only registered drugs with a DIN come
+           back automatically; anything else is entered on the Receive & Adjust
+           page. Best-effort: the refund itself must never fail over this. */
+        try {
+          returnItems.forEach(it => {
+            const drug = it.din ? DB.findNarcoticDrugByDin(it.din) : null;
+            if (!drug) return;
+            Narcotics.recordRefund({
+              nd_id: drug.nd_id, quantity: it.quantity || 1, transaction_id: refundTxnId,
+              staff_name: Auth.current()?.name || null, reason,
+            });
+          });
+        } catch (e) { console.warn('narcotic refund entry failed:', e.message); }
+
         // ── Step 3: Print refund receipt ────────────────────────────────
         const refundTxn   = DB.getTransaction(refundTxnId);
         const refundedItems = DB.getItemsForTransaction(refundTxnId);
@@ -1494,6 +1510,12 @@ class POSScreen {
         patient_name:   ptName || null,
         patient_phone:  ptPhone || null,
         schedule_flag:  item._schedule_flag,
+        // Carried for the narcotic count book, not for btc_log (addBtcLog names
+        // the columns it writes, so these ride along harmlessly). A BTC item is
+        // only counted if the pharmacy put that drug in the narcotic register.
+        _product_id:     item._product_id || null,
+        _product_source: item._product_source || null,
+        _item_no:        item.mckesson_item_no || null,
       }));
 
       // Store on POS instance so saveTransaction can pick them up
@@ -2533,6 +2555,19 @@ class POSScreen {
     if (this._pendingBtcLog?.length) {
       this._pendingBtcLog.forEach(entry => {
         try { DB.addBtcLog({ ...entry, transaction_id: txnId }); } catch(_) {}
+        // Narcotic count book (2.1.3). Separate from btc_log on purpose: btc_log
+        // is the counselling/sales record, the ledger is the running balance.
+        // Returns null for anything not in the narcotic register, which is the
+        // normal case, and never throws — a count entry must not fail a sale.
+        try {
+          Narcotics.recordSale({
+            product: { _product_id: entry._product_id, _product_source: entry._product_source,
+                       mckesson_item_no: entry._item_no, din: entry.din },
+            quantity: entry.quantity, transaction_id: txnId, din: entry.din,
+            drug_name: entry.drug_name, patient_name: entry.patient_name,
+            staff_name: Auth.current()?.name || null, rph_name: entry.pharmacist_name || null,
+          });
+        } catch(_) {}
       });
       this._pendingBtcLog = null;
 
@@ -4747,9 +4782,11 @@ class POSScreen {
 
       // Persist counselling record to transaction
       try { DB.saveRphSignoff(txn.transaction_id, rphInfo); } catch(_) {}
-      let folderOk  = false;
-      let sqlOk     = false;
-      let errorMsg  = '';
+      let folderOk   = false;
+      let sqlOk      = false;
+      let errorMsg   = '';
+      let attachNote = '';     // why the patient record was NOT updated
+      let attachBad  = false;  // true = a real fault, not just "not set up"
       try {
         // A5 PDF with large barcode — for WinRx document inbox folder
         const folderDoc = await Print.generateFolderDocBase64(txn, items, payments, patient, rphInfo);
@@ -4762,25 +4799,30 @@ class POSScreen {
         }
 
         // The receipt exactly as it prints, turned into a PDF — written into
-        // WinRx's PDF folder and attached to the patient by filename. (The
-        // owner asked for the printed receipt rather than the A5 above: it is
-        // what the patient record has always held.) Real drug names, as on
-        // every internal document — the customer's copy hides them.
-        try {
-          const sqlDoc = await Print.generateReceiptBase64(txn, items, payments, patient, rphInfo);
-          if (sqlDoc?.base64) {
-            const sqlSaved = await PharmacyDashboardAPI.saveDocument(
-              patient.phn, sqlDoc.base64, 'RCPT', name || Auth.current()?.name,
-              `POS${txn.transaction_id}_${sqlDoc.filename}`
-            );
-            sqlOk = !!sqlSaved;
+        // WinRx's PDF folder and attached to the patient by filename. Real
+        // drug names, as on every internal document.
+        const sqlDoc = await Print.generateReceiptBase64(txn, items, payments, patient, rphInfo);
+        if (!sqlDoc?.base64) {
+          attachNote = 'the receipt PDF could not be generated';
+          attachBad  = true;
+        } else {
+          const r = await PharmacyDashboardAPI.saveDocument(
+            patient.phn, sqlDoc.base64, 'RCPT', name || Auth.current()?.name,
+            `POS${txn.transaction_id}_${sqlDoc.filename}`
+          );
+          sqlOk = !!r?.ok;
+          if (!sqlOk) {
+            attachNote = r?.message || 'unknown reason';
+            // "not set up" is a choice; a failed write or insert is a fault.
+            attachBad  = !['no-folder', 'no-desktop', 'no-input'].includes(r?.reason);
+            console.warn('WinRx attach skipped/failed:', r?.reason, attachNote);
           }
-        } catch (sqlErr) {
-          console.warn('WinRx document save failed:', sqlErr.message);
         }
 
         if (!folderOk && !sqlOk) {
-          throw new Error('Document not saved — set the WinRx document inbox folder in Settings → Folders & Backup');
+          throw new Error(attachBad
+            ? `Document not saved — ${attachNote}`
+            : 'Document not saved — set the WinRx document inbox folder in Settings → Folders & Backup');
         }
       } catch(e) {
         errorMsg = e.message;
@@ -4789,10 +4831,28 @@ class POSScreen {
 
       const anyOk = folderOk || sqlOk;
       if (anyOk) {
-        const via = folderOk && sqlOk ? 'folder + SQL' : folderOk ? 'folder' : 'SQL';
-        btn.textContent      = `✓ Pick Up Confirmation saved (${via})`;
-        btn.style.background = '#28a745';
-        setTimeout(() => { overlay.remove(); fireClose(); }, 1800);
+        // Say plainly whether the PATIENT RECORD was updated — "saved" used to
+        // mean "the folder drop worked", which reads as success even when
+        // nothing reached WinRx.
+        btn.textContent = sqlOk
+          ? (folderOk ? '✓ Saved to folder + attached to patient'
+                      : '✓ Attached to the patient in WinRx')
+          : '✓ Saved to folder — NOT attached in WinRx';
+        btn.style.background = sqlOk ? '#28a745' : '#b8860b';
+        if (!sqlOk && attachNote) {
+          let noteEl = overlay.querySelector('#rph-attach-note');
+          if (!noteEl) {
+            noteEl = document.createElement('div');
+            noteEl.id = 'rph-attach-note';
+            noteEl.style.cssText = `color:#8a6d3b;font-size:12px;margin-top:8px;
+              padding:8px 12px;background:#fcf8e3;border-radius:4px;border:1px solid #faebcc;`;
+            btn.parentNode.insertBefore(noteEl, btn);
+          }
+          noteEl.innerHTML = SettingsLink.linkify(
+            `Not added to the patient's WinRx documents: ${attachNote}.`, '#sql-pdf-folder');
+        }
+        // A real fault stays on screen; "not set up" closes as usual.
+        setTimeout(() => { overlay.remove(); fireClose(); }, (!sqlOk && attachBad) ? 6000 : 1800);
       } else {
         btn.disabled    = false;
         btn.textContent = 'Retry Upload';
