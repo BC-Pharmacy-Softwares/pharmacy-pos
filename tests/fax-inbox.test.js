@@ -406,6 +406,44 @@ const SCHEMA = {
       /PharmacyDashboardAPI\.getPatient\(v\)/.test(settings) && /data-who=/.test(settings));
     check('Send refuses with no PHN', /Enter the patient\\'s PHN first/.test(settings));
     check('the result says who the fax was filed for', /Filed for \$\{r\.patient\?\.label/.test(settings));
+    // Reported by a peer session against the shipped 2.1.2: BOTH folders were
+    // checked for write access, but the POS only ever reads the incoming one.
+    // A fax service dropping faxes on a read-only share is a sensible setup and
+    // was being told the POS "cannot write there".
+    const helper = settings.slice(settings.indexOf('async _faxFolderStatus'),
+                                  settings.indexOf('async _renderFax'));
+    check('the write check is conditional, not unconditional',
+      /needsWrite && !chk\.writable/.test(helper) && !/else if \(!chk\.writable\)/.test(helper));
+    check('write access is not required by default', /needsWrite = false/.test(helper));
+    check('a missing folder is still reported whichever folder it is',
+      /!chk\.exists/.test(helper) && /!chk\.isDir/.test(helper));
+    // Both call sites for each field — on save and on page load.
+    eq('the incoming folder never demands write access',
+      (settings.match(/needsWrite: false/g) || []).length, 2);
+    eq('the WinRx folder always does',
+      (settings.match(/needsWrite: true/g) || []).length, 2);
+    check('the incoming folder is the one marked read-only',
+      /#fax-in-folder-status[\s\S]{0,400}needsWrite: false/.test(settings));
+    check('the WinRx folder is the one marked writable',
+      /#fax-winrx-folder-status[\s\S]{0,400}needsWrite: true/.test(settings));
+
+    // The user asked "missing save button and would it keep pushing faxes
+    // into winrx automatically?" — the page has to answer both itself.
+    check('the page says there is no Save button and the fields save on blur',
+      /There is no Save button on this page/.test(settings));
+    check('each folder save is confirmed, not silent', /saved: true/.test(settings));
+    check('the page states plainly that nothing is sent automatically',
+      /Nothing is sent automatically/.test(settings));
+    check('and says why — a fax cannot be filed without a patient',
+      /cannot be filed without a patient[\s\S]{0,200}somebody has to say/.test(settings));
+    check('and that sending copies rather than moves',
+      /sending copies them, it does not move or delete them/.test(settings));
+    // Nothing may call pushFax but the button.
+    const posSrc = fs.readFileSync(path.join(ROOT, 'js/screens/pos.js'), 'utf8');
+    const sched  = fs.readFileSync(path.join(ROOT, 'js/utils/scheduler.js'), 'utf8');
+    check('no scheduled job pushes faxes', !/pushFax/.test(sched));
+    check('the till never pushes a fax on its own', !/pushFax/.test(posSrc));
+
     check('the two folders are not the same setting',
       /Config\.set\('fax_in_folder'/.test(settings) && /Config\.set\('winrx_fax_folder'/.test(settings));
 

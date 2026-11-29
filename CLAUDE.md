@@ -48,7 +48,7 @@ is a Mac (this repo). **Claude cannot run the app** — the user tests on Window
 - **Must stay in sync with** `electron-app/package.json` `"version"` (that names the installer `.exe`).
 - Shown in-app on the **login screen** and **Settings top-right**.
 - Scheme: `MAJOR.MINOR.PATCH`. Most builds = PATCH bump.
-- **Current version: 2.1.4**
+- **Current version: 2.1.5**
 - When making a build, bump both files and note it in the Work Log below.
 
 ---
@@ -280,7 +280,47 @@ pharmacy-pos/
 
 ## Work Log (newest first — append new entries here)
 
-### 2.1.4 — (current)
+### 2.1.5 — (current)
+**Reported by a peer session against the SHIPPED 2.1.2: the Fax page warned that the POS "cannot
+write" to the INCOMING fax folder, which it only ever reads.** No `main.js`/`preload.js` change —
+but rebuild so `resources/app/` stays in step.
+- **The bug.** `_faxFolderStatus()` ended in an unconditional `else if (!chk.writable)`, and **both**
+  folders went through it. The incoming folder is read only — `/pushFax` copies *out* of it and
+  `list-fax-files` just lists it — and the page's own banner says so. So a fax service dropping
+  arriving faxes on a **read-only share**, which is a perfectly sensible setup, was shown a red
+  warning on a folder working exactly as intended, and the obvious reaction is to go and loosen
+  permissions on it for no reason. Now `needsWrite` — `false` for `#fax-in-folder`, `true` for
+  `#fax-winrx-folder`, which genuinely is written to. "Folder not found" and "that is a file" still
+  apply to both. `checkFolder` has no read probe; an unreadable folder surfaces when the listing is
+  attempted, which reports the real error.
+- **`SettingsHealth` was checked for the same fault and does not have it** — the fax check only looks
+  at whether `winrx_fax_folder` is set, and neither fax folder is in the `FOLDERS` write-probe list.
+- **"missing save button and would it keep pushing faxes into winrx automatically?" (owner, with a
+  screenshot mid-edit).** Both answered on the page itself rather than in a reply:
+  - The fields save on `change`, so a box that has not lost focus yet still shows "Not set" — which
+    reads as *did that save?*. The banner now says outright that **there is no Save button and each
+    box saves when you click out of it**, and every folder save confirms with **"✓ Saved — …"**
+    before settling into its folder status. The table field says "✓ Saved" too.
+  - **Nothing is automatic, and the page now says so in a box of its own.** There is no background
+    job and no schedule: `pushFax` is called from exactly one place, the *Send to WinRx* button.
+    That is forced by the owner's own rule that a fax cannot be filed without a patient — the POS
+    cannot know whose fax an arriving file is, so somebody has to say. Worth stating plainly because
+    a pharmacy assuming faxes are flowing when they are not is the same silent-success trap as
+    1.4.23. A "push everything waiting" action is **not** possible while a patient is required.
+- **Tests — `tests/fax-inbox.test.js` now 131 assertions** (was 117): the write check is conditional
+  and the unconditional form is gone, write is not required by default, exactly two call sites each
+  for `needsWrite: false` / `true` and the right field attached to each, the page states there is no
+  Save button, saves are confirmed, nothing is automatic and why, and — guarding the claim rather
+  than just asserting the text — that neither `scheduler.js` nor `pos.js` mentions `pushFax`.
+- **2.1.2 IS published** — `/releases/latest` is `v2.1.2` with `Pharmacy.POS.Setup.2.1.2.exe`
+  (82.8 MB), published 2026-11-29. Remote `main` was at 2.1.3 when this was written and only `v2.1.2`
+  is tagged, so **2.1.3 and 2.1.4 are committed but unreleased**; this fix rides in whichever tag
+  goes up next. Each tag must name its own commit (`git tag v2.1.5 <sha>`) — `version.js` moves on.
+- Still not verified against real WinRx, and still needs
+  `GRANT INSERT ON dbo.WINMAIL_RECEIVED TO pos_user;` before a fax can be filed at all.
+- `?v=`: `version.js`(34), `settings.js`(71).
+
+### 2.1.4
 **Two loose ends from 2.1.3's own review, both flagged by the owner.** No `main.js`/`preload.js`
 change — but rebuild so `resources/app/` stays in step.
 

@@ -4896,15 +4896,21 @@ class SettingsScreen {
      "What WinRx has now" is read-only and is the important button: it prints
      the fax table's real columns and the folder its existing rows point at, so
      the push copies WinRx's own conventions instead of guessing at them. */
-  async _faxFolderStatus(el, v, { offText, okText }) {
-    if (!v) { el.textContent = offText; el.style.color = ''; return; }
-    el.textContent = `Checking ${v}…`; el.style.color = '';
+  /* `needsWrite` matters: the POS only ever WRITES into the WinRx fax folder.
+     The incoming folder is read — faxes are copied out of it — so a fax service
+     dropping arriving faxes on a read-only share is working exactly as intended,
+     and warning "cannot write there" would invite someone to loosen permissions
+     on it for no reason. `checkFolder` has no read probe; an unreadable folder
+     shows up when the listing is attempted, which reports the real error. */
+  async _faxFolderStatus(el, v, { offText, okText, needsWrite = false, saved = false }) {
+    if (!v) { el.textContent = (saved ? '✓ Saved — ' : '') + offText; el.style.color = ''; return; }
+    el.textContent = (saved ? '✓ Saved — checking ' : 'Checking ') + `${v}…`; el.style.color = '';
     const chk = window.electronAPI?.checkFolder ? await window.electronAPI.checkFolder(v) : null;
-    if (!chk)               { el.textContent = okText(v); el.style.color = ''; }
-    else if (!chk.exists)   { el.textContent = '⚠ Folder not found — is that drive connected?'; el.style.color = 'var(--danger)'; }
-    else if (!chk.isDir)    { el.textContent = '⚠ That is a file, not a folder.'; el.style.color = 'var(--danger)'; }
-    else if (!chk.writable) { el.textContent = '⚠ The POS cannot write there.'; el.style.color = 'var(--danger)'; }
-    else                    { el.textContent = `✓ ${okText(v)}`; el.style.color = 'var(--success)'; }
+    if (!chk)                            { el.textContent = okText(v); el.style.color = ''; }
+    else if (!chk.exists)                { el.textContent = '⚠ Folder not found — is that drive connected?'; el.style.color = 'var(--danger)'; }
+    else if (!chk.isDir)                 { el.textContent = '⚠ That is a file, not a folder.'; el.style.color = 'var(--danger)'; }
+    else if (needsWrite && !chk.writable){ el.textContent = '⚠ The POS cannot write there — faxes cannot be filed.'; el.style.color = 'var(--danger)'; }
+    else                                 { el.textContent = `✓ ${okText(v)}`; el.style.color = 'var(--success)'; }
   }
 
   async _renderFax(content) {
@@ -4930,6 +4936,9 @@ class SettingsScreen {
           <strong>WinRx's own fax inbox</strong> as unread. Two different folders are involved:
           the one your fax service writes to (only ever read), and the one WinRx reads its
           faxes from (written to).
+          <br /><br />
+          <strong>There is no Save button on this page</strong> — each box saves the moment you click
+          out of it, and the line underneath it confirms what was saved.
         </div>
 
         <div class="form-group">
@@ -4975,6 +4984,13 @@ class SettingsScreen {
 
         <hr style="margin:20px 0;" />
         <h3>Faxes waiting on this PC</h3>
+        <div class="alert alert-info" style="font-size:13px;">
+          <strong>Nothing is sent automatically.</strong> Faxes are pushed one at a time, by pressing
+          <em>Send to WinRx</em> below — there is no background job and no schedule. That is forced by
+          the rule that a fax cannot be filed without a patient: the POS has no way to know whose fax
+          an arriving file is, so somebody has to say. Faxes stay in your incoming folder either way;
+          sending copies them, it does not move or delete them.
+        </div>
         <div style="display:flex;gap:14px;align-items:center;flex-wrap:wrap;margin-bottom:10px;">
           <button class="btn btn-outline" id="btn-fax-list">&#8635; Show waiting faxes</button>
           <label style="display:flex;align-items:center;gap:6px;font-size:13px;margin:0;">
@@ -4996,6 +5012,8 @@ class SettingsScreen {
       await this._faxFolderStatus(content.querySelector('#fax-in-folder-status'), v, {
         offText: 'Not set — the POS cannot list your waiting faxes.',
         okText:  (p) => `Reading faxes from ${p}.`,
+        needsWrite: false,          // read only — faxes are copied OUT of here
+        saved: true,
       });
       Audit.configChange(`Incoming fax folder set to ${v || '(not set)'}`);
     });
@@ -5006,6 +5024,8 @@ class SettingsScreen {
       await this._faxFolderStatus(content.querySelector('#fax-winrx-folder-status'), v, {
         offText: 'Not set — faxes will NOT be pushed into WinRx.',
         okText:  (p) => `Faxes will be copied into ${p}.`,
+        needsWrite: true,           // the POS writes the fax file in here
+        saved: true,
       });
       Audit.configChange(`WinRx fax folder set to ${v || '(not pushing faxes)'}`);
     });
@@ -5014,7 +5034,7 @@ class SettingsScreen {
       const v = tableEl.value.trim();
       await Config.set('fax_table_name', v);
       content.querySelector('#fax-table-status').textContent =
-        v ? `Saved — faxes will be filed in ${v}.` : 'Saved — the table will be detected automatically.';
+        v ? `✓ Saved — faxes will be filed in ${v}.` : '✓ Saved — the table will be detected automatically.';
       Audit.configChange(`WinRx fax table set to ${v || '(automatic)'}`);
     });
 
@@ -5176,10 +5196,12 @@ class SettingsScreen {
     await this._faxFolderStatus(content.querySelector('#fax-in-folder-status'), inDir, {
       offText: 'Not set — the POS cannot list your waiting faxes.',
       okText:  (p) => `Reading faxes from ${p}.`,
+      needsWrite: false,
     });
     await this._faxFolderStatus(content.querySelector('#fax-winrx-folder-status'), winrxDir, {
       offText: 'Not set — faxes will NOT be pushed into WinRx.',
       okText:  (p) => `Faxes will be copied into ${p}.`,
+      needsWrite: true,
     });
   }
 
