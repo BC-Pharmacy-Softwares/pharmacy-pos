@@ -96,6 +96,12 @@ const SettingsHealth = (() => {
     if (!c.btc_records_folder)   add('folders', 'warn',  'BTC sale records are not being saved as PDFs.', '#fd-btc');
     if (!c.doc_folder_path)      add('folders', 'setup', 'WinRx document inbox is not set — receipts are not sent to WinRx.', '#fd-doc');
 
+    // Faxes: only worth mentioning once the pharmacy has pointed the POS at
+    // its incoming folder. 'setup', not 'warn' — pushing faxes is optional and
+    // a badge that is always lit gets ignored.
+    if (c.fax_in_folder && !c.winrx_fax_folder)
+      add('fax', 'setup', 'Incoming faxes are listed but not pushed into WinRx — no WinRx fax folder set.', '#fax-winrx-folder');
+
     if (c.auto_backup_enabled !== 'true') add('backup', 'warn', 'Nightly backup is off.', '#auto-backup-enabled');
     else if (!c.auto_backup_folder)       add('folders', 'warn', 'Nightly backup is on but has no folder to save to.', '#fd-backup');
 
@@ -128,6 +134,7 @@ const SettingsLink = (() => {
     ['Settings → Folders & Backup → Save Folders',               'folders',      ''],
     ['Settings → WinRx & McKesson → McKesson Login',             'mckesson',     '#mk-user'],
     ['Settings → WinRx & McKesson → WinRx Connection',           'sql',          '#sql-server'],
+    ['Settings → WinRx & McKesson → Fax',                        'fax',          '#fax-winrx-folder'],
     ['Settings → Folders & Backup',                              'folders',      ''],
     ['Settings → Email & Reports',                               'emailreports', '#er-service'],
     ['Settings → Card Terminal',                                 'clover',       '#term-type'],

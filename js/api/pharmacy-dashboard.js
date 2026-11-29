@@ -417,7 +417,61 @@ const PharmacyDashboardAPI = (() => {
     }
   }
 
+  /* ── Fax inbox (WinRx WINMAIL_RECEIVED) ──────────────────────────────
+
+     getFaxInbox is READ ONLY — it is how the real row shape and WinRx's own
+     fax folder get read off a genuine fax instead of guessed at.
+     pushFax files one received fax: the file is copied into WinRx's fax folder
+     first, then a row is written naming it (the 1.4.23 order).              */
+
+  async function getFaxInbox({ limit = 5, table } = {}) {
+    if (!_localApi()) throw new Error('WinRx is not connected → Settings → WinRx & McKesson → WinRx Connection.');
+    const resp = await fetch(`${_localApi()}/getFaxInbox`, {
+      method:  'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body:    JSON.stringify({ Limit: limit, TableOverride: table || undefined }),
+    });
+    const json = await resp.json().catch(() => ({}));
+    if (!resp.ok || !json.ok) throw new Error(json.error || `HTTP ${resp.status}`);
+    return json;
+  }
+
+  async function pushFax({ sourcePath, phn, faxNumber, name, note, pages, dryRun } = {}) {
+    if (!sourcePath) throw new Error('No fax file chosen');
+    // A fax tied to no patient cannot be found again in WinRx, so the push
+    // needs one. The route checks it against WinRx as well.
+    if (!phn) return { ok: false, error: 'A patient PHN is required before a fax can be filed in WinRx.' };
+    if (!_localApi()) throw new Error('WinRx is not connected → Settings → WinRx & McKesson → WinRx Connection.');
+
+    // Blank folder = the feature is off, exactly like winrx_pdf_folder.
+    const faxFolder = String(await Config.get('winrx_fax_folder') || '').trim();
+    if (!faxFolder) {
+      return { ok: false, skipped: true,
+               error: 'No WinRx fax folder set — nothing was filed. Settings → WinRx & McKesson → Fax.' };
+    }
+
+    const resp = await fetch(`${_localApi()}/pushFax`, {
+      method:  'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body:    JSON.stringify({
+        SourcePath:    sourcePath,
+        FaxFolder:     faxFolder,
+        PHN:           phn       || undefined,
+        FaxNumber:     faxNumber || undefined,
+        Name:          name      || undefined,
+        Note:          note      || undefined,
+        Pages:         pages     || undefined,
+        TableOverride: (await Config.get('fax_table_name')) || undefined,
+        DryRun:        dryRun === true || undefined,
+      }),
+    });
+    const json = await resp.json().catch(() => ({}));
+    if (!resp.ok) throw new Error(json.error || `HTTP ${resp.status}`);
+    return json;
+  }
+
   return { getPatient, getPatients, getPatientProfile, getAllBilled, getPatientBilled, getAllBilledByRx, getRxOwners,
-           getRxTx, getDrug, saveDocument, checkDocumentFiling, savePdfToFolder, ping, getPharmacyInfo };
+           getRxTx, getDrug, saveDocument, checkDocumentFiling, savePdfToFolder, ping, getPharmacyInfo,
+           getFaxInbox, pushFax };
   // v10: dedicated POS worker; POST + JSON body; X-POS-Key auth; PHARMACY_ID in body
 })();

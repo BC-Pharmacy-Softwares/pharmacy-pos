@@ -19,6 +19,7 @@ const fs         = require('fs');
 const nodemailer = require('nodemailer');
 const { spawn }  = require('child_process');
 const net        = require('net');
+const crypto     = require('crypto');
 
 let mainWindow    = null;
 let server        = null;
@@ -700,6 +701,30 @@ function registerIpcHandlers() {
     }
   });
 
+  // List the faxes waiting in the pharmacy's incoming-fax folder. Read-only:
+  // it never moves or deletes anything, so the fax service's own folder is
+  // left exactly as it was.
+  ipcMain.handle('list-fax-files', async (_, { folderPath, limit } = {}) => {
+    if (!folderPath) return { ok: false, error: 'No folder set', files: [] };
+    const cap = Math.min(Math.max(parseInt(limit, 10) || 50, 1), 500);
+    try {
+      const names = await fs.promises.readdir(folderPath);
+      const files = [];
+      for (const name of names) {
+        if (!/\.(pdf|tif|tiff|png|jpg|jpeg)$/i.test(name)) continue;
+        try {
+          const st = await fs.promises.stat(path.join(folderPath, name));
+          if (!st.isFile()) continue;
+          files.push({ name, path: path.join(folderPath, name), size: st.size, modified: st.mtimeMs });
+        } catch (_) { /* a file that vanished mid-listing is not an error */ }
+      }
+      files.sort((a, b) => b.modified - a.modified);
+      return { ok: true, folder: folderPath, total: files.length, files: files.slice(0, cap) };
+    } catch (e) {
+      return { ok: false, error: e.code === 'ENOENT' ? 'Folder not found' : (e.code || e.message), files: [] };
+    }
+  });
+
   // Folder health for Settings → Save Folders: does the folder exist, and can
   // the app really write into it? Uses a real test write — on Windows,
   // access(W_OK) ignores folder permissions. Disconnected network / OneDrive
@@ -983,7 +1008,8 @@ function addSqlRoutes(expressApp) {
      letting each route throw "Connection is closed." (1.4.20). */
   const SQL_ROUTES = ['/getPatient', '/getPatients', '/getRxTx', '/debug-rx', '/getPatientProfile',
     '/getAllBilled', '/getPatientBilled', '/getAllBilledByRx', '/getRxOwners', '/getStore',
-    '/getDrug', '/saveDocument', '/list-document-tables', '/schema-search', '/all-tables'];
+    '/getDrug', '/saveDocument', '/list-document-tables', '/schema-search', '/all-tables',
+    '/getFaxInbox', '/pushFax'];
   expressApp.use(SQL_ROUTES, async (req, res, next) => {
     if (await ensureSqlPool()) return next();
     res.status(503).json({
@@ -1783,6 +1809,408 @@ function addSqlRoutes(expressApp) {
       res.json(result.recordset.map(r => r.TABLE_NAME));
     } catch (e) {
       res.status(500).json({ error: e.message });
+    }
+  });
+
+  /* FAX-INBOX-BEGIN ─────────────────────────────────────────────────────────
+     WinRx's inbound fax inbox. READ ONLY — this reads rows, it never writes one.
+
+     The pharmacy's fax line already drops incoming faxes on the PC, and the aim
+     is to make them show up in WinRx's fax inbox. WinRx almost certainly stores
+     a fax the way 1.4.23 proved it stores a document: the file sits in a folder
+     and the row only names it — there is no blob column. Two things have to be
+     known before a row can be written, and only a genuine fax can supply them:
+     the folder WinRx reads, and whether its viewer needs Guid / SRFaxID to tie
+     the row to an SRFax record or is content with a row plus a file.
+
+     So this route reads a real one: the newest rows, the table's actual column
+     list, and every folder those rows point at. Gotcha 15 — read a real payload
+     before building the writer; 1.4.11 and 1.4.12 were spent guessing at
+     Clover's.
+
+     The column names in docs/data-mapping-reference.md §2 are the owner's
+     third-party notes, NOT WinRx documentation, so nothing here assumes one:
+     whatever INFORMATION_SCHEMA reports is what gets read.                   */
+  const FAX_TABLE_NAME = 'WINMAIL_RECEIVED';     // WinRx's own, per the notes
+  const FAX_KEYWORDS   = ['WINMAIL', 'FAX'];
+
+  /* A table name reaches the query by interpolation, so only ever use one that
+     INFORMATION_SCHEMA handed back, and only a plain identifier. */
+  function _isPlainIdent(name) {
+    return /^[A-Za-z][A-Za-z0-9_]{0,127}$/.test(String(name || ''));
+  }
+
+  async function _faxTableColumns(name) {
+    const result = await sqlPool.request()
+      .input('tbl', sql.VarChar, String(name))
+      .query(`
+        SELECT COLUMN_NAME, DATA_TYPE, CHARACTER_MAXIMUM_LENGTH
+        FROM INFORMATION_SCHEMA.COLUMNS
+        WHERE TABLE_NAME = @tbl
+        ORDER BY ORDINAL_POSITION
+      `);
+    return result.recordset.map(r => ({
+      col: r.COLUMN_NAME, type: r.DATA_TYPE, max: r.CHARACTER_MAXIMUM_LENGTH,
+    }));
+  }
+
+  /* Returns { table, cols, candidates } — table is null when nothing fits. */
+  async function _discoverFaxTable(overrideName) {
+    if (overrideName) {
+      if (!_isPlainIdent(overrideName)) return { table: null, cols: [], candidates: [], bad: true };
+      const cols = await _faxTableColumns(overrideName);
+      return { table: cols.length ? overrideName : null, cols, candidates: [] };
+    }
+
+    const where = FAX_KEYWORDS.map(k => `c.TABLE_NAME LIKE '%${k}%'`).join(' OR ');
+    const schema = await sqlPool.request().query(`
+      SELECT c.TABLE_NAME, c.COLUMN_NAME, c.DATA_TYPE, c.CHARACTER_MAXIMUM_LENGTH
+      FROM INFORMATION_SCHEMA.COLUMNS c
+      JOIN INFORMATION_SCHEMA.TABLES t
+        ON t.TABLE_NAME = c.TABLE_NAME AND t.TABLE_TYPE = 'BASE TABLE'
+      WHERE ${where}
+      ORDER BY c.TABLE_NAME, c.ORDINAL_POSITION
+    `);
+
+    const tables = {};
+    for (const row of schema.recordset) {
+      if (!_isPlainIdent(row.TABLE_NAME)) continue;
+      if (!tables[row.TABLE_NAME]) tables[row.TABLE_NAME] = [];
+      tables[row.TABLE_NAME].push({
+        col: row.COLUMN_NAME, type: row.DATA_TYPE, max: row.CHARACTER_MAXIMUM_LENGTH,
+      });
+    }
+
+    /* WINMAIL_RECEIVED first; a …LOG table is a record OF faxes, not the inbox,
+       so it sorts last rather than being offered as the answer. */
+    const tier = (t) => {
+      const u = t.toUpperCase();
+      if (u === FAX_TABLE_NAME) return 0;
+      if (u.includes('LOG')) return 3;
+      if (u.includes('WINMAIL') && u.includes('RECEIV')) return 1;
+      return 2;
+    };
+    const names = Object.keys(tables).sort((a, b) => tier(a) - tier(b) || a.localeCompare(b));
+    const table = names[0] || null;
+    return { table, cols: table ? tables[table] : [], candidates: names };
+  }
+
+  /* A whole fax body would be dragged into the UI by SELECT *. Read a preview
+     of anything text-shaped and only the SIZE of anything binary. */
+  function _faxSelectExpr(c) {
+    const type = String(c.type || '').toLowerCase();
+    if (/image|binary/.test(type)) return { expr: `DATALENGTH([${c.col}]) AS [${c.col} bytes]`, as: `${c.col} bytes` };
+    if (/text|xml/.test(type) || c.max === -1) {
+      return { expr: `LEFT(CAST([${c.col}] AS nvarchar(4000)), 400) AS [${c.col}]`, as: c.col };
+    }
+    return { expr: `[${c.col}]`, as: c.col };
+  }
+
+  /* EntryDate is varchar(20) in the notes, so ordering by it would sort text
+     ("9" after "10"). Prefer an integer id, and say which column was used. */
+  function _faxOrderBy(cols) {
+    const isInt = (c) => /int/i.test(String(c.type || ''));
+    const intId = cols.find(c => /^ID$/i.test(c.col) && isInt(c))
+               || cols.find(c => /ID$/i.test(c.col) && isInt(c));
+    if (intId) return { expr: `[${intId.col}] DESC`, by: intId.col };
+    const realDate = cols.find(c => /date|time/i.test(String(c.type || '')));
+    if (realDate) return { expr: `[${realDate.col}] DESC`, by: realDate.col };
+    const textDate = cols.find(c => /date|time/i.test(c.col));
+    if (textDate) return { expr: `[${textDate.col}] DESC`, by: `${textDate.col} (sorted as text)` };
+    return { expr: null, by: null };
+  }
+
+  /* Any Windows path in a fax row names the folder WinRx reads — the same way
+     "D:\\WinRX\\pdf  Not Found" gave up the document folder in 1.4.23. */
+  function _faxFolders(rows) {
+    const seen = new Map();
+    for (const row of rows || []) {
+      for (const val of Object.values(row || {})) {
+        if (typeof val !== 'string') continue;
+        const v = val.trim();
+        if (!/^(?:[A-Za-z]:[\\/]|\\\\)/.test(v)) continue;
+        const dir = v.replace(/[\\/][^\\/]*$/, '');
+        if (!dir || /^[A-Za-z]:$/.test(dir) || /^\\{1,2}$/.test(dir)) continue;
+        seen.set(dir, (seen.get(dir) || 0) + 1);
+      }
+    }
+    return [...seen.entries()].sort((a, b) => b[1] - a[1]).map(([folder, count]) => ({ folder, count }));
+  }
+  /* FAX-INBOX-END */
+
+  /* /getFaxInbox — read WinRx's inbound fax inbox. READ ONLY.
+     Body or query: { Limit, TableOverride }. */
+  expressApp.all('/getFaxInbox', async (req, res) => {
+    const src      = Object.assign({}, req.query || {}, req.body || {});
+    const limit    = Math.min(Math.max(parseInt(src.Limit || src.limit, 10) || 5, 1), 50);
+    const override = String(src.TableOverride || '').trim() || null;
+
+    let found;
+    try {
+      found = await _discoverFaxTable(override);
+    } catch (e) {
+      return res.status(500).json({ ok: false, error: `Schema discovery failed: ${e.message}` });
+    }
+
+    if (found.bad) {
+      return res.status(400).json({ ok: false, error: 'The table name must be a plain name, e.g. WINMAIL_RECEIVED.' });
+    }
+    if (!found.table) {
+      return res.status(404).json({
+        ok: false,
+        error: override
+          ? `WinRx has no table called "${override}".`
+          : `No fax inbox table found in WinRx — looked for ${FAX_TABLE_NAME}, then any table ` +
+            'named like WINMAIL… or FAX…. This WinRx may not use the SRFax fax module.',
+        candidates: found.candidates || [],
+      });
+    }
+
+    const { table, cols, candidates } = found;
+    const order  = _faxOrderBy(cols);
+    const picked = cols.map(_faxSelectExpr);
+    try {
+      const result = await sqlPool.request()
+        .input('limit', sql.Int, limit)
+        .query(`SELECT TOP (@limit) ${picked.map(p => p.expr).join(', ')} FROM [${table}]` +
+               (order.expr ? ` ORDER BY ${order.expr}` : ''));
+      const rows = result.recordset || [];
+      res.json({
+        ok: true,
+        table,
+        candidates,
+        orderedBy: order.by,
+        columns: cols.map((c, i) => ({
+          col:  c.col,
+          as:   picked[i].as,
+          type: c.type + (c.max > 0 ? `(${c.max})` : (c.max === -1 ? '(max)' : '')),
+        })),
+        rows,
+        folders: _faxFolders(rows),
+      });
+    } catch (e) {
+      res.status(500).json({ ok: false, error: e.message, table, candidates });
+    }
+  });
+
+  /* FAX-PUSH-BEGIN ──────────────────────────────────────────────────────────
+     File one fax the pharmacy has already received into WinRx's fax inbox.
+
+     Order matters, and it is the opposite way round from how 1.4.22 got it
+     wrong: the FILE goes into WinRx's fax folder FIRST, and only then is a row
+     written naming it. A row written before the file is exactly the entry that
+     lists in WinRx and then says "File Not Found".
+
+     The one thing that cannot be guessed is whether that column holds a bare
+     filename or a full path, so this does not guess: it reads the newest
+     existing row and copies whatever shape WinRx itself wrote
+     (_faxNameShape). With no rows to learn from it uses a bare name and says
+     so in the reply.
+
+     The source file is COPIED, never moved — the pharmacy's own fax file is
+     never at risk.                                                           */
+
+  /* Which discovered column plays which part. FILENAME is the file; NAME is
+     the sender's name — reading them the wrong way round would file the fax
+     under a person's name and show the filename as the sender. */
+  function _mapFaxCols(cols) {
+    const up   = (c) => String(c.col).toUpperCase();
+    const exact = (...names) => cols.find(c => names.includes(up(c)))  || null;
+    const loose = (re)        => cols.find(c => re.test(up(c)))        || null;
+    const fileCol = exact('FILENAME', 'FILEPATH') || loose(/FILE|PATH/);
+    return {
+      fileCol,
+      phnCol:    exact('FAXPHN') || loose(/PHN|PANUM/),
+      faxNumCol: loose(/FAXNUM|FROMFAX|SENDER/),
+      nameCol:   exact('NAME'),
+      pagesCol:  loose(/PAGES/),
+      dateCol:   exact('ENTRYDATE') || loose(/DATE|TIME/),
+      unreadCol: loose(/UNREAD/),
+      noteCol:   exact('NOTE') || loose(/NOTE|COMMENT/),
+      guidCol:   loose(/GUID/),
+      msgCol:    loose(/MESSAGE/),
+    };
+  }
+
+  /* 'full'   — WinRx stores D:\WinRX\fax\abc.pdf
+     'sub'    — WinRx stores 2026-11\abc.pdf  (relative, with a subfolder)
+     'bare'   — WinRx stores abc.pdf
+     'unknown'— nothing in the table to learn from. */
+  function _faxNameShape(sample) {
+    const v = String(sample == null ? '' : sample).trim();
+    if (!v) return 'unknown';
+    if (/^(?:[A-Za-z]:[\\/]|\\\\)/.test(v)) return 'full';
+    if (/[\\/]/.test(v)) return 'sub';
+    return 'bare';
+  }
+
+  /* A varchar date column wants a string; a datetime column wants a Date. */
+  function _faxDateValue(col, now) {
+    const type = String(col && col.type || '').toLowerCase();
+    if (/char/.test(type)) {
+      const p = (n) => String(n).padStart(2, '0');
+      const s = `${now.getFullYear()}-${p(now.getMonth() + 1)}-${p(now.getDate())} ` +
+                `${p(now.getHours())}:${p(now.getMinutes())}:${p(now.getSeconds())}`;
+      const max = col.max > 0 ? col.max : s.length;
+      return { value: s.slice(0, max), asText: true };
+    }
+    return { value: now, asText: false };
+  }
+  /* A fax in the inbox that is not tied to a patient is a fax nobody can find
+     again, so the push refuses to file one. WinRx pads PANUM, hence the trim
+     (the same trap as every other patient lookup in this file). */
+  async function _resolveFaxPatient(phn) {
+    const clean = String(phn == null ? '' : phn).trim();
+    if (!clean) return { ok: false, error: 'A patient PHN is required — a fax filed against no patient cannot be found again.' };
+    const r = await sqlPool.request()
+      .input('phn', sql.VarChar(20), clean)
+      .query(`
+        SELECT TOP 1 LTRIM(RTRIM(PANUM)) AS PANUM, PASURNAME, PAGIVEN
+        FROM PATIENT
+        WHERE LTRIM(RTRIM(PANUM)) = @phn
+      `);
+    if (!r.recordset.length) {
+      return { ok: false, error: `No patient in WinRx has PHN ${clean}. Check the number on the fax.` };
+    }
+    const row     = r.recordset[0];
+    const surname = String(row.PASURNAME || '').trim();
+    const given   = String(row.PAGIVEN   || '').trim();
+    const label   = [surname, given].filter(Boolean).join(', ') || clean;
+    return { ok: true, phn: row.PANUM || clean, surname, given, label };
+  }
+
+  /* FAX-PUSH-END */
+
+  /* /pushFax — copy one received fax into WinRx's fax folder and file a row
+     for it in WinRx's fax inbox.
+     Body: { SourcePath, FaxFolder, PHN, FaxNumber, Name, Note, Pages,
+             TableOverride, DryRun } */
+  expressApp.post('/pushFax', async (req, res) => {
+    const b          = req.body || {};
+    const sourcePath = String(b.SourcePath || '').trim();
+    const faxFolder  = String(b.FaxFolder  || '').trim();
+    const override   = String(b.TableOverride || '').trim() || null;
+    const dryRun     = b.DryRun === true || b.DryRun === 'true';
+
+    if (!sourcePath) return res.status(400).json({ ok: false, error: 'SourcePath is required' });
+    // No WinRx fax folder means nothing is filed at all — same gate as the
+    // document folder in 1.4.23, so an install that has not set it is
+    // unchanged.
+    if (!faxFolder) {
+      return res.json({ ok: false, skipped: true,
+        error: 'No WinRx fax folder set — nothing was filed. Settings → WinRx & McKesson → Fax.' });
+    }
+
+    let st;
+    try { st = await fs.promises.stat(sourcePath); }
+    catch (e) { return res.status(400).json({ ok: false, error: `Cannot read ${sourcePath}: ${e.code || e.message}` }); }
+    if (!st.isFile()) return res.status(400).json({ ok: false, error: 'SourcePath is not a file' });
+
+    let found;
+    try { found = await _discoverFaxTable(override); }
+    catch (e) { return res.status(500).json({ ok: false, error: `Schema discovery failed: ${e.message}` }); }
+    if (found.bad)     return res.status(400).json({ ok: false, error: 'The table name must be a plain name, e.g. WINMAIL_RECEIVED.' });
+    if (!found.table)  return res.status(404).json({ ok: false, error: 'No fax inbox table found in WinRx.', candidates: found.candidates || [] });
+
+    const { table, cols } = found;
+    const m = _mapFaxCols(cols);
+    if (!m.fileCol) {
+      return res.status(500).json({ ok: false, table,
+        error: `${table} has no filename column, so a fax cannot be attached to it. ` +
+               `Its columns are: ${cols.map(c => c.col).join(', ')}.` });
+    }
+
+    // The patient comes first: resolved and confirmed to exist in WinRx before
+    // a single byte is copied, so a refusal leaves nothing behind.
+    let patient;
+    try {
+      patient = await _resolveFaxPatient(b.PHN);
+    } catch (e) {
+      return res.status(500).json({ ok: false, table, error: `Could not look the patient up in WinRx: ${e.message}` });
+    }
+    if (!patient.ok) return res.status(400).json({ ok: false, table, error: patient.error });
+    if (!m.phnCol) {
+      return res.status(500).json({ ok: false, table,
+        error: `${table} has no patient column, so a fax cannot be tied to a patient. ` +
+               `Its columns are: ${cols.map(c => c.col).join(', ')}.` });
+    }
+
+    // Learn the shape WinRx itself writes, from the newest existing row.
+    let shape = 'unknown', sample = null;
+    try {
+      const order = _faxOrderBy(cols);
+      const q = await sqlPool.request().query(
+        `SELECT TOP 1 [${m.fileCol.col}] AS v FROM [${table}]` + (order.expr ? ` ORDER BY ${order.expr}` : ''));
+      sample = q.recordset.length ? q.recordset[0].v : null;
+      shape  = _faxNameShape(sample);
+    } catch (_) { /* an unreadable sample is not a reason to refuse — fall back to a bare name */ }
+
+    const stamp    = new Date();
+    const pad      = (n) => String(n).padStart(2, '0');
+    const base     = path.basename(sourcePath).replace(/[^a-zA-Z0-9._\-]/g, '_');
+    const destName = `POSFAX${stamp.getFullYear()}${pad(stamp.getMonth() + 1)}${pad(stamp.getDate())}` +
+                     `${pad(stamp.getHours())}${pad(stamp.getMinutes())}${pad(stamp.getSeconds())}_${base}`;
+    const destPath = path.join(faxFolder, destName);
+    // 'sub' is reported but not imitated — WinRx's own subfolder convention is
+    // its business, and a bare name in the same folder still opens.
+    const stored   = shape === 'full' ? destPath : destName;
+
+    if (dryRun) {
+      return res.json({ ok: true, dryRun: true, table, shape, sample,
+        patient: { phn: patient.phn, label: patient.label },
+        wouldCopyTo: destPath, wouldStore: stored,
+        columns: Object.fromEntries(Object.entries(m).map(([k, v]) => [k, v ? v.col : null])) });
+    }
+
+    // FILE FIRST. A row that names a file which is not there is the broken
+    // entry 1.4.23 had to clean up by hand.
+    try { await fs.promises.copyFile(sourcePath, destPath); }
+    catch (e) {
+      return res.status(500).json({ ok: false,
+        error: `Could not copy the fax into ${faxFolder}: ${e.code || e.message}. Nothing was filed.` });
+    }
+
+    try {
+      const insertCols = [];
+      const insertVals = [];
+      const request    = sqlPool.request();
+      let   n          = 0;
+      const add = (col, type, value) => {
+        if (!col) return;
+        if (insertCols.some(c => c.toUpperCase() === col.col.toUpperCase())) return;  // one column, one value
+        const key = `p${++n}`;
+        request.input(key, type, value);
+        insertCols.push(col.col);
+        insertVals.push(`@${key}`);
+      };
+
+      add(m.fileCol, sql.VarChar(300), stored);
+      add(m.phnCol,  sql.VarChar(20), patient.phn);          // WinRx's own PANUM, trimmed
+      if (b.FaxNumber) add(m.faxNumCol, sql.VarChar(50),  String(b.FaxNumber).trim().slice(0, 50));
+      // Staff read this column in the inbox list, so it carries the patient
+      // unless the caller gave something more specific.
+      add(m.nameCol, sql.VarChar(50),
+          String(b.Name ? String(b.Name).trim() : patient.label).slice(0, 50));
+      add(m.pagesCol,  sql.VarChar(5),  String(parseInt(b.Pages, 10) || 1).slice(0, 5));
+      const d = _faxDateValue(m.dateCol, stamp);
+      add(m.dateCol,   d.asText ? sql.VarChar(30) : sql.DateTime, d.value);
+      add(m.unreadCol, sql.Int, 1);                                    // 1 = new, so staff see it
+      add(m.noteCol,   sql.VarChar(200), String(b.Note || 'Filed by Pharmacy POS').slice(0, 200));
+      add(m.guidCol,   sql.VarChar(36),  crypto.randomUUID());
+      add(m.msgCol,    sql.VarChar(500),
+          `Incoming fax for ${patient.label} (PHN ${patient.phn})`.slice(0, 500));
+
+      const stmt = `INSERT INTO [${table}] (${insertCols.join(', ')}) VALUES (${insertVals.join(', ')})`;
+      await request.query(stmt);
+      res.json({ ok: true, table, file: destPath, stored, shape, sample, statement: stmt,
+                 patient: { phn: patient.phn, label: patient.label } });
+    } catch (e) {
+      // The row failed, so the copy is an orphan — take it back out.
+      await fs.promises.unlink(destPath).catch(() => {});
+      res.status(500).json({ ok: false, table, error: e.message,
+        hint: /permission|denied/i.test(e.message)
+          ? 'The POS SQL login is read-only. It needs INSERT on this one table — see SQL-SETUP.md.'
+          : undefined });
     }
   });
 

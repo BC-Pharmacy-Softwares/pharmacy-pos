@@ -1,0 +1,421 @@
+/* Pushing received faxes into WinRx's fax inbox.
+   Run:  node tests/fax-inbox.test.js
+
+   The pharmacy's fax service already drops arriving faxes on the POS PC. The
+   aim is to make them appear in WinRx's own fax inbox (WINMAIL_RECEIVED), so a
+   pharmacist works them like any other incoming fax.
+
+   What this guards, all of it learned the hard way elsewhere in this project:
+
+   1. WinRx stores a fax as a FILE plus a row that names it — there is no blob
+      column (proved for documents in 1.4.23). So the file must be written
+      BEFORE the row, or WinRx lists an entry that answers "File Not Found".
+   2. Whether that column holds a bare filename or a full path is not
+      guessable, so the code reads the shape off an existing row instead of
+      assuming one (gotcha 15: read a real payload before writing the writer).
+   3. WINMAIL_RECEIVED has both FILENAME (the file) and NAME (the sender).
+      Reading them the wrong way round files the fax under a person's name and
+      shows the filename as the sender.
+   4. EntryDate is varchar(20) in the owner's notes, so ordering by it sorts
+      text, and writing a Date into it is a conversion error.
+
+   No SQL Server is reachable from the dev machine, so the real blocks are
+   lifted out of main.js and run against a fake pool. */
+
+const fs   = require('fs');
+const path = require('path');
+const ROOT = path.join(__dirname, '..');
+
+let passed = 0, failed = 0;
+const check = (name, cond) => {
+  if (cond) { passed++; console.log(`  ok   ${name}`); }
+  else { failed++; console.log(`  FAIL ${name}`); }
+};
+const eq = (name, actual, expected) => {
+  const a = JSON.stringify(actual), e = JSON.stringify(expected);
+  if (a === e) { passed++; console.log(`  ok   ${name}`); }
+  else { failed++; console.log(`  FAIL ${name}\n         expected ${e}\n         actual   ${a}`); }
+};
+
+const mainSrc = fs.readFileSync(path.join(ROOT, 'electron-app/main.js'), 'utf8');
+const cut = (from, to) => {
+  const a = mainSrc.indexOf(from), b = mainSrc.indexOf(to);
+  if (a === -1 || b === -1 || b < a) throw new Error(`block ${from} not found in main.js`);
+  return mainSrc.slice(a, b);
+};
+
+/* ── A pool that answers INFORMATION_SCHEMA from a fixture ──────────────── */
+function fakePool(schema, { rows = {}, throwOn = null, patients = [] } = {}) {
+  const calls = { sql: [], inputs: [] };
+  const colRows = [];
+  for (const [table, cols] of Object.entries(schema)) {
+    for (const c of cols) {
+      colRows.push({ TABLE_NAME: table, COLUMN_NAME: c.col, DATA_TYPE: c.type,
+                     CHARACTER_MAXIMUM_LENGTH: c.max === undefined ? null : c.max });
+    }
+  }
+  const pool = {
+    request() {
+      const inputs = {};
+      const r = {
+        input(k, _t, v) { inputs[k] = v; return r; },
+        async query(q) {
+          calls.sql.push(q);
+          calls.inputs.push({ ...inputs });
+          if (throwOn && throwOn.test(q)) throw new Error('SELECT permission denied');
+          if (/INFORMATION_SCHEMA/.test(q)) {
+            if (inputs.tbl !== undefined) return { recordset: colRows.filter(x => x.TABLE_NAME === inputs.tbl) };
+            // the keyword sweep
+            const keep = colRows.filter(x => /WINMAIL|FAX/i.test(x.TABLE_NAME));
+            return { recordset: keep };
+          }
+          if (/FROM\s+PATIENT/.test(q)) {
+            const want = String(inputs.phn || '').trim();
+            return { recordset: patients
+              .filter(p => String(p.PANUM).trim() === want)
+              .map(p => ({ PANUM: String(p.PANUM).trim(), PASURNAME: p.PASURNAME, PAGIVEN: p.PAGIVEN })) };
+          }
+          const m = q.match(/FROM \[([A-Za-z0-9_]+)\]/);
+          return { recordset: (m && rows[m[1]]) || [] };
+        },
+      };
+      return r;
+    },
+  };
+  return { pool, calls };
+}
+
+/* ── The real code, lifted out of main.js ───────────────────────────────── */
+const faxBlock  = cut('  /* FAX-INBOX-BEGIN', '  /* FAX-INBOX-END */');
+const pushBlock = cut('  /* FAX-PUSH-BEGIN',  '  /* FAX-PUSH-END */');
+check('the FAX-INBOX block was found in main.js', faxBlock.length  > 800);
+check('the FAX-PUSH block was found in main.js',  pushBlock.length > 800);
+
+function load(pool) {
+  const type = (name) => Object.assign((n) => `${name}(${n})`, { toString: () => name });
+  const sql = { VarChar: type('varchar'), Int: type('int'), DateTime: type('datetime') };
+  return new Function('sqlPool', 'sql',
+    faxBlock + pushBlock +
+    '\nreturn { _discoverFaxTable, _faxSelectExpr, _faxOrderBy, _faxFolders, _isPlainIdent,' +
+    '         _mapFaxCols, _faxNameShape, _faxDateValue, _resolveFaxPatient };'
+  )(pool, sql);
+}
+
+/* ── Fixtures: WINMAIL_RECEIVED as the owner's notes describe it ─────────── */
+const WINMAIL = [
+  { col: 'EntryDate',     type: 'varchar', max: 20  },
+  { col: 'Message',       type: 'text',    max: -1  },
+  { col: 'Guid',          type: 'varchar', max: 36  },
+  { col: 'NAME',          type: 'varchar', max: 50  },
+  { col: 'FAXNUM',        type: 'varchar', max: 50  },
+  { col: 'PAGES',         type: 'varchar', max: 5   },
+  { col: 'FILENAME',      type: 'varchar', max: 200 },
+  { col: 'ID',            type: 'int'               },
+  { col: 'Note',          type: 'varchar', max: 200 },
+  { col: 'SRFaxID',       type: 'varchar', max: 100 },
+  { col: 'SRFaxFileName', type: 'varchar', max: 300 },
+  { col: 'Unread',        type: 'int'               },
+  { col: 'FaxPHN',        type: 'varchar', max: 13  },
+];
+const SCHEMA = {
+  WINMAIL_RECEIVED:    WINMAIL,
+  WINMAIL_RECEIVEDLOG: WINMAIL,
+  WINMAIL_SENDLOG:     [{ col: 'FILENAME', type: 'varchar', max: 200 }],
+  SRFAX:               [{ col: 'SRFAXSETTING1', type: 'nvarchar', max: 100 }],
+  PATIENT:             [{ col: 'PANUM', type: 'varchar', max: 20 }],
+};
+
+(async () => {
+  console.log('\nfinding WinRx\'s fax inbox');
+  {
+    const { pool } = fakePool(SCHEMA);
+    const m = load(pool);
+    const found = await m._discoverFaxTable(null);
+    eq('WINMAIL_RECEIVED is chosen', found.table, 'WINMAIL_RECEIVED');
+    check('its columns come back', found.cols.length === WINMAIL.length);
+    check('the other fax tables are offered as candidates',
+      found.candidates.includes('WINMAIL_SENDLOG') && found.candidates.includes('SRFAX'));
+    check('a …LOG table is never the answer', found.table !== 'WINMAIL_RECEIVEDLOG');
+    eq('…LOG tables sort to the end',
+      found.candidates.filter(t => /LOG/.test(t)),
+      ['WINMAIL_RECEIVEDLOG', 'WINMAIL_SENDLOG']);
+    check('PATIENT is not dragged in', !found.candidates.includes('PATIENT'));
+  }
+
+  console.log('\na differently named inbox');
+  {
+    const { pool } = fakePool({ FAXINBOX: WINMAIL, PATIENT: [{ col: 'PANUM', type: 'varchar', max: 20 }] });
+    const m = load(pool);
+    const found = await m._discoverFaxTable(null);
+    eq('found by keyword when WINMAIL_RECEIVED is absent', found.table, 'FAXINBOX');
+  }
+  {
+    const { pool } = fakePool({ PATIENT: [{ col: 'PANUM', type: 'varchar', max: 20 }] });
+    const m = load(pool);
+    const found = await m._discoverFaxTable(null);
+    eq('no fax module at all → no table, and it says so rather than guessing', found.table, null);
+  }
+
+  console.log('\nnaming the table by hand');
+  {
+    const { pool } = fakePool(SCHEMA);
+    const m = load(pool);
+    eq('a real table is used', (await m._discoverFaxTable('WINMAIL_RECEIVEDLOG')).table, 'WINMAIL_RECEIVEDLOG');
+    eq('a table WinRx does not have → null', (await m._discoverFaxTable('NOPE')).table, null);
+    const bad = await m._discoverFaxTable('WINMAIL; DROP TABLE PATIENT--');
+    check('an injection attempt is refused, not queried', bad.bad === true && bad.table === null);
+    check('a plain name passes', m._isPlainIdent('WINMAIL_RECEIVED'));
+    check('a quoted name does not', !m._isPlainIdent("a'b"));
+    check('a bracketed name does not', !m._isPlainIdent('[x]'));
+  }
+
+  console.log('\nwhich column is which (FILENAME is the file, NAME is the sender)');
+  {
+    const { pool } = fakePool(SCHEMA);
+    const m = load(pool);
+    const map = m._mapFaxCols(WINMAIL);
+    eq('the file column is FILENAME', map.fileCol.col, 'FILENAME');
+    eq('the sender name column is NAME', map.nameCol.col, 'NAME');
+    check('NAME is never taken for the file column', map.fileCol.col !== 'NAME');
+    eq('the patient link is FaxPHN', map.phnCol.col, 'FaxPHN');
+    eq('the sender number is FAXNUM', map.faxNumCol.col, 'FAXNUM');
+    eq('pages', map.pagesCol.col, 'PAGES');
+    eq('the date is EntryDate', map.dateCol.col, 'EntryDate');
+    eq('unread', map.unreadCol.col, 'Unread');
+    eq('the note column is Note, not SRFaxFileName', map.noteCol.col, 'Note');
+    eq('guid', map.guidCol.col, 'Guid');
+    // FaxPHN must win over a plain PANUM if both are present.
+    const withBoth = m._mapFaxCols([{ col: 'PANUM', type: 'varchar' }, { col: 'FaxPHN', type: 'varchar' },
+                                    { col: 'FILENAME', type: 'varchar' }]);
+    eq('FaxPHN is preferred over PANUM', withBoth.phnCol.col, 'FaxPHN');
+    const noFile = m._mapFaxCols([{ col: 'NAME', type: 'varchar' }]);
+    eq('a table with no file column reports none', noFile.fileCol, null);
+  }
+
+  console.log('\nthe filename shape is read, not assumed');
+  {
+    const { pool } = fakePool(SCHEMA);
+    const m = load(pool);
+    eq('a full Windows path',        m._faxNameShape('D:\\WinRX\\fax\\abc.pdf'), 'full');
+    eq('a UNC path',                 m._faxNameShape('\\\\SERVER\\fax\\abc.pdf'), 'full');
+    eq('a relative path',            m._faxNameShape('2026-11\\abc.pdf'), 'sub');
+    eq('a bare filename',            m._faxNameShape('abc.pdf'), 'bare');
+    eq('nothing to learn from',      m._faxNameShape(null), 'unknown');
+    eq('an empty string',            m._faxNameShape('   '), 'unknown');
+  }
+
+  console.log('\nreading rows without dragging a fax body into the UI');
+  {
+    const { pool } = fakePool(SCHEMA);
+    const m = load(pool);
+    const byCol = {};
+    for (const c of WINMAIL) byCol[c.col] = m._faxSelectExpr(c);
+    check('a text column is previewed, not selected whole',
+      /LEFT\(CAST\(\[Message\] AS nvarchar\(4000\)\), 400\)/.test(byCol.Message.expr));
+    eq('the preview keeps the column name', byCol.Message.as, 'Message');
+    check('an ordinary varchar is selected plainly', byCol.FILENAME.expr === '[FILENAME]');
+    const img = m._faxSelectExpr({ col: 'IMG', type: 'image' });
+    check('a binary column yields only its size', /DATALENGTH\(\[IMG\]\)/.test(img.expr));
+    eq('and is renamed so a byte count is not mistaken for content', img.as, 'IMG bytes');
+  }
+
+  console.log('\nnewest first, without sorting dates as text');
+  {
+    const { pool } = fakePool(SCHEMA);
+    const m = load(pool);
+    const o = m._faxOrderBy(WINMAIL);
+    eq('the integer ID is preferred over varchar EntryDate', o.by, 'ID');
+    eq('and it sorts descending', o.expr, '[ID] DESC');
+    const noId = m._faxOrderBy(WINMAIL.filter(c => c.col !== 'ID'));
+    check('with no id, a varchar date is used but flagged as a text sort',
+      /sorted as text/.test(noId.by) && noId.expr === '[EntryDate] DESC');
+    const realDate = m._faxOrderBy([{ col: 'EntryDate', type: 'datetime' }]);
+    eq('a real datetime column is not flagged', realDate.by, 'EntryDate');
+    eq('nothing to order by at all', m._faxOrderBy([{ col: 'X', type: 'varchar' }]).expr, null);
+  }
+
+  console.log('\nthe folder WinRx reads, taken off its own rows');
+  {
+    const { pool } = fakePool(SCHEMA);
+    const m = load(pool);
+    const rows = [
+      { FILENAME: 'D:\\WinRX\\fax\\0001.pdf', NAME: 'Dr Smith', PAGES: '2' },
+      { FILENAME: 'D:\\WinRX\\fax\\0002.pdf', NAME: 'Dr Jones', PAGES: '1' },
+      { FILENAME: '\\\\NAS\\faxes\\0003.pdf', NAME: 'Clinic',   PAGES: '3' },
+    ];
+    eq('each folder with how many rows point at it', m._faxFolders(rows),
+      [{ folder: 'D:\\WinRX\\fax', count: 2 }, { folder: '\\\\NAS\\faxes', count: 1 }]);
+    eq('a bare filename yields no folder', m._faxFolders([{ FILENAME: 'abc.pdf' }]), []);
+    eq('a sender name is never read as a path', m._faxFolders([{ NAME: 'Dr Smith' }]), []);
+    eq('a bare drive letter is not a folder', m._faxFolders([{ FILENAME: 'D:\\abc.pdf' }]), []);
+    eq('no rows', m._faxFolders([]), []);
+    eq('null rows', m._faxFolders(null), []);
+    eq('a number in a column is ignored', m._faxFolders([{ PAGES: 3 }]), []);
+  }
+
+  console.log('\nwriting EntryDate into the column it actually is');
+  {
+    const { pool } = fakePool(SCHEMA);
+    const m = load(pool);
+    const when = new Date(2026, 10, 28, 17, 2, 9);          // 28 Nov 2026, 17:02:09 local
+    const asText = m._faxDateValue({ col: 'EntryDate', type: 'varchar', max: 20 }, when);
+    check('a varchar column gets a string', asText.asText === true && typeof asText.value === 'string');
+    eq('built from local time, not UTC — evening faxes must not file under tomorrow',
+      asText.value, '2026-11-28 17:02:09');
+    check('and is never longer than the column', asText.value.length <= 20);
+    const short = m._faxDateValue({ col: 'EntryDate', type: 'varchar', max: 10 }, when);
+    eq('a shorter column is truncated, not rejected', short.value, '2026-11-28');
+    const asDate = m._faxDateValue({ col: 'EntryDate', type: 'datetime' }, when);
+    check('a datetime column gets a Date', asDate.asText === false && asDate.value instanceof Date);
+    const none = m._faxDateValue(null, when);
+    check('no date column at all does not throw', none && none.value instanceof Date);
+  }
+
+  console.log('\na fax must name a patient (the owner\'s requirement)');
+  {
+    const { pool, calls } = fakePool(SCHEMA, {
+      patients: [{ PANUM: ' 9876543210 ', PASURNAME: 'Smith', PAGIVEN: 'John' }],
+    });
+    const m = load(pool);
+
+    const none = await m._resolveFaxPatient('');
+    check('no PHN is refused', none.ok === false && /required/i.test(none.error));
+    const blank = await m._resolveFaxPatient('   ');
+    check('whitespace is not a patient', blank.ok === false);
+    const missing = await m._resolveFaxPatient('0000000000');
+    check('a PHN WinRx does not have is refused', missing.ok === false);
+    check('and the refusal quotes the number staff typed', /0000000000/.test(missing.error));
+
+    const ok = await m._resolveFaxPatient('9876543210');
+    check('a real patient resolves', ok.ok === true);
+    eq('the PHN is trimmed to WinRx\'s own value', ok.phn, '9876543210');
+    eq('the label is what staff will read in the inbox', ok.label, 'Smith, John');
+
+    // Gotcha: WinRx pads PANUM, so the lookup has to trim both sides.
+    const padded = await m._resolveFaxPatient('  9876543210  ');
+    check('a padded PHN still finds the patient', padded.ok === true);
+    check('the lookup trims WinRx\'s column too',
+      calls.sql.some(q => /LTRIM\(RTRIM\(PANUM\)\) = @phn/.test(q)));
+    check('the PHN is a parameter, never interpolated',
+      !calls.sql.some(q => /9876543210/.test(q)));
+
+  }
+  {
+    const { pool } = fakePool(SCHEMA, { patients: [{ PANUM: '42', PASURNAME: 'Okafor', PAGIVEN: '  ' }] });
+    const m = load(pool);
+    const half = await m._resolveFaxPatient('42');
+    eq('a patient with a surname but no given name', half.label, 'Okafor');
+  }
+  {
+    const { pool } = fakePool(SCHEMA, { patients: [{ PANUM: '55', PASURNAME: '', PAGIVEN: '' }] });
+    const m = load(pool);
+    const r = await m._resolveFaxPatient('55');
+    eq('a nameless patient record falls back to the PHN', r.label, '55');
+  }
+
+  console.log('\nwiring in main.js');
+  {
+    const route = mainSrc.slice(mainSrc.indexOf("expressApp.post('/pushFax'"),
+                                mainSrc.indexOf('  /* /save-pdf-file'));
+    check('the route was found', route.length > 500);
+    // The whole lesson of 1.4.23, as an assertion.
+    check('the file is copied BEFORE the row is inserted',
+      route.indexOf('copyFile(') !== -1 &&
+      route.indexOf('copyFile(') < route.indexOf('INSERT INTO'));
+    check('a failed copy files no row',
+      /copyFile[\s\S]{0,200}catch[\s\S]{0,200}Nothing was filed/.test(route));
+    check('a failed insert takes the orphan copy back out',
+      route.indexOf('unlink(destPath)') > route.indexOf('INSERT INTO'));
+    check('the pharmacy\'s own fax file is copied, never moved',
+      /copyFile/.test(route) && !/\brename\(|\bunlink\(sourcePath/.test(route));
+    check('no WinRx fax folder means no row at all',
+      /if \(!faxFolder\)[\s\S]{0,260}skipped: true/.test(route));
+    check('the table name is only ever a discovered one, in brackets',
+      /INSERT INTO \[\$\{table\}\]/.test(route));
+    check('every value is a parameter, not interpolated',
+      /VALUES \(\$\{insertVals\.join\(', '\)\}\)/.test(route) && /request\.input\(key, type, value\)/.test(route));
+    check('a column cannot be listed twice (SQL Server rejects the whole insert)',
+      /insertCols\.some\(c => c\.toUpperCase\(\) === col\.col\.toUpperCase\(\)\)/.test(route));
+    check('the fax is filed unread so staff see it', /add\(m\.unreadCol, sql\.Int, 1\)/.test(route));
+    check('a read-only login is explained rather than shown as a raw SQL error',
+      /permission\|denied[\s\S]{0,200}read-only/.test(route));
+    check('the patient is resolved BEFORE anything is copied',
+      route.indexOf('_resolveFaxPatient(') !== -1 &&
+      route.indexOf('_resolveFaxPatient(') < route.indexOf('copyFile('));
+    check('an unresolved patient files nothing',
+      /if \(!patient\.ok\) return res\.status\(400\)/.test(route));
+    check('a table with no patient column is refused',
+      /if \(!m\.phnCol\)[\s\S]{0,200}cannot be tied to a patient/.test(route));
+    check('the row stores WinRx\'s own PANUM, not the typed string',
+      /add\(m\.phnCol,  sql\.VarChar\(20\), patient\.phn\)/.test(route));
+    check('the inbox NAME column carries the patient when nothing better is given',
+      /patient\.label/.test(route));
+    check('a dry run writes nothing',
+      route.indexOf('dryRun: true') !== -1 &&
+      route.indexOf('dryRun: true') < route.indexOf('copyFile('));
+
+    const inbox = mainSrc.slice(mainSrc.indexOf("expressApp.all('/getFaxInbox'"),
+                                mainSrc.indexOf('  /* FAX-PUSH-BEGIN'));
+    check('the inbox route was found', inbox.length > 400);
+    check('reading the inbox never writes', !/INSERT|UPDATE|DELETE/.test(inbox));
+    check('the row count is capped', /Math\.min\(Math\.max\(parseInt/.test(inbox));
+    check('the limit is a parameter', /input\('limit', sql\.Int, limit\)/.test(inbox));
+    check('a missing fax table does not point at a setting that cannot fix it',
+      !/Settings → .*Fax/.test(inbox));
+
+    const listed = (mainSrc.match(/const SQL_ROUTES = \[([\s\S]*?)\];/) || [, ''])[1];
+    check('/getFaxInbox is behind the reconnect check', listed.includes("'/getFaxInbox'"));
+    check('/pushFax is behind the reconnect check',     listed.includes("'/pushFax'"));
+
+    const listing = mainSrc.slice(mainSrc.indexOf("ipcMain.handle('list-fax-files'"),
+                                  mainSrc.indexOf("  // Folder health for Settings"));
+    check('listing the incoming folder was found', listing.length > 300);
+    check('listing it never changes it', !/unlink|rename|writeFile|copyFile/.test(listing));
+    check('only fax-shaped files are listed', /pdf\|tif\|tiff/.test(listing));
+    check('newest first', /b\.modified - a\.modified/.test(listing));
+  }
+
+  console.log('\nthe renderer side');
+  {
+    const pd = fs.readFileSync(path.join(ROOT, 'js/api/pharmacy-dashboard.js'), 'utf8');
+    const push = pd.slice(pd.indexOf('async function pushFax'), pd.indexOf('  return { getPatient'));
+    // Asserted by name, not by position: other sessions append to this same
+    // return list, and being last is not what matters.
+    const exports = (pd.match(/return \{ getPatient([\s\S]*?)\};/) || [, ''])[1];
+    check('getFaxInbox is exported', /\bgetFaxInbox\b/.test(exports));
+    check('pushFax is exported',     /\bpushFax\b/.test(exports));
+    check('a blank WinRx fax folder stops before the route is called',
+      push.indexOf('winrx_fax_folder') < push.indexOf("fetch(`${_localApi()}/pushFax`"));
+    check('the API refuses a fax with no patient before calling the route',
+      push.indexOf("A patient PHN is required") !== -1 &&
+      push.indexOf("A patient PHN is required") < push.indexOf("fetch(`${_localApi()}/pushFax`"));
+    check('the folder comes from config, not from the caller',
+      /Config\.get\('winrx_fax_folder'\)/.test(push));
+
+    const settings = fs.readFileSync(path.join(ROOT, 'js/screens/settings.js'), 'utf8');
+    check('the Fax page is in the nav',            /\{ id: 'fax', label: 'Fax'/.test(settings));
+    check('the Fax page renders',                  /case 'fax':/.test(settings) && /_renderFax\(content\)/.test(settings));
+    // Gotcha 11: a setting missing from SETTINGS_SEARCH works but cannot be found.
+    for (const sel of ['#fax-in-folder', '#fax-winrx-folder', '#fax-table']) {
+      check(`${sel} is findable by search`, new RegExp(`sel: '${sel}'`).test(settings));
+      check(`${sel} exists on the page`,    settings.includes(`id="${sel.slice(1)}"`));
+    }
+    check('the PHN box is marked required, not optional',
+      /placeholder="required"/.test(settings) && !/PHN is optional/.test(settings));
+    check('the patient is resolved and shown before Send is pressed',
+      /PharmacyDashboardAPI\.getPatient\(v\)/.test(settings) && /data-who=/.test(settings));
+    check('Send refuses with no PHN', /Enter the patient\\'s PHN first/.test(settings));
+    check('the result says who the fax was filed for', /Filed for \$\{r\.patient\?\.label/.test(settings));
+    check('the two folders are not the same setting',
+      /Config\.set\('fax_in_folder'/.test(settings) && /Config\.set\('winrx_fax_folder'/.test(settings));
+
+    const health = fs.readFileSync(path.join(ROOT, 'js/utils/settings-health.js'), 'utf8');
+    check('a half-set-up fax push is reported as setup, not warn',
+      /fax_in_folder && !c\.winrx_fax_folder[\s\S]{0,120}'setup'/.test(health));
+    check('"Settings → WinRx & McKesson → Fax" becomes a link',
+      /'Settings → WinRx & McKesson → Fax',\s*'fax'/.test(health));
+  }
+
+  console.log(`\n${passed} passed, ${failed} failed`);
+  process.exit(failed ? 1 : 0);
+})();

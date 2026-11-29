@@ -27,6 +27,8 @@ const SETTINGS_NAV = [
   { icon: '🔗', group: 'WinRx & McKesson', pages: [
     { id: 'sql', label: 'WinRx Connection', desktop: true,
       about: 'Connects to the WinRx database to look up patients and prescriptions.' },
+    { id: 'fax', label: 'Fax', desktop: true,
+      about: 'Where incoming faxes land on this PC, and the WinRx folder they are copied into so they appear in WinRx\u2019s fax inbox.' },
     { id: 'mckesson', label: 'McKesson Login', admin: true,
       about: 'Your PharmaClik login and account numbers — used for orders, invoices and the catalog.' },
     { id: 'catalog', label: 'Catalog Sync',
@@ -111,6 +113,13 @@ const SETTINGS_SEARCH = [
   { t: 'Ask to print or email a receipt',   tab: 'printer', sel: '#sel-receipt-mode',  k: 'after sale receipt print email both none prompt automatic' },
 
   { t: 'WinRx database connection',         tab: 'sql', sel: '#sql-server',            k: 'sql server patients prescriptions rx' },
+  { t: 'WinRx patient document table',      tab: 'sql', sel: '#sql-doc-table',         k: 'documents pickup upload winrx table dtnum' },
+  { t: 'WinRx PDF folder (patient documents)', tab: 'sql', sel: '#sql-pdf-folder',      k: 'documents pickup attach winrx pdf folder file not found' },
+  { t: 'Incoming fax folder',              tab: 'fax', sel: '#fax-in-folder',   k: 'fax inbox folder where faxes land scan' },
+  { t: 'WinRx fax folder',                 tab: 'fax', sel: '#fax-winrx-folder', k: 'winmail fax inbox push into winrx' },
+  { t: 'Fax inbox table',                  tab: 'fax', sel: '#fax-table',        k: 'WINMAIL_RECEIVED table override' },
+  { t: 'Push a fax into WinRx',            tab: 'fax', sel: '#btn-fax-list',     k: 'send fax to winrx inbox file' },
+  { t: 'Check WinRx fax inbox',            tab: 'fax', sel: '#btn-fax-inspect',  k: 'read winmail received rows columns' },
   { t: 'WinRx patient document table',      tab: 'sql', sel: '#sql-doc-table',         k: 'documents pickup upload winrx table dtnum' },
   { t: 'WinRx PDF folder (patient documents)', tab: 'sql', sel: '#sql-pdf-folder',      k: 'documents pickup attach winrx pdf folder file not found' },
   { t: 'McKesson username & password',      tab: 'mckesson', sel: '#mk-user',          k: 'pharmaclik login' },
@@ -510,6 +519,7 @@ class SettingsScreen {
       case 'quickactions': this._renderQuickActions(content); break;
       case 'catalog':      this._renderCatalog(content);      break;
       case 'sql':     if (window.electronAPI) this._renderSQL(content);     break;
+      case 'fax':     if (window.electronAPI) this._renderFax(content);     break;
       case 'barcode':      this._renderBarcode(content);      break;
       case 'printer': if (window.electronAPI) this._renderPrinter(content); break;
       case 'folders':      this._renderFolders(content);      break;
@@ -4778,6 +4788,305 @@ class SettingsScreen {
           ? 'Pickup documents will be attached to the patient in WinRx.'
           : 'Pickup documents are NOT being attached — fix the item(s) above.') +
         '</div>';
+    });
+  }
+
+  /* Settings → WinRx & McKesson → Fax.
+
+     Two folders, and they are not the same one:
+       fax_in_folder    — where the pharmacy's own fax service drops arriving
+                          faxes on this PC. Only ever READ.
+       winrx_fax_folder — the folder WinRx reads its fax inbox from. Blank
+                          means the whole push is off, exactly like
+                          winrx_pdf_folder in 1.4.23.
+
+     "What WinRx has now" is read-only and is the important button: it prints
+     the fax table's real columns and the folder its existing rows point at, so
+     the push copies WinRx's own conventions instead of guessing at them. */
+  async _faxFolderStatus(el, v, { offText, okText }) {
+    if (!v) { el.textContent = offText; el.style.color = ''; return; }
+    el.textContent = `Checking ${v}…`; el.style.color = '';
+    const chk = window.electronAPI?.checkFolder ? await window.electronAPI.checkFolder(v) : null;
+    if (!chk)               { el.textContent = okText(v); el.style.color = ''; }
+    else if (!chk.exists)   { el.textContent = '⚠ Folder not found — is that drive connected?'; el.style.color = 'var(--danger)'; }
+    else if (!chk.isDir)    { el.textContent = '⚠ That is a file, not a folder.'; el.style.color = 'var(--danger)'; }
+    else if (!chk.writable) { el.textContent = '⚠ The POS cannot write there.'; el.style.color = 'var(--danger)'; }
+    else                    { el.textContent = `✓ ${okText(v)}`; el.style.color = 'var(--success)'; }
+  }
+
+  async _renderFax(content) {
+    const esc = (v) => String(v == null ? '' : v)
+      .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+
+    if (!window.electronAPI) {
+      content.innerHTML = `<div class="settings-section"><h3>Fax</h3>
+        <div class="alert alert-info">Faxes can only be pushed into WinRx from the
+        <strong>Pharmacy POS desktop app</strong>.</div></div>`;
+      return;
+    }
+
+    const inDir    = (await Config.get('fax_in_folder'))    || '';
+    const winrxDir = (await Config.get('winrx_fax_folder')) || '';
+    const faxTable = (await Config.get('fax_table_name'))   || '';
+
+    content.innerHTML = `
+      <div class="settings-section">
+        <h3>Fax</h3>
+        <div class="alert alert-info" style="font-size:13px;">
+          Faxes already arriving on this PC can be copied into WinRx so they appear in
+          <strong>WinRx's own fax inbox</strong> as unread. Two different folders are involved:
+          the one your fax service writes to (only ever read), and the one WinRx reads its
+          faxes from (written to).
+        </div>
+
+        <div class="form-group">
+          <label>Incoming fax folder
+            <span style="font-weight:400;color:var(--text-muted);">(where your fax service drops arriving faxes)</span></label>
+          <div style="display:flex;gap:8px;">
+            <input type="text" id="fax-in-folder" value="${esc(inDir)}" placeholder="C:\\Faxes\\Inbox" />
+            <button class="btn btn-outline" data-browse="#fax-in-folder" style="white-space:nowrap;">&#128193; Browse</button>
+          </div>
+          <small class="text-muted" id="fax-in-folder-status">
+            Nothing in this folder is moved, renamed or deleted — faxes are copied.
+          </small>
+        </div>
+
+        <div class="form-group">
+          <label>WinRx fax folder
+            <span style="font-weight:400;color:var(--text-muted);">(blank = don't push faxes into WinRx)</span></label>
+          <div style="display:flex;gap:8px;">
+            <input type="text" id="fax-winrx-folder" value="${esc(winrxDir)}" placeholder="D:\\WinRX\\fax" />
+            <button class="btn btn-outline" data-browse="#fax-winrx-folder" style="white-space:nowrap;">&#128193; Browse</button>
+          </div>
+          <small class="text-muted" id="fax-winrx-folder-status">
+            The folder WinRx opens faxes from. Use <em>Check WinRx fax inbox</em> below to read it
+            off a fax WinRx already has.
+          </small>
+        </div>
+
+        <div class="form-group">
+          <label>Fax inbox table
+            <span style="font-weight:400;color:var(--text-muted);">(leave blank to detect automatically)</span></label>
+          <input type="text" id="fax-table" value="${esc(faxTable)}" placeholder="WINMAIL_RECEIVED" />
+          <small class="text-muted" id="fax-table-status"></small>
+        </div>
+
+        <hr style="margin:20px 0;" />
+        <h3>What WinRx has now</h3>
+        <p class="text-muted" style="font-size:13px;">
+          Reads the newest faxes already in WinRx — the table's real columns, and the folder its
+          rows point at. <strong>Read-only:</strong> this writes nothing.
+        </p>
+        <button class="btn btn-outline" id="btn-fax-inspect">&#128269; Check WinRx fax inbox</button>
+        <div id="fax-inspect-out" style="margin-top:12px;font-size:12px;"></div>
+
+        <hr style="margin:20px 0;" />
+        <h3>Faxes waiting on this PC</h3>
+        <div style="display:flex;gap:14px;align-items:center;flex-wrap:wrap;margin-bottom:10px;">
+          <button class="btn btn-outline" id="btn-fax-list">&#8635; Show waiting faxes</button>
+          <label style="display:flex;align-items:center;gap:6px;font-size:13px;margin:0;">
+            <input type="checkbox" id="fax-dry" />
+            Test only — show what would happen, write nothing
+          </label>
+        </div>
+        <div id="fax-list-out" style="font-size:12px;"></div>
+      </div>`;
+
+    /* ── the two folders ─────────────────────────────────────────────────── */
+    const inEl    = content.querySelector('#fax-in-folder');
+    const winrxEl = content.querySelector('#fax-winrx-folder');
+    const tableEl = content.querySelector('#fax-table');
+
+    inEl.addEventListener('change', async () => {
+      const v = inEl.value.trim();
+      await Config.set('fax_in_folder', v);
+      await this._faxFolderStatus(content.querySelector('#fax-in-folder-status'), v, {
+        offText: 'Not set — the POS cannot list your waiting faxes.',
+        okText:  (p) => `Reading faxes from ${p}.`,
+      });
+      Audit.configChange(`Incoming fax folder set to ${v || '(not set)'}`);
+    });
+
+    winrxEl.addEventListener('change', async () => {
+      const v = winrxEl.value.trim();
+      await Config.set('winrx_fax_folder', v);
+      await this._faxFolderStatus(content.querySelector('#fax-winrx-folder-status'), v, {
+        offText: 'Not set — faxes will NOT be pushed into WinRx.',
+        okText:  (p) => `Faxes will be copied into ${p}.`,
+      });
+      Audit.configChange(`WinRx fax folder set to ${v || '(not pushing faxes)'}`);
+    });
+
+    tableEl.addEventListener('change', async () => {
+      const v = tableEl.value.trim();
+      await Config.set('fax_table_name', v);
+      content.querySelector('#fax-table-status').textContent =
+        v ? `Saved — faxes will be filed in ${v}.` : 'Saved — the table will be detected automatically.';
+      Audit.configChange(`WinRx fax table set to ${v || '(automatic)'}`);
+    });
+
+    /* ── read-only inspector ─────────────────────────────────────────────── */
+    content.querySelector('#btn-fax-inspect').addEventListener('click', async () => {
+      const out = content.querySelector('#fax-inspect-out');
+      out.innerHTML = '<span class="text-muted">Reading WinRx…</span>';
+      let data;
+      try {
+        data = await PharmacyDashboardAPI.getFaxInbox({ limit: 5, table: tableEl.value.trim() });
+      } catch (e) {
+        out.innerHTML = `<div style="color:var(--danger);">✗ ${esc(e.message)}</div>`;
+        return;
+      }
+
+      const folders = (data.folders || []).map(f => `
+        <div style="display:flex;gap:8px;align-items:center;margin-top:4px;">
+          <code>${esc(f.folder)}</code>
+          <span class="text-muted">(${f.count} row${f.count === 1 ? '' : 's'})</span>
+          <button class="btn btn-outline" data-use-folder="${esc(f.folder)}" style="padding:2px 8px;font-size:11px;">Use this</button>
+        </div>`).join('');
+
+      const cells = (data.columns || []).map(c => `<th style="text-align:left;padding:3px 6px;white-space:nowrap;">
+          ${esc(c.col)}<br /><span class="text-muted" style="font-weight:400;">${esc(c.type)}</span></th>`).join('');
+      const body  = (data.rows || []).map(r => `<tr>${(data.columns || [])
+          .map(c => `<td style="padding:3px 6px;max-width:220px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;"
+                      title="${esc(r[c.as])}">${esc(r[c.as])}</td>`).join('')}</tr>`).join('');
+
+      out.innerHTML = `
+        <div>Table: <code>${esc(data.table)}</code>
+          ${data.orderedBy ? `<span class="text-muted">· newest first by ${esc(data.orderedBy)}</span>` : ''}
+          ${(data.candidates || []).length > 1
+            ? `<span class="text-muted">· others: ${esc(data.candidates.filter(t => t !== data.table).join(', '))}</span>` : ''}
+        </div>
+        ${folders ? `<div style="margin-top:8px;"><strong>Folders these rows point at</strong>${folders}</div>`
+                  : '<div style="margin-top:8px;" class="text-muted">No folder path found in these rows — the filename column may hold a bare name.</div>'}
+        <div style="margin-top:10px;overflow-x:auto;">
+          ${(data.rows || []).length
+            ? `<table style="border-collapse:collapse;"><thead><tr>${cells}</tr></thead><tbody>${body}</tbody></table>`
+            : '<span class="text-muted">The table is there but has no rows — WinRx has not received a fax through it yet.</span>'}
+        </div>`;
+
+      out.querySelectorAll('[data-use-folder]').forEach(btn => {
+        btn.addEventListener('click', async () => {
+          winrxEl.value = btn.getAttribute('data-use-folder');
+          winrxEl.dispatchEvent(new Event('change'));
+        });
+      });
+    });
+
+    /* ── waiting faxes + push ────────────────────────────────────────────── */
+    const renderList = async () => {
+      const out = content.querySelector('#fax-list-out');
+      const dir = inEl.value.trim();
+      if (!dir) { out.innerHTML = '<span class="text-muted">Set the incoming fax folder above first.</span>'; return; }
+      out.innerHTML = '<span class="text-muted">Looking…</span>';
+      const res = await window.electronAPI.listFaxFiles({ folderPath: dir, limit: 50 });
+      if (!res?.ok) {
+        out.innerHTML = `<div style="color:var(--danger);">✗ ${esc(res?.error || 'Could not read that folder')}</div>`;
+        return;
+      }
+      if (!res.files.length) {
+        out.innerHTML = '<span class="text-muted">No PDF or TIFF faxes in that folder.</span>';
+        return;
+      }
+      out.innerHTML = `
+        <div class="text-muted" style="margin-bottom:6px;">
+          ${res.files.length} of ${res.total} file${res.total === 1 ? '' : 's'}, newest first.
+          A <strong>PHN is required</strong> — a fax filed against no patient cannot be found
+          again in WinRx. It is checked against WinRx before anything is copied.
+        </div>
+        <table style="border-collapse:collapse;width:100%;">
+          <thead><tr>
+            <th style="text-align:left;padding:4px 6px;">File</th>
+            <th style="text-align:right;padding:4px 6px;">Size</th>
+            <th style="text-align:left;padding:4px 6px;">Arrived</th>
+            <th style="text-align:left;padding:4px 6px;">PHN</th>
+            <th></th>
+          </tr></thead>
+          <tbody>${res.files.map((f, i) => `
+            <tr>
+              <td style="padding:4px 6px;max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;"
+                  title="${esc(f.path)}">${esc(f.name)}</td>
+              <td style="padding:4px 6px;text-align:right;white-space:nowrap;">${Math.max(1, Math.round(f.size / 1024))} KB</td>
+              <td style="padding:4px 6px;white-space:nowrap;">${esc(new Date(f.modified).toLocaleString())}</td>
+              <td style="padding:4px 6px;">
+                <input type="text" data-phn="${i}" placeholder="required"
+                       style="width:110px;padding:2px 6px;font-size:12px;" />
+                <div data-who="${i}" class="text-muted" style="font-size:11px;"></div>
+              </td>
+              <td style="padding:4px 6px;white-space:nowrap;">
+                <button class="btn btn-primary" data-push="${i}" style="padding:3px 10px;font-size:11px;">Send to WinRx</button>
+                <span data-result="${i}" style="margin-left:8px;"></span>
+              </td>
+            </tr>`).join('')}</tbody>
+        </table>`;
+
+      out.querySelectorAll('[data-phn]').forEach(inp => {
+        inp.addEventListener('change', async () => {
+          const whoEl = out.querySelector(`[data-who="${inp.getAttribute('data-phn')}"]`);
+          const v = inp.value.trim();
+          if (!v) { whoEl.textContent = ''; whoEl.style.color = ''; return; }
+          whoEl.textContent = 'Looking up…'; whoEl.style.color = '';
+          try {
+            const p = await PharmacyDashboardAPI.getPatient(v);
+            const nm = p && (p.surname || p.given_name)
+              ? [p.surname, p.given_name].filter(Boolean).join(', ') : null;
+            if (nm) { whoEl.textContent = nm; whoEl.style.color = 'var(--success)'; }
+            else    { whoEl.textContent = 'No patient with that PHN'; whoEl.style.color = 'var(--danger)'; }
+          } catch (e) {
+            whoEl.textContent = e.message; whoEl.style.color = 'var(--danger)';
+          }
+        });
+      });
+
+      out.querySelectorAll('[data-push]').forEach(btn => {
+        btn.addEventListener('click', async () => {
+          const i      = btn.getAttribute('data-push');
+          const file   = res.files[Number(i)];
+          const phn    = out.querySelector(`[data-phn="${i}"]`).value.trim();
+          const resEl  = out.querySelector(`[data-result="${i}"]`);
+          const dry    = content.querySelector('#fax-dry').checked;
+          if (!phn) {
+            resEl.style.color = 'var(--danger)';
+            resEl.textContent = '✗ Enter the patient\'s PHN first';
+            return;
+          }
+          btn.disabled = true;
+          resEl.style.color = '';
+          resEl.textContent = dry ? 'Checking…' : 'Sending…';
+          try {
+            const r = await PharmacyDashboardAPI.pushFax({
+              sourcePath: file.path, phn, name: file.name, dryRun: dry,
+            });
+            if (r.ok && r.dryRun) {
+              resEl.style.color = 'var(--text-muted)';
+              resEl.textContent = `Would file for ${r.patient?.label || phn} — copy to ${r.wouldCopyTo}, ` +
+                                  `store "${r.wouldStore}" in ${r.table}`;
+            } else if (r.ok) {
+              resEl.style.color = 'var(--success)';
+              resEl.textContent = `✓ Filed for ${r.patient?.label || phn} in ${r.table}`;
+              Audit.configChange(`Fax ${file.name} pushed into WinRx (${r.table})`);
+            } else {
+              resEl.style.color = 'var(--danger)';
+              resEl.textContent = `✗ ${r.error || 'Not filed'}`;
+            }
+          } catch (e) {
+            resEl.style.color = 'var(--danger)';
+            resEl.textContent = `✗ ${e.message}`;
+          } finally {
+            btn.disabled = false;
+          }
+        });
+      });
+    };
+    content.querySelector('#btn-fax-list').addEventListener('click', renderList);
+
+    // Show the current state of both folders straight away.
+    await this._faxFolderStatus(content.querySelector('#fax-in-folder-status'), inDir, {
+      offText: 'Not set — the POS cannot list your waiting faxes.',
+      okText:  (p) => `Reading faxes from ${p}.`,
+    });
+    await this._faxFolderStatus(content.querySelector('#fax-winrx-folder-status'), winrxDir, {
+      offText: 'Not set — faxes will NOT be pushed into WinRx.',
+      okText:  (p) => `Faxes will be copied into ${p}.`,
     });
   }
 

@@ -48,7 +48,7 @@ is a Mac (this repo). **Claude cannot run the app** — the user tests on Window
 - **Must stay in sync with** `electron-app/package.json` `"version"` (that names the installer `.exe`).
 - Shown in-app on the **login screen** and **Settings top-right**.
 - Scheme: `MAJOR.MINOR.PATCH`. Most builds = PATCH bump.
-- **Current version: 2.1.1**
+- **Current version: 2.1.2**
 - When making a build, bump both files and note it in the Work Log below.
 
 ---
@@ -187,6 +187,34 @@ pharmacy-pos/
     behind `ensureSqlPool()` (reconnect on demand, single-flight, 5 s cool-down); a new route that calls
     `sqlPool.request()` MUST be added to `SQL_ROUTES` — `tests/sql-pool.test.js` fails if it is not.
 
+17. **WinRx keeps inbound FAXES the same way it keeps documents — a file plus a row that names it —
+    and `ERX` is not where they go.** `ERX` is the **e-prescribing** inbox (structured prescription
+    data; only `XFAX` is known of it). Scanned/received faxes belong in **`WINMAIL_RECEIVED`**, whose
+    columns are listed in `docs/data-mapping-reference.md` §2. Those notes are the owner's, not the
+    vendor's, so nothing in `main.js` assumes a column name — the fax table and its columns are
+    resolved from `INFORMATION_SCHEMA`, and **whether the filename column holds a bare name or a full
+    path is read off the newest existing row** (`_faxNameShape`), never guessed. Two traps: the table
+    has BOTH `FILENAME` (the file) and `NAME` (the sender) — swapping them files the fax under a
+    person's name; and `EntryDate` is **varchar(20)**, so ordering by it sorts text and writing a
+    `Date` into it is a conversion error (`_faxDateValue` branches on the real column type).
+    A fax is **never** filed without a patient: `/pushFax` resolves the PHN against `PATIENT` and
+    confirms it exists *before a byte is copied*. Writing needs **INSERT** on that one table — the POS
+    login is `db_datareader` (`SQL-SETUP.md`), so the push fails until it is granted.
+    **Do NOT add `/save-pdf-file` to `SQL_ROUTES`** — it only writes a file, and putting it behind
+    `ensureSqlPool()` would stop PDFs saving exactly when WinRx is down.
+
+18. **Several Claude sessions can share this checkout, and `git diff -U0` + `git apply --unidiff-zero`
+    CANNOT split their work.** Three sessions wrote this tree at once (2.1.1, fax, narcotics), with
+    `main.js`, `settings.js`, `pharmacy-dashboard.js`, `settings-health.js` and `index.html` holding
+    more than one session's edits. Zero-context hunks give git nothing to verify placement against, so
+    dropping some hunks silently misplaces the rest — **and `git apply --check` still passes**. It
+    spliced one session's handler into the middle of `_renderBackup`, caught only by `node --check`.
+    The sound way, used for both 2.1.1 and 2.1.2: **rebuild each shared file as `HEAD` + your own
+    edits**, stage those blobs (`git hash-object -w` + `git update-index --cacheinfo`) so the working
+    tree keeps everyone else's work, then extract the staged tree and run `node --check` + the whole
+    suite against exactly what is about to be committed. Also: a read-modify-write of a whole file can
+    land in the same second as another session's — re-read immediately before writing.
+
 ---
 
 ## What's Been Built (feature state)
@@ -226,7 +254,69 @@ pharmacy-pos/
 
 ## Work Log (newest first — append new entries here)
 
-### 2.1.1 — (current)
+### 2.1.2 — (current)
+**Asked: "we have our faxes coming into our computer already. can we push them into ERX?"**
+Yes — but **not into `ERX`**, and the answer to that is the whole design. **⚠ `main.js` +
+`preload.js` changed → REBUILD REQUIRED.**
+- **`ERX` is the e-prescribing inbox, not a fax tray.** It carries structured prescription data, and
+  `docs/data-mapping-reference.md` knows exactly one of its columns (`XFAX`). Dropping a scanned image
+  in there puts a picture where WinRx expects parsed drug/dose/prescriber fields. WinRx's own inbound
+  fax inbox is **`WINMAIL_RECEIVED`** (§2 of that reference), and its columns are listed, so that is
+  the target. See gotcha 17.
+- **Same storage model as documents (1.4.23): a file on disk plus a row naming it.** So `/pushFax`
+  copies the fax into WinRx's fax folder **first**, then inserts the row — and if the insert fails the
+  copy is removed, so no orphan file. A row written before its file is precisely the entry that lists
+  in WinRx and then says *File Not Found*.
+- **The one thing that cannot be guessed is read, not assumed.** Whether the filename column holds a
+  bare name or a full path decides everything, so `_faxNameShape` reads the newest existing row and
+  copies whatever WinRx itself wrote. Gotcha 15's rule — read a real payload before writing the
+  writer; 1.4.11 and 1.4.12 were spent guessing at Clover's.
+- **Read-only inspector FIRST.** Settings → WinRx & McKesson → **Fax** → *Check WinRx fax inbox*
+  prints the table's real columns, the newest rows and **every folder those rows point at**, with a
+  *Use this* button to fill the folder field. It is pure `SELECT`, so it works with the existing
+  `db_datareader` login, and it is how the fax folder gets found rather than hunted for.
+- **"pushing to ERX wont work until we make sure we have added patient details" (owner).** Correct, so
+  a fax can no longer be filed without one. `/pushFax` resolves the PHN against `PATIENT` and confirms
+  the patient exists **before a byte is copied**; the row stores WinRx's own trimmed `PANUM`, not what
+  staff typed; the inbox `NAME` column carries `Surname, Given` so the fax is identifiable in the
+  list; the page resolves and shows the patient as soon as the PHN is entered; and a fax table with no
+  patient column is refused outright with its column list.
+- **Two folders, deliberately separate.** New Config **`fax_in_folder`** (where the pharmacy's fax
+  service drops arriving faxes — only ever READ; faxes are copied, never moved or deleted) and
+  **`winrx_fax_folder`** (what WinRx reads; **blank = the whole push is off**, the same gate as
+  `winrx_pdf_folder` in 1.4.23, so an install that does not set it behaves exactly as before). Plus
+  **`fax_table_name`** to name the table by hand. All three in `SETTINGS_SEARCH` (gotcha 11), and
+  `'Settings → WinRx & McKesson → Fax'` added to `SettingsLink`'s `MAP` so the phrase becomes a link.
+- **New IPC `list-fax-files`** (main.js + preload.js) lists waiting PDFs/TIFFs newest-first and never
+  writes, renames or deletes. `/getFaxInbox` and `/pushFax` are both in `SQL_ROUTES` (gotcha 16).
+  A *Test only* checkbox reports exactly what would happen and writes nothing.
+- **STILL BLOCKED ON ONE THING: the SQL login is read-only.** `GRANT INSERT ON dbo.WINMAIL_RECEIVED
+  TO pos_user;` — until then the push fails, and the app says so in plain words instead of showing a
+  raw SQL error. Everything else (the inspector, the file listing, the dry run) works without it.
+- **Tests — `node tests/fax-inbox.test.js` (117 assertions)**: table discovery (`WINMAIL_RECEIVED`
+  preferred, a `…LOG` table never chosen, a differently-named inbox found, no fax module reported
+  honestly, injection refused), `FILENAME` vs `NAME` never swapped, `FaxPHN` preferred over `PANUM`,
+  every filename shape, text previews instead of whole fax bodies, binary read as a size only, int id
+  preferred over a varchar date for ordering, folders extracted from real rows (and a sender name
+  never read as a path), varchar vs datetime `EntryDate` built from LOCAL time, the patient rules (no
+  PHN, whitespace, unknown PHN, padded PHN, trimmed on both sides, parameterised), and wiring: file
+  copied before the row, failed insert unlinks the copy, source copied never moved, no folder means no
+  row, dry run writes nothing, and the inbox route never writes.
+- **Three sessions were writing this checkout at once** (2.1.1, this, and narcotic inventory), so this
+  commit was staged by rebuilding each shared file as `HEAD` + only this session's edits — **not** by
+  slicing hunks, which I tried and which silently produced a broken tree while `git apply --check`
+  passed. See gotcha 18; it cost an hour and is worth not repeating.
+- **NOT verified against real WinRx** — no SQL Server is reachable from the Mac, and `WINMAIL_RECEIVED`
+  comes from the owner's third-party notes. **First thing on Windows:** grant the INSERT, set both
+  folders, press *Check WinRx fax inbox*, then send one fax with *Test only* ticked. If that table has
+  no rows yet, the filename shape is unknown and the inspector will say so.
+- **Open:** the page asks for a PHN, but faxes usually carry a patient's NAME — a name search is
+  probably needed before this is right at the counter. Also `fax_table_name` has no validation beyond
+  "is it a plain identifier", and nothing reads `SRFaxID`/`Guid` semantics (unknown whether WinRx's
+  viewer needs them to match an SRFax record).
+- `?v=`: `version.js`(31), `settings-health.js`(5), `pharmacy-dashboard.js`(25), `settings.js`(69).
+
+### 2.1.1
 *Numbered 2.1.1 at the owner's request — a deliberate jump from the 1.4.x line,
 not a patch bump. The in-app updater compares semver, so 2.1.1 supersedes 1.4.24 normally.*
 

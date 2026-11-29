@@ -55,6 +55,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
   /** Does a folder exist, and can the app write to it? — returns { ok, exists, isDir, writable, error? } */
   checkFolder: (folderPath) => ipcRenderer.invoke('check-folder', folderPath),
 
+  // Incoming faxes waiting in the pharmacy's fax folder (read-only listing).
+  listFaxFiles: (params) => ipcRenderer.invoke('list-fax-files', params),
+
   /** Open a folder in File Explorer (folders only, never files) — returns { ok, error? } */
   openFolder: (folderPath) => ipcRenderer.invoke('open-folder', folderPath),
 
