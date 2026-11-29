@@ -118,8 +118,9 @@ const SETTINGS_SEARCH = [
   { t: 'Ask to print or email a receipt',   tab: 'printer', sel: '#sel-receipt-mode',  k: 'after sale receipt print email both none prompt automatic' },
 
   { t: 'WinRx database connection',         tab: 'sql', sel: '#sql-server',            k: 'sql server patients prescriptions rx' },
-  { t: 'Incoming fax folder',              tab: 'fax', sel: '#fax-in-folder',   k: 'fax inbox folder where faxes land scan' },
-  { t: 'WinRx fax folder',                 tab: 'fax', sel: '#fax-winrx-folder', k: 'winmail fax inbox push into winrx' },
+  { t: 'Incoming fax folder',              tab: 'folders', sel: '#fd-fax-in',    k: 'fax inbox folder where faxes land scan save folders' },
+  { t: 'WinRx fax folder',                 tab: 'folders', sel: '#fd-fax-winrx', k: 'winmail fax inbox push into winrx save folders' },
+  { t: 'Faxes pushed into WinRx',          tab: 'fax', sel: '#fax-history',      k: 'log history what has been sent filed winmail' },
   { t: 'Fax inbox table',                  tab: 'fax', sel: '#fax-table',        k: 'WINMAIL_RECEIVED table override' },
   { t: 'Push a fax into WinRx',            tab: 'fax', sel: '#btn-fax-list',     k: 'send fax to winrx inbox file' },
   { t: 'Check WinRx fax inbox',            tab: 'fax', sel: '#btn-fax-inspect',  k: 'read winmail received rows columns' },
@@ -4087,6 +4088,16 @@ class SettingsScreen {
         what: 'Start-of-Day and End-of-Day checklist PDFs (<code>OPEN_…</code> / <code>CLOSE_…</code>). Who they are emailed to is set under <a href="#" data-goto="emailreports" data-goto-field="#er-signoff">Email &amp; Reports</a>.',
         ph: 'e.g. C:\\Pharmacy Records\\Shift',
         unset: 'Sign-offs are not being saved as PDFs (they are still kept in Reports → Opening & Closing Logs).' },
+      { key: 'fax_in_folder', id: 'fd-fax-in', readOnly: true,
+        title: 'Incoming Faxes',
+        what: 'Where your fax service drops arriving faxes. The POS only ever <strong>reads</strong> this one — faxes are copied out of it, never moved, renamed or deleted. Push them across on <a href="#" data-goto="fax" data-goto-field="#fax-table">WinRx &amp; McKesson → Fax</a>.',
+        ph: 'e.g. C:\\Faxes\\Inbox',
+        unset: 'The POS cannot list your waiting faxes.' },
+      { key: 'winrx_fax_folder', id: 'fd-fax-winrx',
+        title: 'WinRx Fax Inbox',
+        what: 'The folder WinRx reads its faxes from. A pushed fax is copied here and filed against the patient, so it turns up in WinRx\'s fax inbox as unread.',
+        ph: 'e.g. D:\\WinRX\\fax',
+        unset: 'Faxes will NOT be pushed into WinRx.' },
       { key: 'auto_backup_folder', id: 'fd-backup', admin: true,
         title: 'Nightly Backup',
         what: 'A copy of the whole database, saved every night. Ideally a OneDrive, network or external-drive folder, so a copy lives off this PC. The schedule is under <a href="#" data-goto="backup" data-goto-field="#auto-backup-enabled">Backup &amp; Restore</a>.',
@@ -4113,7 +4124,9 @@ class SettingsScreen {
       if (!res)               setStatus(r, OK('Set'));
       else if (!res.exists)   setStatus(r, WARN('Folder not found — check the path, and that the drive or OneDrive is connected.'));
       else if (!res.isDir)    setStatus(r, WARN('That path is a file, not a folder.'));
-      else if (!res.writable) setStatus(r, WARN('Found, but the POS isn\'t allowed to save files there.'));
+      // r.readOnly: the POS only reads this one, so "can't write" is not a
+      // fault — warning about it invites loosening permissions for nothing.
+      else if (!r.readOnly && !res.writable) setStatus(r, WARN('Found, but the POS isn\'t allowed to save files there.'));
       else                    setStatus(r, OK('Folder found'));
     };
 
@@ -5003,22 +5016,6 @@ class SettingsScreen {
      "What WinRx has now" is read-only and is the important button: it prints
      the fax table's real columns and the folder its existing rows point at, so
      the push copies WinRx's own conventions instead of guessing at them. */
-  /* `needsWrite` matters: the POS only ever WRITES into the WinRx fax folder.
-     The incoming folder is read — faxes are copied out of it — so a fax service
-     dropping arriving faxes on a read-only share is working exactly as intended,
-     and warning "cannot write there" would invite someone to loosen permissions
-     on it for no reason. `checkFolder` has no read probe; an unreadable folder
-     shows up when the listing is attempted, which reports the real error. */
-  async _faxFolderStatus(el, v, { offText, okText, needsWrite = false, saved = false }) {
-    if (!v) { el.textContent = (saved ? '✓ Saved — ' : '') + offText; el.style.color = ''; return; }
-    el.textContent = (saved ? '✓ Saved — checking ' : 'Checking ') + `${v}…`; el.style.color = '';
-    const chk = window.electronAPI?.checkFolder ? await window.electronAPI.checkFolder(v) : null;
-    if (!chk)                            { el.textContent = okText(v); el.style.color = ''; }
-    else if (!chk.exists)                { el.textContent = '⚠ Folder not found — is that drive connected?'; el.style.color = 'var(--danger)'; }
-    else if (!chk.isDir)                 { el.textContent = '⚠ That is a file, not a folder.'; el.style.color = 'var(--danger)'; }
-    else if (needsWrite && !chk.writable){ el.textContent = '⚠ The POS cannot write there — faxes cannot be filed.'; el.style.color = 'var(--danger)'; }
-    else                                 { el.textContent = `✓ ${okText(v)}`; el.style.color = 'var(--success)'; }
-  }
 
   async _renderFax(content) {
     const esc = (v) => String(v == null ? '' : v)
@@ -5048,31 +5045,21 @@ class SettingsScreen {
           out of it, and the line underneath it confirms what was saved.
         </div>
 
-        <div class="form-group">
-          <label>Incoming fax folder
-            <span style="font-weight:400;color:var(--text-muted);">(where your fax service drops arriving faxes)</span></label>
-          <div style="display:flex;gap:8px;">
-            <input type="text" id="fax-in-folder" value="${esc(inDir)}" placeholder="C:\\Faxes\\Inbox" />
-            <button class="btn btn-outline" data-browse="#fax-in-folder" style="white-space:nowrap;">&#128193; Browse</button>
+        <div class="fd-row" style="margin-bottom:14px;">
+          <div class="fd-head"><strong>Folders</strong>
+            <a href="#" data-goto="folders" data-goto-field="#fd-fax-in"
+               style="font-size:12px;font-weight:600;">Change in Save Folders &rarr;</a></div>
+          <div style="font-size:13px;line-height:1.7;">
+            <div>Incoming faxes:
+              <code>${inDir ? esc(inDir) : '<span style="color:var(--danger);">not set</span>'}</code></div>
+            <div>WinRx fax inbox:
+              <code>${winrxDir ? esc(winrxDir) : '<span style="color:var(--danger);">not set</span>'}</code></div>
           </div>
-          <small class="text-muted" id="fax-in-folder-status">
-            Nothing in this folder is moved, renamed or deleted — faxes are copied.
-          </small>
-        </div>
-
-        <div class="form-group">
-          <label>WinRx fax folder
-            <span style="font-weight:400;color:var(--text-muted);">(blank = don't push faxes into WinRx)</span></label>
-          <div style="display:flex;gap:8px;">
-            <input type="text" id="fax-winrx-folder" value="${esc(winrxDir)}" placeholder="D:\\WinRX\\fax" />
-            <button class="btn btn-outline" data-browse="#fax-winrx-folder" style="white-space:nowrap;">&#128193; Browse</button>
+          <div class="fd-what" style="margin-top:6px;">
+            ${winrxDir ? '' : '<strong>Nothing will be pushed until the WinRx fax folder is set.</strong> '}
+            Both live with every other folder the POS writes to, under Folders &amp; Backup &rarr; Save Folders.
           </div>
-          <small class="text-muted" id="fax-winrx-folder-status">
-            The folder WinRx opens faxes from. Use <em>Check WinRx fax inbox</em> below to read it
-            off a fax WinRx already has.
-          </small>
         </div>
-
         <div class="form-group">
           <label>Fax inbox table
             <span style="font-weight:400;color:var(--text-muted);">(leave blank to detect automatically)</span></label>
@@ -5106,36 +5093,19 @@ class SettingsScreen {
           </label>
         </div>
         <div id="fax-list-out" style="font-size:12px;"></div>
+
+        <hr style="margin:20px 0;" />
+        <h3>Pushed into WinRx</h3>
+        <p class="text-muted" style="font-size:13px;">
+          What this POS has filed, newest first. WinRx's own row knows the file it ended up with,
+          not the file it came from, so this is the only record of <em>which</em> arriving fax went
+          to which patient. A fax listed twice was pushed twice.
+        </p>
+        <div id="fax-history" style="font-size:12px;"></div>
       </div>`;
 
-    /* ── the two folders ─────────────────────────────────────────────────── */
-    const inEl    = content.querySelector('#fax-in-folder');
-    const winrxEl = content.querySelector('#fax-winrx-folder');
+    /* ── which table ─────────────────────────────────── */
     const tableEl = content.querySelector('#fax-table');
-
-    inEl.addEventListener('change', async () => {
-      const v = inEl.value.trim();
-      await Config.set('fax_in_folder', v);
-      await this._faxFolderStatus(content.querySelector('#fax-in-folder-status'), v, {
-        offText: 'Not set — the POS cannot list your waiting faxes.',
-        okText:  (p) => `Reading faxes from ${p}.`,
-        needsWrite: false,          // read only — faxes are copied OUT of here
-        saved: true,
-      });
-      Audit.configChange(`Incoming fax folder set to ${v || '(not set)'}`);
-    });
-
-    winrxEl.addEventListener('change', async () => {
-      const v = winrxEl.value.trim();
-      await Config.set('winrx_fax_folder', v);
-      await this._faxFolderStatus(content.querySelector('#fax-winrx-folder-status'), v, {
-        offText: 'Not set — faxes will NOT be pushed into WinRx.',
-        okText:  (p) => `Faxes will be copied into ${p}.`,
-        needsWrite: true,           // the POS writes the fax file in here
-        saved: true,
-      });
-      Audit.configChange(`WinRx fax folder set to ${v || '(not pushing faxes)'}`);
-    });
 
     tableEl.addEventListener('change', async () => {
       const v = tableEl.value.trim();
@@ -5195,8 +5165,12 @@ class SettingsScreen {
     /* ── waiting faxes + push ────────────────────────────────────────────── */
     const renderList = async () => {
       const out = content.querySelector('#fax-list-out');
-      const dir = inEl.value.trim();
-      if (!dir) { out.innerHTML = '<span class="text-muted">Set the incoming fax folder above first.</span>'; return; }
+      const dir = String(await Config.get('fax_in_folder') || '').trim();
+      if (!dir) {
+        out.innerHTML = '<span class="text-muted">No incoming fax folder set &mdash; ' +
+          '<a href="#" data-goto="folders" data-goto-field="#fd-fax-in">set one in Save Folders</a>.</span>';
+        return;
+      }
       out.innerHTML = '<span class="text-muted">Looking…</span>';
       const res = await window.electronAPI.listFaxFiles({ folderPath: dir, limit: 50 });
       if (!res?.ok) {
@@ -5207,6 +5181,11 @@ class SettingsScreen {
         out.innerHTML = '<span class="text-muted">No PDF or TIFF faxes in that folder.</span>';
         return;
       }
+      // What has already gone across, so the same fax is not filed twice.
+      let pushed = {};
+      try { pushed = (DB.getFaxPushIndex && DB.getFaxPushIndex()) || {}; } catch (_) {}
+      const when = (iso) => { const d = new Date(iso); return isNaN(d) ? String(iso || '') : d.toLocaleString(); };
+
       out.innerHTML = `
         <div class="text-muted" style="margin-bottom:6px;">
           ${res.files.length} of ${res.total} file${res.total === 1 ? '' : 's'}, newest first.
@@ -5218,6 +5197,7 @@ class SettingsScreen {
             <th style="text-align:left;padding:4px 6px;">File</th>
             <th style="text-align:right;padding:4px 6px;">Size</th>
             <th style="text-align:left;padding:4px 6px;">Arrived</th>
+            <th style="text-align:left;padding:4px 6px;">In WinRx</th>
             <th style="text-align:left;padding:4px 6px;">PHN</th>
             <th></th>
           </tr></thead>
@@ -5227,6 +5207,13 @@ class SettingsScreen {
                   title="${esc(f.path)}">${esc(f.name)}</td>
               <td style="padding:4px 6px;text-align:right;white-space:nowrap;">${Math.max(1, Math.round(f.size / 1024))} KB</td>
               <td style="padding:4px 6px;white-space:nowrap;">${esc(new Date(f.modified).toLocaleString())}</td>
+              <td style="padding:4px 6px;white-space:nowrap;" data-sent="${i}">${
+                pushed[f.name]
+                  ? `<span style="color:var(--success);">&#10003; ${esc(when(pushed[f.name].last.pushed_at))}` +
+                    `${pushed[f.name].last.patient_label ? ' — ' + esc(pushed[f.name].last.patient_label) : ''}` +
+                    `${pushed[f.name].count > 1 ? ` <strong>(&times;${pushed[f.name].count})</strong>` : ''}</span>`
+                  : '<span class="text-muted">Not pushed</span>'
+              }</td>
               <td style="padding:4px 6px;">
                 <input type="text" data-phn="${i}" placeholder="required"
                        style="width:110px;padding:2px 6px;font-size:12px;" />
@@ -5269,6 +5256,12 @@ class SettingsScreen {
             resEl.textContent = '✗ Enter the patient\'s PHN first';
             return;
           }
+          // Already across? Say so before filing a second copy against a patient.
+          if (pushed[file.name] && !dry) {
+            const p = pushed[file.name].last;
+            if (!confirm(`${file.name} was already pushed into WinRx on ${when(p.pushed_at)}` +
+                         `${p.patient_label ? ` for ${p.patient_label}` : ''}.\n\nPush it again?`)) return;
+          }
           btn.disabled = true;
           resEl.style.color = '';
           resEl.textContent = dry ? 'Checking…' : 'Sending…';
@@ -5284,6 +5277,11 @@ class SettingsScreen {
               resEl.style.color = 'var(--success)';
               resEl.textContent = `✓ Filed for ${r.patient?.label || phn} in ${r.table}`;
               Audit.configChange(`Fax ${file.name} pushed into WinRx (${r.table})`);
+              const sent = out.querySelector(`[data-sent="${i}"]`);
+              if (sent) sent.innerHTML =
+                `<span style="color:var(--success);">&#10003; just now — ${esc(r.patient?.label || phn)}</span>`;
+              try { pushed = (DB.getFaxPushIndex && DB.getFaxPushIndex()) || pushed; } catch (_) {}
+              renderHistory();
             } else {
               resEl.style.color = 'var(--danger)';
               resEl.textContent = `✗ ${r.error || 'Not filed'}`;
@@ -5299,17 +5297,43 @@ class SettingsScreen {
     };
     content.querySelector('#btn-fax-list').addEventListener('click', renderList);
 
-    // Show the current state of both folders straight away.
-    await this._faxFolderStatus(content.querySelector('#fax-in-folder-status'), inDir, {
-      offText: 'Not set — the POS cannot list your waiting faxes.',
-      okText:  (p) => `Reading faxes from ${p}.`,
-      needsWrite: false,
-    });
-    await this._faxFolderStatus(content.querySelector('#fax-winrx-folder-status'), winrxDir, {
-      offText: 'Not set — faxes will NOT be pushed into WinRx.',
-      okText:  (p) => `Faxes will be copied into ${p}.`,
-      needsWrite: true,
-    });
+    /* Everything this POS has filed. Local, because WinRx cannot answer it:
+       its row names the file we wrote, not the one that arrived. */
+    const renderHistory = () => {
+      const box = content.querySelector('#fax-history');
+      if (!box) return;
+      let rows = [];
+      try { rows = (DB.getFaxPushes && DB.getFaxPushes({ limit: 100 })) || []; } catch (_) {}
+      if (!rows.length) {
+        box.innerHTML = '<span class="text-muted">Nothing has been pushed into WinRx from this POS yet.</span>';
+        return;
+      }
+      const when = (iso) => { const d = new Date(iso); return isNaN(d) ? String(iso || '') : d.toLocaleString(); };
+      box.innerHTML = `
+        <table style="border-collapse:collapse;width:100%;">
+          <thead><tr>
+            <th style="text-align:left;padding:4px 6px;">When</th>
+            <th style="text-align:left;padding:4px 6px;">Fax that arrived</th>
+            <th style="text-align:left;padding:4px 6px;">Patient</th>
+            <th style="text-align:left;padding:4px 6px;">Filed in WinRx as</th>
+            <th style="text-align:left;padding:4px 6px;">By</th>
+          </tr></thead>
+          <tbody>${rows.map(r => `
+            <tr>
+              <td style="padding:4px 6px;white-space:nowrap;">${esc(when(r.pushed_at))}</td>
+              <td style="padding:4px 6px;max-width:220px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;"
+                  title="${esc(r.source_path || r.source_name)}">${esc(r.source_name)}</td>
+              <td style="padding:4px 6px;white-space:nowrap;">${esc(r.patient_label || r.phn || '—')}</td>
+              <td style="padding:4px 6px;max-width:240px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;"
+                  title="${esc(r.stored_name || '')}">${esc(r.stored_name || '—')}</td>
+              <td style="padding:4px 6px;white-space:nowrap;">${esc(r.staff_name || '—')}</td>
+            </tr>`).join('')}</tbody>
+        </table>`;
+    };
+
+    renderList();           // show what is waiting without being asked
+    renderHistory();
+
   }
 
   _renderBackup(content) {

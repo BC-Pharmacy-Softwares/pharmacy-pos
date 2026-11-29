@@ -100,7 +100,7 @@ const SettingsHealth = (() => {
     // its incoming folder. 'setup', not 'warn' — pushing faxes is optional and
     // a badge that is always lit gets ignored.
     if (c.fax_in_folder && !c.winrx_fax_folder)
-      add('fax', 'setup', 'Incoming faxes are listed but not pushed into WinRx — no WinRx fax folder set.', '#fax-winrx-folder');
+      add('folders', 'setup', 'Incoming faxes are listed but not pushed into WinRx — no WinRx fax folder set.', '#fd-fax-winrx');
 
     /* Narcotic count book (2.1.3). An empty register is 'setup' — a pharmacy
        not using the feature must not light the POS badge for ever (gotcha 11).
@@ -169,7 +169,7 @@ const SettingsLink = (() => {
     ['Settings → Folders & Backup → Save Folders',               'folders',      ''],
     ['Settings → WinRx & McKesson → McKesson Login',             'mckesson',     '#mk-user'],
     ['Settings → WinRx & McKesson → WinRx Connection',           'sql',          '#sql-server'],
-    ['Settings → WinRx & McKesson → Fax',                        'fax',          '#fax-winrx-folder'],
+    ['Settings → WinRx & McKesson → Fax',                        'fax',          '#fax-table'],
     ['Settings → Folders & Backup',                              'folders',      ''],
     ['Settings → Email & Reports',                               'emailreports', '#er-service'],
     ['Settings → Card Terminal',                                 'clover',       '#term-type'],

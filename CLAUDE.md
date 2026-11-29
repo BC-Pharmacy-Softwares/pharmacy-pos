@@ -48,7 +48,7 @@ is a Mac (this repo). **Claude cannot run the app** — the user tests on Window
 - **Must stay in sync with** `electron-app/package.json` `"version"` (that names the installer `.exe`).
 - Shown in-app on the **login screen** and **Settings top-right**.
 - Scheme: `MAJOR.MINOR.PATCH`. Most builds = PATCH bump.
-- **Current version: 2.1.8**
+- **Current version: 2.1.9**
 - When making a build, bump both files and note it in the Work Log below.
 
 ---
@@ -280,7 +280,50 @@ pharmacy-pos/
 
 ## Work Log (newest first — append new entries here)
 
-### 2.1.8 — (current)
+### 2.1.9 — (current)
+**Asked (with a screenshot of the Fax page): "one should be able to see what fax came in and what has
+been pushed to WinMail. Folder path setting to be part of Save Folder Section."** Both done.
+No `main.js`/`preload.js` change, but rebuild so `resources/app/` keeps up.
+- **You can now see what has gone across, and WinRx cannot tell you.** Its row names the file *we
+  wrote* (`POSFAX<stamp>_<name>.pdf`), not the file that *arrived*, so nothing on the WinRx side can
+  answer "has this fax already been filed?". New local table **`fax_pushes`** keeps both names plus
+  the patient, the staff member and the time; `addFaxPush` / `getFaxPushes` / `getFaxPushIndex`.
+- **Two views, because the question has two halves.** The waiting list gains an **In WinRx** column —
+  ✓ with the date and patient, **(×2)** if it went more than once, or *Not pushed* — and a new
+  **Pushed into WinRx** table lists everything filed, newest first, naming the arriving file, the
+  patient, what it became in WinRx and who sent it. Both refresh after a push without a reload, and
+  both render on page load rather than waiting for a button.
+- **Pushing the same fax twice now asks first**, quoting the date and patient it already went to. It
+  is still allowed — a resend is sometimes right — but it can no longer happen by accident, and a
+  repeat is visible in both lists afterwards rather than silently looking like the first.
+- **A push is recorded only if one really happened** — a *Test only* dry run records nothing — and a
+  failed local record is caught and logged rather than undoing a fax that WinRx has already taken.
+- **Both fax folders moved to Folders & Backup → Save Folders**, where every other folder the POS
+  uses already lives (the 1.4.8 rule: one place per setting). `#fd-fax-in` and `#fd-fax-winrx`.
+  **The incoming folder is marked `readOnly: true`** so that page's write probe skips it — without
+  that flag Save Folders would have reintroduced the exact bug 2.1.5 fixed, warning that the POS
+  "isn't allowed to save files there" about a folder it only ever reads.
+- **The Fax page keeps both paths in view** as a read-only summary with a *Change in Save Folders →*
+  link, the same pattern Backup & Restore uses for its folder, and says plainly when the WinRx
+  folder is unset that nothing will be pushed.
+- **Dead ends cleaned up as part of the move:** `_faxFolderStatus` is deleted rather than left
+  orphaned, the two `SETTINGS_SEARCH` entries now point at `tab: 'folders'`, `SettingsHealth`'s fax
+  warning links to `#fd-fax-winrx` instead of a field that no longer exists, and `SettingsLink`'s
+  MAP row for the Fax page points at `#fax-table`. A deep link to a removed id does not error — it
+  just silently flashes nothing, which is why these are worth chasing.
+- **Tests — `tests/fax-inbox.test.js` now 134 assertions** (was 131): both folders are Save Folders
+  rows, only the written-to one is write-checked, the Fax page no longer owns folder inputs but
+  still shows and links to them, the helper is really gone, SettingsHealth points somewhere that
+  exists; and for the history — the table keeps the arriving name as well as the stored one, a push
+  is recorded only when real, a failed record does not undo the fax, the list marks what has gone,
+  a second push asks first, and `renderHistory` is declared before the call at the end of the
+  method (a `const` arrow called earlier would have thrown).
+- **Not exercised on Windows.** And still: `GRANT INSERT ON dbo.WINMAIL_RECEIVED TO pos_user;`
+  before any of this can file anything, and nothing here has run against real WinRx.
+- `?v=`: `version.js`(38), `db.js`(39), `settings-health.js`(7), `pharmacy-dashboard.js`(27),
+  `settings.js`(75).
+
+### 2.1.8
 **Asked: "Move into Settings"** — the narcotic register now renders *inside* Settings → Narcotic
 Inventory instead of on a screen of its own. This is the second half of 2.1.7's "keep narcotic
 counting in settings", which I had read as *leave it where it is*; the owner meant *move it in*.

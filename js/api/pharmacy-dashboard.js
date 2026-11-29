@@ -467,6 +467,25 @@ const PharmacyDashboardAPI = (() => {
     });
     const json = await resp.json().catch(() => ({}));
     if (!resp.ok) throw new Error(json.error || `HTTP ${resp.status}`);
+
+    /* Record what we filed. WinRx's own row knows the file it ended up with,
+       not the file it came from, so this is the only place that can answer
+       "has this arriving fax already been pushed?" — which is what stops the
+       same fax being filed to a patient twice. A dry run records nothing. */
+    if (json.ok && !json.dryRun && !dryRun) {
+      try {
+        const who = (typeof Auth !== 'undefined' && Auth.current && Auth.current()) || null;
+        DB.addFaxPush({
+          source_name:   String(sourcePath).split(/[\\/]/).pop(),
+          source_path:   sourcePath,
+          stored_name:   json.stored || null,
+          winrx_table:   json.table  || null,
+          phn:           (json.patient && json.patient.phn)   || phn || null,
+          patient_label: (json.patient && json.patient.label) || null,
+          staff_name:    who ? who.name : null,
+        });
+      } catch (e) { console.warn('pushFax: filed, but not recorded locally:', e.message); }
+    }
     return json;
   }
 

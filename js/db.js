@@ -395,6 +395,23 @@ const DB = (() => {
        is SUM(qty) over non-voided entries and is computed in exactly ONE place,
        Narcotics.balances() — same rule as AR (gotcha 12), which went wrong
        precisely because two places calculated it.                            */
+    /* Faxes this POS has pushed into WinRx's fax inbox. The POS is the only
+       record of WHICH arriving fax was filed and for whom: WinRx's own row
+       knows the file it ended up with, not the file it came from, so without
+       this a second pickup of the same fax looks identical to the first. */
+    _db.run(`CREATE TABLE IF NOT EXISTS fax_pushes (
+      push_id       INTEGER PRIMARY KEY AUTOINCREMENT,
+      source_name   TEXT NOT NULL,       -- the file as it arrived, e.g. fax_00123.pdf
+      source_path   TEXT,
+      stored_name   TEXT,                -- what was written into WinRx's fax folder
+      winrx_table   TEXT,
+      phn           TEXT,
+      patient_label TEXT,
+      staff_name    TEXT,
+      pushed_at     DATETIME NOT NULL
+    )`);
+    _db.run('CREATE INDEX IF NOT EXISTS idx_fax_pushes_src ON fax_pushes(source_name)');
+
     _db.run(`CREATE TABLE IF NOT EXISTS narcotic_drugs (
       nd_id            INTEGER PRIMARY KEY AUTOINCREMENT,
       din              TEXT,              -- normalised, no leading zeros (Narcotics.normDin)
@@ -676,6 +693,36 @@ const DB = (() => {
   function _normDin(din) {
     const d = String(din == null ? '' : din).replace(/\D/g, '').replace(/^0+/, '');
     return d || null;
+  }
+
+  /* ── Faxes pushed into WinRx ──────────────────────────────────────────── */
+  function addFaxPush(rec = {}) {
+    run(`INSERT INTO fax_pushes
+           (source_name, source_path, stored_name, winrx_table, phn, patient_label, staff_name, pushed_at)
+         VALUES (?,?,?,?,?,?,?,?)`,
+      [String(rec.source_name || ''), rec.source_path || null, rec.stored_name || null,
+       rec.winrx_table || null, rec.phn || null, rec.patient_label || null,
+       rec.staff_name || null, rec.pushed_at || localISOStr()]);
+    return lastInsertId();
+  }
+
+  /* Newest first. One row per push, so a fax pushed twice shows twice —
+     that is the point: it is how a double-filing is noticed. */
+  function getFaxPushes({ limit = 200 } = {}) {
+    const n = Math.min(Math.max(parseInt(limit, 10) || 200, 1), 1000);
+    return all(`SELECT * FROM fax_pushes ORDER BY push_id DESC LIMIT ${n}`);
+  }
+
+  /* source_name → { count, last } for marking up a folder listing. */
+  function getFaxPushIndex() {
+    const out = {};
+    for (const r of all('SELECT * FROM fax_pushes ORDER BY push_id ASC')) {
+      const k = String(r.source_name || '');
+      if (!out[k]) out[k] = { count: 0, last: null };
+      out[k].count++;
+      out[k].last = r;
+    }
+    return out;
   }
 
   function narcDrugs({ activeOnly = true, search = '', drugClass = '' } = {}) {
@@ -1666,6 +1713,7 @@ const DB = (() => {
     getArPosData, getTxnPaymentMix, getPatientsForAR, getArEntriesAll, addArEntry, getArEntries,
     getArManualPaid, getArEntryByReference, getArEntry, updateArEntry, deleteArEntry, getArWriteOffs,
     setPatientArAccount, getPatientByArAccount, getNextArAccountNo,
+    addFaxPush, getFaxPushes, getFaxPushIndex,
     logEvent,
     openShift, closeShift, getActiveShift, getShiftHistory, getStaleShifts,
     recordCashMovement, getCashMovements, getShiftSummary,

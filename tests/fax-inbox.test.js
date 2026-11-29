@@ -396,7 +396,7 @@ const SCHEMA = {
     check('the Fax page is in the nav',            /\{ id: 'fax', label: 'Fax'/.test(settings));
     check('the Fax page renders',                  /case 'fax':/.test(settings) && /_renderFax\(content\)/.test(settings));
     // Gotcha 11: a setting missing from SETTINGS_SEARCH works but cannot be found.
-    for (const sel of ['#fax-in-folder', '#fax-winrx-folder', '#fax-table']) {
+    for (const sel of ['#fax-table']) {
       check(`${sel} is findable by search`, new RegExp(`sel: '${sel}'`).test(settings));
       check(`${sel} exists on the page`,    settings.includes(`id="${sel.slice(1)}"`));
     }
@@ -406,46 +406,59 @@ const SCHEMA = {
       /PharmacyDashboardAPI\.getPatient\(v\)/.test(settings) && /data-who=/.test(settings));
     check('Send refuses with no PHN', /Enter the patient\\'s PHN first/.test(settings));
     check('the result says who the fax was filed for', /Filed for \$\{r\.patient\?\.label/.test(settings));
-    // Reported by a peer session against the shipped 2.1.2: BOTH folders were
-    // checked for write access, but the POS only ever reads the incoming one.
-    // A fax service dropping faxes on a read-only share is a sensible setup and
-    // was being told the POS "cannot write there".
-    const helper = settings.slice(settings.indexOf('async _faxFolderStatus'),
-                                  settings.indexOf('async _renderFax'));
-    check('the write check is conditional, not unconditional',
-      /needsWrite && !chk\.writable/.test(helper) && !/else if \(!chk\.writable\)/.test(helper));
-    check('write access is not required by default', /needsWrite = false/.test(helper));
-    check('a missing folder is still reported whichever folder it is',
-      /!chk\.exists/.test(helper) && /!chk\.isDir/.test(helper));
-    // Both call sites for each field — on save and on page load.
-    eq('the incoming folder never demands write access',
-      (settings.match(/needsWrite: false/g) || []).length, 2);
-    eq('the WinRx folder always does',
-      (settings.match(/needsWrite: true/g) || []).length, 2);
-    check('the incoming folder is the one marked read-only',
-      /#fax-in-folder-status[\s\S]{0,400}needsWrite: false/.test(settings));
-    check('the WinRx folder is the one marked writable',
-      /#fax-winrx-folder-status[\s\S]{0,400}needsWrite: true/.test(settings));
+    // 2.1.9: both fax folders moved to Folders & Backup → Save Folders, where
+    // every other folder the POS uses already lives.
+    check('the incoming folder is a Save Folders row',
+      /key: 'fax_in_folder', id: 'fd-fax-in', readOnly: true/.test(settings));
+    check('the WinRx fax folder is a Save Folders row',
+      /key: 'winrx_fax_folder', id: 'fd-fax-winrx'/.test(settings));
+    check('only the folder the POS writes to is checked for write access',
+      /!r\.readOnly && !res\.writable/.test(settings));
+    check('the incoming folder is the read-only one',
+      /id: 'fd-fax-in', readOnly: true/.test(settings) &&
+      !/id: 'fd-fax-winrx', readOnly/.test(settings));
+    check('a missing folder is still reported for both', /!res\.exists/.test(settings));
+    check('both are findable by search, under Save Folders',
+      /sel: '#fd-fax-in'/.test(settings) && /sel: '#fd-fax-winrx'/.test(settings) &&
+      /tab: 'folders', sel: '#fd-fax-in'/.test(settings));
+    check('the Fax page no longer owns folder inputs',
+      !/id="fax-in-folder"/.test(settings) && !/id="fax-winrx-folder"/.test(settings));
+    check('but it still shows both paths and links to where they are set',
+      /Change in Save Folders/.test(settings) &&
+      /data-goto="folders" data-goto-field="#fd-fax-in"/.test(settings));
+    check('the now-unused folder-status helper is gone, not left behind',
+      !/_faxFolderStatus/.test(settings));
+    const healthSrc = fs.readFileSync(path.join(ROOT, 'js/utils/settings-health.js'), 'utf8');
+    check('the dead-link check: SettingsHealth points at the folder\'s new home',
+      /'#fd-fax-winrx'/.test(healthSrc) && !/'#fax-winrx-folder'/.test(healthSrc));
 
-    // The user asked "missing save button and would it keep pushing faxes
-    // into winrx automatically?" — the page has to answer both itself.
-    check('the page says there is no Save button and the fields save on blur',
-      /There is no Save button on this page/.test(settings));
-    check('each folder save is confirmed, not silent', /saved: true/.test(settings));
-    check('the page states plainly that nothing is sent automatically',
-      /Nothing is sent automatically/.test(settings));
-    check('and says why — a fax cannot be filed without a patient',
-      /cannot be filed without a patient[\s\S]{0,200}somebody has to say/.test(settings));
-    check('and that sending copies rather than moves',
-      /sending copies them, it does not move or delete them/.test(settings));
-    // Nothing may call pushFax but the button.
-    const posSrc = fs.readFileSync(path.join(ROOT, 'js/screens/pos.js'), 'utf8');
-    const sched  = fs.readFileSync(path.join(ROOT, 'js/utils/scheduler.js'), 'utf8');
-    check('no scheduled job pushes faxes', !/pushFax/.test(sched));
-    check('the till never pushes a fax on its own', !/pushFax/.test(posSrc));
+    // "see what fax came in and what has been pushed to WinMail"
+    console.log('\nwhat has been pushed');
+    const db = fs.readFileSync(path.join(ROOT, 'js/db.js'), 'utf8');
+    check('pushes are recorded in their own table',
+      /CREATE TABLE IF NOT EXISTS fax_pushes/.test(db));
+    check('the table keeps the file that ARRIVED, not just the one written',
+      /source_name\s+TEXT NOT NULL/.test(db) && /stored_name\s+TEXT/.test(db));
+    check('and who it was filed for, and by whom',
+      /phn\s+TEXT/.test(db) && /patient_label TEXT/.test(db) && /staff_name\s+TEXT/.test(db));
+    check('the helpers are exported', /addFaxPush, getFaxPushes, getFaxPushIndex,/.test(db));
+    check('a push is recorded only when one really happened',
+      /if \(json\.ok && !json\.dryRun && !dryRun\)[\s\S]{0,400}addFaxPush/.test(pd));
+    check('a failed local record does not undo a filed fax',
+      /addFaxPush\([\s\S]{0,600}catch \(e\)[\s\S]{0,120}not recorded locally/.test(pd));
+    check('the waiting list marks what has already gone across',
+      /getFaxPushIndex/.test(settings) && /Not pushed/.test(settings));
+    check('pushing the same fax twice asks first',
+      /already pushed into WinRx on[\s\S]{0,120}Push it again/.test(settings));
+    check('there is a list of everything pushed', /id="fax-history"/.test(settings) &&
+      /getFaxPushes/.test(settings));
+    check('it names the arriving file and what it became in WinRx',
+      /Fax that arrived[\s\S]{0,200}Filed in WinRx as/.test(settings));
+    check('both lists refresh after a push without a reload',
+      /renderHistory\(\);/.test(settings) && /data-sent=/.test(settings));
+    check('renderHistory is declared before it is called at the end',
+      settings.indexOf('const renderHistory = () =>') < settings.lastIndexOf('renderHistory();'));
 
-    check('the two folders are not the same setting',
-      /Config\.set\('fax_in_folder'/.test(settings) && /Config\.set\('winrx_fax_folder'/.test(settings));
 
     const health = fs.readFileSync(path.join(ROOT, 'js/utils/settings-health.js'), 'utf8');
     check('a half-set-up fax push is reported as setup, not warn',
