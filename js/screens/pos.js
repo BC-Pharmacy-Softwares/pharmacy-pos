@@ -2590,63 +2590,12 @@ class POSScreen {
     return { txnId, txn, items, payments };
   }
 
-  async _saveTransaction(method, amountPaid, notes, totals, cloverOrderId = null, cloverPaymentId = null) {
-    const now        = localISOStr();
-    const txnType    = this._cart.some(i => i.item_type === 'RX')
-      ? (this._cart.some(i => i.item_type !== 'RX') ? 'MIXED' : 'RX')
-      : 'OTC';
-    const balanceOwing = Tax.round2(totals.total_amount - amountPaid);
-    const status       = balanceOwing <= 0 ? 'PAID' : (amountPaid > 0 ? 'PARTIAL' : 'PENDING');
-
-    const txnId = DB.createTransaction({
-      patient_id:       this._patient?.patient_id || null,
-      transaction_date: now,
-      transaction_type: txnType,
-      status,
-      subtotal:         totals.subtotal,
-      gst_amount:       totals.gst_amount,
-      pst_amount:       totals.pst_amount,
-      total_amount:     totals.total_amount,
-      amount_paid:      amountPaid,
-      balance_owing:    Math.max(0, balanceOwing),
-      staff_pin:        Auth.current()?.name || null,
-      notes:            notes || null,
-      clover_order_id:  cloverOrderId,
-    });
-
-    for (const item of this._cart) {
-      DB.addTransactionItem({ ...item, transaction_id: txnId });
-    }
-
-    if (amountPaid > 0) {
-      DB.addPayment({
-        transaction_id:   txnId,
-        payment_date:     now,
-        amount:           amountPaid,
-        method,
-        clover_payment_id: cloverPaymentId,
-        staff_pin:        Auth.current()?.name || null,
-        notes:            notes || null,
-      });
-    }
-
-    Audit.sale(txnId, `${txnType} sale ${Tax.fmt(totals.total_amount)} via ${method}${cloverOrderId ? ` (Clover ${cloverOrderId})` : ''}`);
-
-    const txn      = DB.getTransaction(txnId);
-    const items    = DB.getItemsForTransaction(txnId);
-    const payments = DB.getPaymentsForTransaction(txnId);
-    Print.printReceipt(txn, items, payments, this._patient);
-
-    if (this._patient?.phn) {
-      Print.generateReceiptBase64(txn, items, payments, this._patient).then(result => {
-        if (result?.base64) {
-          PharmacyDashboardAPI.saveDocument(this._patient.phn, result.base64, 'RCPT', Auth.current()?.name);
-        }
-      });
-    }
-
-    return txnId;
-  }
+  /* _saveTransaction (one payment, one method) was removed in 2.1.4. Nothing had
+     called it since split payments landed — every sale goes through
+     _saveTransactionMulti — but it still held an unconditional Print.printReceipt
+     that 1.4.14 took off the live path, the only other PharmacyDashboardAPI
+     .saveDocument call in the app, and no narcotic ledger posting. It read like a
+     second, simpler sale path that quietly did the wrong things. */
 
   /* ---- Manual Entry Modals ---- */
   _offerManualEntry(barcode) {

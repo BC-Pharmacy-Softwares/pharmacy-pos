@@ -48,7 +48,7 @@ is a Mac (this repo). **Claude cannot run the app** — the user tests on Window
 - **Must stay in sync with** `electron-app/package.json` `"version"` (that names the installer `.exe`).
 - Shown in-app on the **login screen** and **Settings top-right**.
 - Scheme: `MAJOR.MINOR.PATCH`. Most builds = PATCH bump.
-- **Current version: 2.1.3**
+- **Current version: 2.1.4**
 - When making a build, bump both files and note it in the Work Log below.
 
 ---
@@ -280,7 +280,37 @@ pharmacy-pos/
 
 ## Work Log (newest first — append new entries here)
 
-### 2.1.3 — (current)
+### 2.1.4 — (current)
+**Two loose ends from 2.1.3's own review, both flagged by the owner.** No `main.js`/`preload.js`
+change — but rebuild so `resources/app/` stays in step.
+
+- **README §8 "Narcotic & Controlled Inventory" written.** 2.1.3 shipped a compliance feature with
+  nothing in the user guide; the version strings had been bumped but no section written. New section
+  sits after §7 (BTC) and §§8–17 renumber to 9–18 — TOC, anchors and the four in-prose
+  "see section N" references all moved with them. Covers: the register is explicit and WinRx/McKesson
+  only suggest; opening balances; what posts itself (till sale, refund, McKesson receipt, WinRx
+  import) versus what staff enter; the blind count and why; a discrepancy being reconciled rather
+  than silently applied, with the reason + pharmacist gate and the Admin-only setting; loss/theft
+  being reportable within 10 days and the POS recording the movement, not the report; nothing deleted,
+  only voided; and what a negative balance means. States plainly that it does not replace the WinRx
+  dispense report or the narcotic binder, which the EOD checklist still asks for.
+  **Labels were checked against the code, not assumed** — two corrections before it was saved: there
+  is no "Opening balance" movement type (it is **Received**), and the class list is four, not three
+  (Narcotic · Controlled · Targeted (benzodiazepine) · Behind-the-counter (Sch. II)).
+- **`_saveTransaction` deleted from `pos.js`** — 58 lines, flagged as dead in 1.4.23, 1.4.24 and
+  again by 2.1.3's review. Nothing had called it since split payments landed; every sale goes through
+  `_saveTransactionMulti`. Left in place it was a genuine trap: it still held the unconditional
+  `Print.printReceipt` that 1.4.14 removed from the live path, the app's only other
+  `PharmacyDashboardAPI.saveDocument` call, and no narcotic ledger posting — so it read like a
+  simpler second sale path that quietly did three wrong things. A short comment marks where it was.
+  Checked before deleting that 2.1.3's `Narcotics.recordSale` sits in `_saveTransactionMulti`, the
+  live path, and not in the dead one.
+- Full suite green after both: narcotics 171, fax-inbox 117, terminal 111, winrx-schema 86,
+  product-browse 66, webcat 52, sql-pool 47, clover-payload 29, pricing 23, catalog-tax-log 20,
+  receipt-delivery 18.
+- `?v=`: `version.js`(33), `pos.js`(94).
+
+### 2.1.3
 **Asked: "now we have complete picture of communicating with sql, lets build Inventory Management,
 especially for narcotics."** Agreed the shape first (count book / both Rx+BTC sides / register with
 WinRx+catalogue suggestions). **⚠ `main.js` changed → REBUILD REQUIRED.**

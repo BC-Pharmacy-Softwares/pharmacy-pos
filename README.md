@@ -4,7 +4,7 @@ A point-of-sale system for pharmacies. It rings up prescriptions and OTC product
 takes payments, keeps compliance records, tracks patient accounts, talks to WinRx and
 McKesson, and prints receipts, shelf tags, and reports — all from one Windows app.
 
-> **Version 2.1.3.** The installed version is shown on the login screen and at the
+> **Version 2.1.4.** The installed version is shown on the login screen and at the
 > top-right of Settings. Check it before reporting a problem.
 >
 > **Download the latest installer:**
@@ -21,16 +21,17 @@ McKesson, and prints receipts, shelf tags, and reports — all from one Windows 
 5. [Daily Use](#5-daily-use)
 6. [Taking Payments](#6-taking-payments)
 7. [Prescriptions & Controlled Items (BTC)](#7-prescriptions--controlled-items-btc)
-8. [Patient Accounts (Accounts Receivable)](#8-patient-accounts-accounts-receivable)
-9. [Refunds & Voids](#9-refunds--voids)
-10. [Shift Checklists (Opening & End of Day)](#10-shift-checklists-opening--end-of-day)
-11. [McKesson — Ordering & Receiving](#11-mckesson--ordering--receiving)
-12. [Reports & Automated Emails](#12-reports--automated-emails)
-13. [Shelf Tags & Name Tags](#13-shelf-tags--name-tags)
-14. [Backup & Data Security](#14-backup--data-security)
-15. [Updating the App](#15-updating-the-app)
-16. [Paths & Numbers Cheat-Sheet](#16-paths--numbers-cheat-sheet)
-17. [Troubleshooting](#17-troubleshooting)
+8. [Narcotic & Controlled Inventory](#8-narcotic--controlled-inventory)
+9. [Patient Accounts (Accounts Receivable)](#9-patient-accounts-accounts-receivable)
+10. [Refunds & Voids](#10-refunds--voids)
+11. [Shift Checklists (Opening & End of Day)](#11-shift-checklists-opening--end-of-day)
+12. [McKesson — Ordering & Receiving](#12-mckesson--ordering--receiving)
+13. [Reports & Automated Emails](#13-reports--automated-emails)
+14. [Shelf Tags & Name Tags](#14-shelf-tags--name-tags)
+15. [Backup & Data Security](#15-backup--data-security)
+16. [Updating the App](#16-updating-the-app)
+17. [Paths & Numbers Cheat-Sheet](#17-paths--numbers-cheat-sheet)
+18. [Troubleshooting](#18-troubleshooting)
 
 ---
 
@@ -334,7 +335,7 @@ fill in the server details, then enter your address and password and click **Sen
 1. Launch **Pharmacy POS** → log in with your PIN
 2. The Clover indicator (top bar) turns green when the terminal is ready
 3. Click **Shift** → open a shift and enter the opening cash float
-4. Complete the **Opening Checklist** when it appears (see section 10)
+4. Complete the **Opening Checklist** when it appears (see section 11)
 
 ### Ringing up a sale
 | Action | How |
@@ -435,7 +436,99 @@ CSV export, with a "Record Stock Received" option for accountability).
 
 ---
 
-## 8. Patient Accounts (Accounts Receivable)
+## 8. Narcotic & Controlled Inventory
+
+A perpetual count book for narcotic and controlled drugs: a running balance per drug, every
+movement recorded, and a physical count that is reconciled rather than overwritten. It is separate
+from ordinary stock on purpose — `Qty on hand` on a product card keeps working exactly as before,
+and nothing here touches it.
+
+Open it from the **💊 Narcotics** button on the POS screen.
+
+> **What this is and isn't.** The POS keeps the inventory record. It does not file anything with
+> Health Canada and it does not replace the narcotic binder or the dispense report you print from
+> WinRx — your opening and closing checklist still asks for those.
+
+### Getting started — the Drug Register
+
+**Nothing is counted until you say so.** A drug appears in the book because someone put it there,
+never because the app guessed. Go to **📜 Drug Register → + Add a drug** and enter the drug name,
+strength, unit (tablet, mL, patch…), DIN and class — **Narcotic**, **Controlled**,
+**Targeted (benzodiazepine)** or **Behind-the-counter (Sch. II)**.
+
+Two panels suggest what to add, and both are only suggestions:
+
+| Suggestion source | What it offers |
+|---|---|
+| **WinRx** | The drugs you have actually dispensed, most-dispensed first. This needs no knowledge of how WinRx flags a narcotic, which is why it is the main list. |
+| **McKesson catalogue** | Items the catalogue marks `C` (controlled) or `N` (narcotic, non-controlled). |
+
+Then give each drug its opening balance: **📦 Receive & Adjust → ＋ Received**, with the quantity
+you are holding today. Skip this and the book starts at zero, so the first dispense takes it
+negative.
+
+### Day to day — what posts itself
+
+| Event | Posts |
+|---|---|
+| Selling a registered controlled item at the till | **Sold at till**, quantity out |
+| Refunding one | Quantity back in |
+| Receiving a McKesson invoice line for one | **Received**, quantity in |
+| **🔄 WinRx Dispenses → import** | One **Dispensed (Rx)** entry per fill, and a reversal comes back in |
+
+The WinRx import is safe to run as often as you like — it is keyed on the fill, so running it twice
+cannot double-count. It also lists any drug you have dispensed that is **not** in the register,
+which is how you find gaps.
+
+Everything else you enter yourself on **📦 Receive & Adjust**: Received, Transfer in, Transfer out,
+Loss / theft, Breakage / spill, Expired / destroyed, Returned to supplier. Anything leaving
+the shelf without a patient behind it asks for a **reason and a pharmacist** — those are the entries
+an inspector looks at first.
+
+### Doing a physical count
+
+**📏 Physical Count** lists the registered drugs with an empty box for each.
+
+**The book figure is hidden while you type.** That is deliberate — a count you can already see the
+answer to is not a count. (There is a toggle on the page, and the printed count sheet leaves the
+quantity column blank for the same reason.)
+
+Enter what you physically have and save. Then:
+
+- **Count matches the book** — recorded, balance unchanged, drug marked counted today.
+- **Count differs** — the count is still recorded, and a **discrepancy** is raised. It does not
+  silently move the balance.
+
+A discrepancy is resolved on **⚖️ Reconciliation**, and it needs a reason and a pharmacist. Only
+then does the balance move, by a separate **Count adjustment** entry — so the count you took and the
+correction you made both stay visible afterwards. You can restrict who may do this to Admins in
+**Settings → Products & Checkout → Narcotic Inventory**, along with how often a count is due.
+
+> **A shortage you suspect is loss or theft is not a counting error.** File it as **Loss / theft**,
+> which is reportable to Health Canada within **10 days of discovery**. The POS records the
+> inventory movement; making the report is still yours to do.
+
+### Reading the book
+
+- **📊 On Hand** — every registered drug with its balance, when it was last counted, and anything
+  needing attention.
+- **📖 Register Page** — one drug's full history with a running balance, printable as the page you
+  file. A month page carries the opening balance forward.
+- **⚖️ Reconciliation** — opening, received, dispensed, returned, loss, adjusted and closing for a
+  date range, plus unresolved discrepancies and a loss/breakage/expiry list. Printable.
+
+Nothing is ever edited or deleted. A wrong entry is **voided** — it stays on the page, struck
+through, with who voided it and why.
+
+### If a balance goes negative
+
+A negative balance is always wrong: more has been recorded leaving than ever came in. It is flagged
+on **On Hand**. Usually it means an opening balance was never entered, or a WinRx import was run
+covering fills from before your first count. Add the missing receipt or opening balance.
+
+---
+
+## 9. Patient Accounts (Accounts Receivable)
 
 For patients who pick up now and pay later.
 
@@ -489,7 +582,7 @@ report as bad debt.
 
 ---
 
-## 9. Refunds & Voids
+## 10. Refunds & Voids
 
 **History** (top bar) → find the transaction:
 - **Void** — reverses a whole transaction (today's only, Admin). Does **not** touch the card terminal.
@@ -511,7 +604,7 @@ Cancelling on the terminal aborts the whole thing — no record is created, noth
 
 ---
 
-## 10. Shift Checklists (Opening & End of Day)
+## 11. Shift Checklists (Opening & End of Day)
 
 The checklists follow the **BC PODSA** regulatory form. Opening appears when you open a
 shift; End of Day appears when you close it.
@@ -537,7 +630,7 @@ Each completed checklist is saved as a PDF to your Shift Records folder and emai
 
 ---
 
-## 11. McKesson — Ordering & Receiving
+## 12. McKesson — Ordering & Receiving
 
 ### Catalog sync (get products)
 Settings → **Catalog Sync** → **Sync via SOAP API**. Pulls the latest products,
@@ -578,7 +671,7 @@ switched on in Settings → Taxes, so you can see what the till will actually ch
 
 ---
 
-## 12. Reports & Automated Emails
+## 13. Reports & Automated Emails
 
 **Reports** (top bar):
 
@@ -591,8 +684,8 @@ switched on in Settings → Taxes, so you can see what the till will actually ch
 | **Order Suggestions** | Reorder list + McKesson ordering/receiving |
 | **Shift Reports** | Per-shift totals, cash movements, expected vs counted |
 | **BTC / Controlled Log** | Legal dispensing log with running balance |
-| **Opening & Closing Logs** | Every opening/closing sign-off, days missing one, reprint (section 10) |
-| **Accounts Receivable** | Who owes what, aging, statements (section 8) |
+| **Opening & Closing Logs** | Every opening/closing sign-off, days missing one, reprint (section 11) |
+| **Accounts Receivable** | Who owes what, aging, statements (section 9) |
 | **Year-End (Accountant)** | AR aging, bad debt written off, inventory, sales & tax |
 
 Each has date filters, **Print**, **Export CSV**, and **Email** options.
@@ -608,7 +701,7 @@ Each has date filters, **Print**, **Export CSV**, and **Email** options.
 
 ---
 
-## 13. Shelf Tags & Name Tags
+## 14. Shelf Tags & Name Tags
 
 ### Shelf price tags
 Settings → **Shelf Tags**:
@@ -627,7 +720,7 @@ licence number. Badges print one per page, thermal-style, in your Brand Kit colo
 
 ---
 
-## 14. Backup & Data Security
+## 15. Backup & Data Security
 
 ### Encryption at rest
 The database is **AES-encrypted** on disk. That protects a stolen laptop, backup drive, or
@@ -655,7 +748,7 @@ Settings → **Folders & Backup → Backup & Restore**:
 
 ---
 
-## 15. Updating the App
+## 16. Updating the App
 
 Settings → **About & Updates** shows the installed version and a **Check for Updates** button.
 
@@ -677,7 +770,7 @@ that's not an error.
 
 ---
 
-## 16. Paths & Numbers Cheat-Sheet
+## 17. Paths & Numbers Cheat-Sheet
 
 Keep these handy when setting up a pharmacy:
 
@@ -700,7 +793,7 @@ Keep these handy when setting up a pharmacy:
 
 ---
 
-## 17. Troubleshooting
+## 18. Troubleshooting
 
 ### App shows a white/blank screen
 Press **Ctrl + Shift + R** to reload. If it persists, press **Ctrl + Shift + I** →
@@ -800,4 +893,4 @@ Copy it from the old account to the new one.
 
 ---
 
-*Pharmacy POS — User & Setup Guide · v2.1.3*
+*Pharmacy POS — User & Setup Guide · v2.1.4*
