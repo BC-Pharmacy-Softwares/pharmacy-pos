@@ -5156,7 +5156,8 @@ class SettingsScreen {
           A fax is <strong>copied into WinRx's fax folder</strong>, and nothing else. WinMail watches
           that folder and lists it itself on <em>Refresh</em>, so one fax becomes
           <strong>one entry</strong>. The arriving file is copied &mdash; never moved, renamed or
-          deleted. <strong>No patient is asked for</strong>: assign it in WinMail, where the fax is.
+          deleted. <strong>No patient is asked for</strong> &mdash; ERX cannot hold
+          a fax on this WinRx, so assign it in WinMail, where the fax is.
         </p>
 
         <div class="fd-row" style="margin-bottom:14px;">
@@ -5190,6 +5191,12 @@ class SettingsScreen {
           <button class="btn btn-outline" id="fax-sched-off">Turn off</button>
         </div>
         <div id="fax-sched-status" style="font-size:13px;min-height:18px;"></div>
+        <details id="fax-sched-runs" style="margin-top:6px;" open>
+          <summary style="cursor:pointer;font-size:12px;color:var(--text-muted);">
+            What the last runs did</summary>
+          <pre id="fax-sched-log" style="font-size:11px;white-space:pre-wrap;max-height:180px;
+               overflow:auto;background:var(--surface);padding:8px;border-radius:6px;margin:6px 0 0;"></pre>
+        </details>
         <details style="margin-top:6px;">
           <summary style="cursor:pointer;font-size:12px;color:var(--text-muted);">
             The command this runs</summary>
@@ -5232,14 +5239,7 @@ class SettingsScreen {
         <details>
           <summary style="cursor:pointer;font-weight:600;">Advanced &amp; diagnostics</summary>
 
-          <p class="text-muted" style="font-size:13px;max-width:760px;margin-top:10px;">
-            Before 2.1.13 the POS wrote an inbox row as well, and WinMail added its own for the same
-            file, so the same fax appeared twice. ERX cannot hold a fax on this WinRx (checked
-            2026-11-29 &mdash; its columns are a prescription, with nowhere to put a PDF), which is
-            why the patient is assigned in WinMail instead.
-          </p>
-
-          <div class="form-group">
+          <div class="form-group" style="margin-top:12px;">
             <label>Fax inbox table
               <span style="font-weight:400;color:var(--text-muted);">(leave blank to detect automatically)</span></label>
             <input type="text" id="fax-table" value="${esc(faxTable)}" placeholder="WINMAIL_RECEIVED" />
@@ -5252,16 +5252,10 @@ class SettingsScreen {
             </label>
             <small class="text-muted" id="fax-write-row-status"></small>
             <div class="fd-what" style="margin-top:4px;max-width:760px;">
-              <strong>Leave this off on this pharmacy's system.</strong> WinMail here watches its fax
-              folder and writes its own inbox row, and when the POS wrote one as well the fax appeared
-              <strong>twice</strong> &mdash; and the POS's entry was the <strong>blank</strong> one,
-              which is the fault 2.1.13 fixed. Switching it on is expected to bring that back.
-              <br /><br />
-              It is here for a <em>different</em> install, one whose WinMail does not import its fax
-              folder: there, a fax copied in never appears at all, even after Refresh, and the POS
-              writing the row is the only way. If you turn it on, send one fax and look at WinMail
-              before trusting it &mdash; and the POS then writes into the WinRx database, which is how
-              the Fax Inbox tab was brought down in 2.1.10.
+              <strong>Leave this off here.</strong> WinMail on this system imports its own fax folder,
+              so a row from the POS as well means the fax is listed <strong>twice</strong>, the POS's
+              entry being the blank one. Turn it on only where a fax copied into the folder never
+              appears in WinMail at all &mdash; the POS then writes into the WinRx database.
             </div>
           </div>
 
@@ -5324,6 +5318,18 @@ class SettingsScreen {
       return r;
     };
 
+    /* A scheduled task that copies nothing looks exactly like one that never
+       ran, so the script writes a line per run and this is where it is read. */
+    const showRunLog = async () => {
+      const box = content.querySelector('#fax-sched-log');
+      if (!box || !window.electronAPI || !window.electronAPI.faxSchedule) return;
+      const r = await window.electronAPI.faxSchedule({ action: 'log' });
+      box.textContent = (r && r.lines && r.lines.length)
+        ? r.lines.join('\n')
+        : 'Nothing yet. The schedule writes a line every time it runs, saying what it copied ' +
+          'or why it stopped.';
+    };
+
     const refreshSched = async () => {
       const r = await sched('status');
       if (!r) return;
@@ -5359,7 +5365,8 @@ class SettingsScreen {
       if (!r) return;
       if (!r.ok) { schedSay(`&#9888; ${esc(r.error || 'Could not run the task — is it switched on?')}`, 'var(--danger)'); return; }
       schedSay('&#10003; Started. Press <em>Refresh</em> in WinMail in a moment.', 'var(--success)');
-      setTimeout(renderList, 2500);   // the copies land a second or two later
+      // The copies land a second or two later, and so does the run's log line.
+      setTimeout(() => { renderList(); showRunLog(); }, 3000);
     });
 
     content.querySelector('#fax-sched-off').addEventListener('click', async () => {
@@ -5603,6 +5610,7 @@ class SettingsScreen {
     renderList();           // show what is waiting without being asked
     renderHistory();
     refreshSched();         // and say whether Windows is already doing it
+    showRunLog();
 
   }
 

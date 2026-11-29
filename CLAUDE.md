@@ -48,7 +48,7 @@ is a Mac (this repo). **Claude cannot run the app** — the user tests on Window
 - **Must stay in sync with** `electron-app/package.json` `"version"` (that names the installer `.exe`).
 - Shown in-app on the **login screen** and **Settings top-right**.
 - Scheme: `MAJOR.MINOR.PATCH`. Most builds = PATCH bump.
-- **Current version: 2.1.16**
+- **Current version: 2.1.17**
 - When making a build, bump both files and note it in the Work Log below.
 
 ---
@@ -321,7 +321,46 @@ pharmacy-pos/
 
 ## Work Log (newest first — append new entries here)
 
-### 2.1.16 — (current)
+### 2.1.17 — (current)
+**Reported: "scheduler is popping up but not pushing faxes", then "i think pushing worked, but do
+check if any bugs, it was slow", and "no need to tell trivia".** ⚠ `main.js` changed →
+**REBUILD REQUIRED.**
+
+- **The real fault was that a run could not be seen.** The script `exit 1`'d on an unreachable
+  folder and said nothing, so a task that ran and copied nothing looked exactly like a task that
+  never ran. Every run now writes a line to **`fax-schedule.log`** in userData — what it copied,
+  what it skipped as already sent, what failed and why, or which folder it could not reach — and
+  the page shows the last 40 lines under **What the last runs did**, refreshed on load and after
+  *Send waiting faxes now* (new `log` action on the IPC; it reads only, and works off Windows too).
+  This is the 1.4.12 lesson applied up front: the log goes in before the guessing.
+- **Mapped drives are the likeliest reason a run copies nothing.** Both folders here are on
+  **`Z:`**, and **a scheduled task does not inherit Explorer's drive mappings** — `Z:\…` can be
+  missing for the task while working perfectly for the person at the PC. The script now translates
+  an unreachable drive letter back to the share it points at (`HKCU:\Network\<letter>` →
+  `RemotePath`) and says in the log which path it used. If that fails it stops with a named reason
+  instead of silently.
+- **A failed copy no longer ends the run.** `Copy-Item` is `-ErrorAction Stop` inside a try/catch,
+  so one locked or half-written fax is logged and the rest still go.
+- **"it was slow."** Most of it is unavoidable — PowerShell starts cold every run, and the first
+  run copies the whole backlog over SMB. One real waste was mine: the log trimmer ran
+  `Test-Path` + `Get-Item` **per line**, and a backlog writes a line per fax. It now trims once at
+  the start of the run. Nothing else in the loop touches the network more than once per file.
+- **"no need to tell trivia" — the Advanced section is cut back.** The paragraph retelling what
+  2.1.13 fixed and when ERX was checked is gone (it was duplicating the page header anyway), and
+  the escape hatch's help drops from eleven lines to four: leave it off here, it lists the fax
+  twice with the POS's entry blank, turn it on only where a copied fax never appears in WinMail at
+  all. The operational facts stayed; the dates and version numbers went.
+- **Tests — `tests/fax-inbox.test.js` 227** (was 226): an unreachable folder is reported by name
+  rather than skipped, both STOP paths exit, the drive letter is resolved through
+  `HKCU:\Network`, a failed copy is caught and the loop continues, the run log is written and read
+  back through the IPC, and the trimmed page still carries every fact a user acts on. All 14
+  suites green.
+- **First thing to do on the till:** press *Send waiting faxes now*, then read **What the last runs
+  did**. It will say either what it copied or exactly which folder it could not reach — and if it
+  names a `\\server\share` path, the mapped-drive trap is what was wrong.
+- `?v=`: `version.js`(46), `settings.js`(80).
+
+### 2.1.16
 **Reported from the floor: "when schedule is working, powershell pops up on the screen."**
 ⚠ `main.js` changed → **REBUILD REQUIRED.**
 

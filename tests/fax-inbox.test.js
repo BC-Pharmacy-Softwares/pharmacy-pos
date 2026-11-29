@@ -450,9 +450,10 @@ const SCHEMA = {
     }
     check('the PHN box is no longer marked required',
       !/placeholder="required"/.test(settings));
-    check('the page says one fax becomes one entry, and why it used to be two',
-      /one fax becomes\s*\n?\s*<strong>one entry<\/strong>/.test(settings) &&
-      /the same fax\s*\n?\s*appeared twice/.test(settings));
+    check('the page says one fax becomes one entry',
+      /one fax becomes\s*\n?\s*<strong>one entry<\/strong>/.test(settings));
+    check('and that the arriving file is only ever copied',
+      /copied\s*&mdash;\s*never moved, renamed or\s*\n?\s*deleted/.test(settings));
 
     check('Send no longer refuses with no PHN', !/Enter the patient\\'s PHN first/.test(settings));
     check('the result names the inbox it went to',
@@ -551,7 +552,8 @@ const SCHEMA = {
       /XDRUG/.test(doc) && /XSIG/.test(doc) && /XREFILLS/.test(doc) &&
       /NO filename, path, image or blob column/i.test(doc));
     check('the page says a patient is not asked for, and why',
-      /No patient is asked for/.test(settings) && /ERX cannot hold a fax on this WinRx/.test(settings));
+      /No patient is asked for/.test(settings) &&
+      /ERX cannot hold\s*\n?\s*a fax on this WinRx/.test(settings));
     check('the waiting list has no PHN box left',
       !/data-phn=/.test(settings) && !/data-dest=/.test(settings));
     check('and no patient lookup runs from it',
@@ -607,10 +609,10 @@ const SCHEMA = {
     /* The owner chose to keep the escape hatch, so its label has to carry what
        we actually saw here: switching it on brings the duplicate back. */
     check('the hatch says plainly what happens if it is switched on here',
-      /appeared\s*\n?\s*<strong>twice<\/strong>/.test(settings) &&
-      /expected to bring that back/.test(settings));
+      /listed <strong>twice<\/strong>/.test(settings) &&
+      /the POS's\s*\n?\s*entry being the blank one/.test(settings));
     check('and says what it is actually for',
-      /a <em>different<\/em> install, one whose WinMail does not import its fax/.test(settings));
+      /only where a fax copied into the folder never\s*\n?\s*appears in WinMail/.test(settings));
     check('saving it on warns rather than just confirming',
       /expected to list the fax twice/.test(settings));
   }
@@ -680,8 +682,9 @@ const SCHEMA = {
                                              mainSrc.indexOf('expressApp.use(SQL_ROUTES'))));
     check('it copies only fax-shaped files',
       /pdf\|tif\|tiff\|png\|jpg\|jpeg/.test(sch));
-    check('it gives up quietly if either folder has gone',
-      /Test-Path -LiteralPath \$Src[\s\S]{0,80}exit 1/.test(sch));
+    check('a folder it cannot reach is reported, not silently skipped',
+      /STOP - the incoming fax folder is not reachable[\s\S]{0,60}exit 1/.test(sch) &&
+      /STOP - the WinRx fax folder is not reachable[\s\S]{0,60}exit 1/.test(sch));
 
     // Controlled from in the app — the owner's second message.
     check('status, create, run and remove are all available',

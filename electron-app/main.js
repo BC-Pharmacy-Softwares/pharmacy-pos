@@ -817,6 +817,11 @@ function registerIpcHandlers() {
     `schtasks /Create /F /SC MINUTE /MO ${every} /TN "${FAX_TASK}" ` +
     `/TR "${faxTaskRun().replace(/"/g, '\\"')}"`;
 
+  /* The run log. A scheduled task that does nothing looks identical to one
+     that is not running at all, so the script says what it did and why on
+     every run — this is the only window into it once the console is hidden. */
+  const faxRunLogPath = () => path.join(app.getPath('userData'), 'fax-schedule.log');
+
   const faxScript = (src, dst, log) => [
     '# Written by Pharmacy POS - Settings > WinRx Inbound Fax.',
     '# Copies new faxes into WinRx\'s fax folder. WinMail lists them itself on',
@@ -824,17 +829,63 @@ function registerIpcHandlers() {
     `$Src = ${psStr(src)}`,
     `$Dst = ${psStr(dst)}`,
     `$Log = ${psStr(log)}`,
-    'if (-not (Test-Path -LiteralPath $Src) -or -not (Test-Path -LiteralPath $Dst)) { exit 1 }',
+    `$Run = ${psStr(faxRunLogPath())}`,
+    '',
+    'function Say($m) {',
+    '  try {',
+    "    Add-Content -LiteralPath $Run -Value ((Get-Date).ToString('yyyy-MM-dd HH:mm:ss') + '  ' + $m)",
+    '  } catch { }',
+    '}',
+    '# Trimmed once per run, not once per line: a backlog can be hundreds of',
+    '# copies and each one writes a line.',
+    'try {',
+    '  if ((Test-Path -LiteralPath $Run) -and ((Get-Item -LiteralPath $Run).Length -gt 262144)) {',
+    '    Set-Content -LiteralPath $Run -Value (Get-Content -LiteralPath $Run -Tail 200)',
+    '  }',
+    '} catch { }',
+    '',
+    '# A scheduled task does not inherit Explorer\'s drive mappings, so Z:\\... can',
+    '# be missing even though it works for the person sitting at the PC. The',
+    '# letter is translated back to the share it points at before giving up.',
+    'function Reachable($p) {',
+    "  if (Test-Path -LiteralPath $p) { return $p }",
+    "  if ($p -match '^([A-Za-z]):(\\\\.*)$') {",
+    '    try {',
+    "      $unc = (Get-ItemProperty -Path ('HKCU:\\Network\\' + $Matches[1]) -Name RemotePath -ErrorAction Stop).RemotePath",
+    '      if ($unc) {',
+    '        $alt = $unc.TrimEnd(\'\\\') + $Matches[2]',
+    "        if (Test-Path -LiteralPath $alt) { Say ('using ' + $alt + ' for ' + $p); return $alt }",
+    '      }',
+    '    } catch { }',
+    '  }',
+    '  return $null',
+    '}',
+    '',
+    '$Src = Reachable $Src',
+    "if (-not $Src) { Say 'STOP - the incoming fax folder is not reachable from the scheduled task'; exit 1 }",
+    '$Dst = Reachable $Dst',
+    "if (-not $Dst) { Say 'STOP - the WinRx fax folder is not reachable from the scheduled task'; exit 1 }",
+    '',
     '$seen = @{}',
     'if (Test-Path -LiteralPath $Log) { foreach ($l in Get-Content -LiteralPath $Log) { if ($l) { $seen[$l] = 1 } } }',
+    '$copied = 0; $already = 0; $failed = 0',
     'foreach ($f in Get-ChildItem -LiteralPath $Src -File) {',
     "  if ($f.Extension -notmatch '^\\.(pdf|tif|tiff|png|jpg|jpeg)$') { continue }",
     "  $key = $f.Name + '|' + $f.Length",
-    '  if ($seen.ContainsKey($key)) { continue }',
+    '  if ($seen.ContainsKey($key)) { $already++; continue }',
     "  $name = 'POSFAX' + (Get-Date).ToString('yyyyMMddHHmmss') + '_' + ($f.Name -replace '[^a-zA-Z0-9._\\-]', '_')",
-    '  Copy-Item -LiteralPath $f.FullName -Destination (Join-Path $Dst $name)',
-    '  Add-Content -LiteralPath $Log -Value $key',
+    '  try {',
+    '    Copy-Item -LiteralPath $f.FullName -Destination (Join-Path $Dst $name) -ErrorAction Stop',
+    '    Add-Content -LiteralPath $Log -Value $key',
+    '    $copied++',
+    "    Say ('copied ' + $f.Name + ' -> ' + $name)",
+    '  } catch {',
+    '    # One unreadable fax must not stop the rest of the run.',
+    '    $failed++',
+    "    Say ('FAILED ' + $f.Name + ' - ' + $_.Exception.Message)",
+    '  }',
     '}',
+    "Say ('run finished - ' + $copied + ' copied, ' + $already + ' already sent, ' + $failed + ' failed')",
     '',
   ].join('\r\n');
 
@@ -848,6 +899,16 @@ function registerIpcHandlers() {
   ipcMain.handle('fax-schedule', async (_, { action, srcFolder, destFolder, minutes } = {}) => {
     const every   = Math.min(Math.max(parseInt(minutes, 10) || 5, 1), 1440);
     const command = faxTaskCommand(every);
+
+    // What the last runs did. Readable anywhere, because a log is the only
+    // way to tell a task that ran and copied nothing from one that never ran.
+    if (action === 'log') {
+      try {
+        const txt = await fs.promises.readFile(faxRunLogPath(), 'utf8');
+        return { ok: true, lines: txt.split(/\r?\n/).filter(Boolean).slice(-40), path: faxRunLogPath() };
+      } catch (_) { return { ok: true, lines: [], path: faxRunLogPath() }; }
+    }
+
     if (process.platform !== 'win32') {
       return { ok: false, unsupported: true, command,
                error: 'Scheduling needs Windows — Task Scheduler is what repeats the job.' };
