@@ -5567,8 +5567,7 @@ class SettingsScreen {
       return (r && r.lines ? r.lines : []).reduce((out, line) => {
         const m = line.match(/^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})\s+copied (.+?) -> (.+)$/);
         if (m) out.push({ pushed_at: m[1].replace(' ', 'T'), source_name: m[2],
-                          stored_name: m[3], winrx_table: 'WinRx fax inbox',
-                          staff_name: 'Windows schedule' });
+                          stored_name: m[3], staff_name: 'Windows schedule' });
         return out;
       }, []);
     };
@@ -5591,8 +5590,6 @@ class SettingsScreen {
           <thead><tr>
             <th style="text-align:left;padding:4px 6px;">When</th>
             <th style="text-align:left;padding:4px 6px;">Fax that arrived</th>
-            <th style="text-align:left;padding:4px 6px;">Patient</th>
-            <th style="text-align:left;padding:4px 6px;">Inbox</th>
             <th style="text-align:left;padding:4px 6px;">Filed in WinRx as</th>
             <th style="text-align:left;padding:4px 6px;">By</th>
           </tr></thead>
@@ -5601,8 +5598,6 @@ class SettingsScreen {
               <td style="padding:4px 6px;white-space:nowrap;">${esc(when(r.pushed_at))}</td>
               <td style="padding:4px 6px;max-width:220px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;"
                   title="${esc(r.source_path || r.source_name)}">${esc(r.source_name)}</td>
-              <td style="padding:4px 6px;white-space:nowrap;">${esc(r.patient_label || r.phn || 'not assigned')}</td>
-              <td style="padding:4px 6px;white-space:nowrap;">${esc(r.winrx_table || '—')}</td>
               <td style="padding:4px 6px;max-width:240px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;"
                   title="${esc(r.stored_name || '')}">${esc(r.stored_name || '—')}</td>
               <td style="padding:4px 6px;white-space:nowrap;">${esc(r.staff_name || '—')}</td>

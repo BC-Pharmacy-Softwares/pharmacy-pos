@@ -4,7 +4,7 @@ A point-of-sale system for pharmacies. It rings up prescriptions and OTC product
 takes payments, keeps compliance records, tracks patient accounts, talks to WinRx and
 McKesson, and prints receipts, shelf tags, and reports — all from one Windows app.
 
-> **Version 2.1.21.** The installed version is shown on the login screen and at the
+> **Version 2.1.22.** The installed version is shown on the login screen and at the
 > top-right of Settings. Check it before reporting a problem.
 >
 > **Download the latest installer:**
@@ -26,12 +26,13 @@ McKesson, and prints receipts, shelf tags, and reports — all from one Windows 
 10. [Refunds & Voids](#10-refunds--voids)
 11. [Shift Checklists (Opening & End of Day)](#11-shift-checklists-opening--end-of-day)
 12. [McKesson — Ordering & Receiving](#12-mckesson--ordering--receiving)
-13. [Reports & Automated Emails](#13-reports--automated-emails)
-14. [Shelf Tags & Name Tags](#14-shelf-tags--name-tags)
-15. [Backup & Data Security](#15-backup--data-security)
-16. [Updating the App](#16-updating-the-app)
-17. [Paths & Numbers Cheat-Sheet](#17-paths--numbers-cheat-sheet)
-18. [Troubleshooting](#18-troubleshooting)
+13. [Inbound Faxes → WinRx](#13-inbound-faxes--winrx)
+14. [Reports & Automated Emails](#14-reports--automated-emails)
+15. [Shelf Tags & Name Tags](#15-shelf-tags--name-tags)
+16. [Backup & Data Security](#16-backup--data-security)
+17. [Updating the App](#17-updating-the-app)
+18. [Paths & Numbers Cheat-Sheet](#18-paths--numbers-cheat-sheet)
+19. [Troubleshooting](#19-troubleshooting)
 
 ---
 
@@ -45,7 +46,7 @@ McKesson, and prints receipts, shelf tags, and reports — all from one Windows 
 | **Accounts** | Tracks what each patient owes vs. paid, with statements, aging, and write-offs |
 | **Compliance** | Pharmacist sign-off + counselling, BTC/controlled logging, PODSA opening & closing checklists |
 | **Inventory** | Auto-deducts stock on each sale, low-stock alerts, receive stock |
-| **WinRx** | Looks up patients & Rx, attaches the pick-up receipt PDF to the patient's documents |
+| **WinRx** | Looks up patients & Rx, attaches the pick-up receipt PDF to the patient's documents, copies arriving faxes into WinMail's fax inbox |
 | **McKesson** | Catalog sync, order upload, invoice download & auto-receive |
 | **Reports** | Sales, tax, methods, products, shifts, BTC log, accounts receivable, year-end — printable, emailed, CSV |
 | **Printing** | 80mm receipts, A5 pick-up confirmations, shelf price tags, staff name badges |
@@ -265,6 +266,8 @@ or OneDrive) or the POS isn't allowed to save there. **📂 Open** shows it in F
 | PDF Receipt | The folder WinRx opens patient documents from. Each Rx pick-up receipt is written here and attached to the patient. | `D:\WinRX\pdf` |
 | BTC / Schedule II Records | One PDF per BTC / controlled sale | `C:\Pharmacy Records\BTC` |
 | Opening & Closing Sign-offs | `OPEN_…` / `CLOSE_…` checklist PDFs | `C:\Pharmacy Records\Shift` |
+| Incoming Faxes | Where your fax service drops arriving faxes. **Read only** — the POS copies out of it and never moves, renames or deletes anything (see section 13) | `C:\Faxes\Inbox` |
+| WinRx Fax Inbox | The folder WinRx reads its faxes from. Blank means faxes are **not** pushed into WinRx | `D:\WinRX\fax` |
 | Nightly Backup *(Admin)* | Daily database backup (schedule: Backup & Restore) | `D:\PharmacyBackups` |
 
 Each folder must already exist. PDFs are written **directly into it** — no subfolders.
@@ -671,7 +674,93 @@ switched on in Settings → Taxes, so you can see what the till will actually ch
 
 ---
 
-## 13. Reports & Automated Emails
+## 13. Inbound Faxes → WinRx
+
+*Desktop app only.* Faxes already arrive on this PC from your fax service. This copies them
+into the folder WinRx reads, so they appear in **WinMail's Fax Inbox** without anyone dragging
+files about.
+
+**The POS hands over the file and nothing else.** WinMail watches its own fax folder and writes
+its own inbox entry the next time you press **Refresh** there. The POS does not write that
+entry — when it did, the same fax was listed **twice**, and the POS's copy was the blank one
+that wouldn't open.
+
+Your fax is **copied, never moved**: it stays in the incoming folder exactly as it arrived.
+
+### Setting it up
+1. **Settings → Folders & Backup → Save Folders** — set **Incoming Faxes** (where your fax
+   service saves arrivals) and **WinRx Fax Inbox** (the folder WinRx reads, e.g. `D:\WinRX\fax`).
+   Leave the WinRx folder blank and nothing is ever pushed.
+2. **Settings → WinRx & McKesson → WinRx Inbound Fax** — where faxes are sent and the schedule
+   is switched on.
+
+> Not sure which folder WinRx reads? **Advanced & diagnostics → 🔍 Check WinRx fax inbox** reads
+> the entries already in WinRx and lists the folders they point at. It only reads — nothing is
+> written, and it works with a read-only SQL login.
+
+### Sending a fax by hand
+**WinRx Inbound Fax → Faxes waiting on this PC** lists the PDFs and TIFFs sitting in your
+incoming folder, newest first. The **In WinRx** column shows ✓ with the date if it has already
+gone across, **✓ by the schedule** if Windows sent it, or *Not pushed*.
+
+Press **Send to WinRx**, then press **Refresh in WinMail** — the fax is listed there, once.
+**Assign the patient in WinMail.**
+
+- **Test only** reports what would happen and writes nothing.
+- Sending a fax that has already gone asks first: a second copy is a second entry in WinMail.
+
+### Sending them automatically
+**Send new faxes automatically** registers a **Windows scheduled task**, so faxes keep going
+across even when the POS is closed. You never need to open Task Scheduler.
+
+| Button | What it does |
+|--------|--------------|
+| **Turn on** | creates (or replaces) the task at the interval you set — 5 minutes by default |
+| **Send waiting faxes now** | runs it immediately |
+| **Turn off** | deletes the task |
+
+Nothing appears on screen while it runs — no PowerShell window. **What the last runs did** shows
+the recent run log: what was copied, what was skipped as already sent, and what failed and why.
+
+> **If a run copies nothing, read that log first.** A scheduled task does **not** inherit your
+> mapped drives, so a `Z:\…` folder can be missing for the task while working perfectly for you
+> at the PC. The task translates the drive letter back to its `\\server\share` and logs which
+> path it used — a `\\server\…` path in the log is the sign that this was the problem.
+
+A fax is never sent twice, whichever way it went: the button and the schedule share one record
+of what has already gone across.
+
+### Pushed into WinRx
+The table at the bottom of the page lists everything that has gone across from this PC, newest
+first — sent by hand, or copied by the schedule (shown as **Windows schedule**). WinRx's own
+entry knows the file it ended up with, not the file that arrived, so this is the only place that
+connects the two.
+
+**Clear this log** empties the POS's own entries only. Nothing is removed from WinRx and no fax
+is un-filed — but you lose the ✓ marks, so a fax that has already gone will no longer warn you
+before it goes again.
+
+### Why it never asks who the fax is for
+It cannot know — a fax arrives as an image, with a name on it at best. The patient is assigned in
+**WinMail**, where the fax already is. WinRx's e-prescribing inbox (`ERX`) cannot hold a fax
+either: every one of its columns is structured prescription data and there is nowhere to put a
+file. A faxed prescription is worked the other way round — the image lands in the fax inbox and a
+person creates the ERX entry from it.
+
+### If something's wrong
+
+| What you see | What it means |
+|--------------|---------------|
+| "No incoming fax folder set" | set **Incoming Faxes** in Save Folders |
+| "No WinRx fax folder set — nothing was sent" | set **WinRx Fax Inbox** in Save Folders |
+| Sent fine, but nothing in WinMail | wrong WinRx folder — confirm it with **Check WinRx fax inbox**, and press **Refresh** in WinMail |
+| The same fax listed twice in WinMail | **Write the fax inbox row myself** is switched on. Leave it **off** here |
+| The schedule runs but copies nothing | read **What the last runs did** — most often a mapped drive (above) |
+| **Turn on** is refused | Windows policy blocked `schtasks`. The exact command is printed under *The command this runs* — paste it into a Command Prompt |
+
+---
+
+## 14. Reports & Automated Emails
 
 **Reports** (top bar):
 
@@ -701,7 +790,7 @@ Each has date filters, **Print**, **Export CSV**, and **Email** options.
 
 ---
 
-## 14. Shelf Tags & Name Tags
+## 15. Shelf Tags & Name Tags
 
 ### Shelf price tags
 Settings → **Shelf Tags**:
@@ -720,7 +809,7 @@ licence number. Badges print one per page, thermal-style, in your Brand Kit colo
 
 ---
 
-## 15. Backup & Data Security
+## 16. Backup & Data Security
 
 ### Encryption at rest
 The database is **AES-encrypted** on disk. That protects a stolen laptop, backup drive, or
@@ -748,7 +837,7 @@ Settings → **Folders & Backup → Backup & Restore**:
 
 ---
 
-## 16. Updating the App
+## 17. Updating the App
 
 Settings → **About & Updates** shows the installed version and a **Check for Updates** button.
 
@@ -770,7 +859,7 @@ that's not an error.
 
 ---
 
-## 17. Paths & Numbers Cheat-Sheet
+## 18. Paths & Numbers Cheat-Sheet
 
 Keep these handy when setting up a pharmacy:
 
@@ -786,6 +875,8 @@ Keep these handy when setting up a pharmacy:
 | PDF Receipt | the folder WinRx opens patient documents from | Settings → Folders & Backup → Save Folders |
 | BTC records folder | any folder you create | Settings → Folders & Backup → Save Folders |
 | Sign-off (shift records) folder | any folder you create | Settings → Folders & Backup → Save Folders |
+| Incoming fax folder | where your fax service saves arriving faxes | Settings → Folders & Backup → Save Folders |
+| WinRx fax inbox folder | the folder WinMail lists faxes from | Settings → Folders & Backup → Save Folders |
 | Sign-off email recipients | who should receive them | Settings → Email & Reports |
 | Nightly backup folder | OneDrive / network / encrypted drive | Settings → Folders & Backup → Save Folders |
 | Thermal printer | Windows installed printer | Settings → Printing → Receipt Printer |
@@ -793,7 +884,7 @@ Keep these handy when setting up a pharmacy:
 
 ---
 
-## 18. Troubleshooting
+## 19. Troubleshooting
 
 ### App shows a white/blank screen
 Press **Ctrl + Shift + R** to reload. If it persists, press **Ctrl + Shift + I** →
@@ -893,4 +984,4 @@ Copy it from the old account to the new one.
 
 ---
 
-*Pharmacy POS — User & Setup Guide · v2.1.21*
+*Pharmacy POS — User & Setup Guide · v2.1.22*

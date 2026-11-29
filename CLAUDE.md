@@ -48,7 +48,7 @@ is a Mac (this repo). **Claude cannot run the app** — the user tests on Window
 - **Must stay in sync with** `electron-app/package.json` `"version"` (that names the installer `.exe`).
 - Shown in-app on the **login screen** and **Settings top-right**.
 - Scheme: `MAJOR.MINOR.PATCH`. Most builds = PATCH bump.
-- **Current version: 2.1.21**
+- **Current version: 2.1.22**
 - When making a build, bump both files and note it in the Work Log below.
 
 ---
@@ -321,7 +321,51 @@ pharmacy-pos/
 
 ## Work Log (newest first — append new entries here)
 
-### 2.1.21 — (current)
+### 2.1.22 — (current)
+**Asked, after a walk-through of how the inbound fax flow is built: write the README section it
+never had, and drop the two dead columns from *Pushed into WinRx*.**
+No `main.js`/`preload.js` change, but rebuild so `resources/app/` keeps up.
+
+- **README §13 "Inbound Faxes → WinRx" written.** The feature shipped in **2.1.2** and the user
+  guide has said nothing about it for nineteen releases — 2.1.12 noted the gap and it stayed open.
+  The only hit for "fax" in the whole guide was the pharmacy's own fax number field, so the one
+  thing a new install has to know (set two folders, press Refresh in WinMail, assign the patient
+  there) existed only in this file and in the code. New section sits after §12 (McKesson) and
+  §§13–18 renumber to 14–19 — TOC, anchors and the four in-prose "see section N" references all
+  checked; those four point at §6, §9 and §11, so none of them moved.
+  Covers: the file-only handover and why WinMail writes the row (2.1.13); both folders and that a
+  blank WinRx folder means nothing is pushed; the waiting list and its ✓ / ✓ by the schedule
+  marks; the Windows schedule's three buttons, the silent run and the run log; **the mapped-drive
+  trap**, because a task copying nothing is the likeliest fault on this install (both folders are
+  on `Z:`); the merged history and what Clear really clears; why no patient is asked for, ERX
+  included; and a six-row "if something's wrong" table ending in the printed `schtasks` fallback.
+- **Two tables in the guide were also stale, and are now true.** §4f Save Folders claims to list
+  every folder the POS uses and was missing both fax folders — the incoming one marked **read
+  only**, as the code has it. The §18 cheat-sheet gains the same two rows, and §1's WinRx line now
+  mentions faxes.
+- **The history table loses Patient and Inbox.** Both were constants: nothing has collected a PHN
+  since **2.1.13** removed the box (the patient is assigned in WinMail, where the fax is), so
+  Patient read *not assigned* on every row, and with one destination Inbox read *WinRx fax inbox*
+  on every row. 2.1.14's entry says those two columns were dropped; they were not — only the
+  waiting list's were. The remaining four are When · Fax that arrived · Filed in WinRx as · By.
+  `fax_pushes` keeps its `phn` / `patient_label` / `winrx_table` columns — a record already
+  written is not rewritten to match a screen — but `scheduledPushes` no longer invents a
+  `winrx_table` for a column that is gone.
+- **Tests — `tests/fax-inbox.test.js` 239** (was 235). The column check is now made against a
+  slice of `renderHistory` rather than the whole 5k-line file, where "Patient" and "Inbox" appear
+  for unrelated reasons; the positive assertion (the three remaining headers, in order) is what
+  stops an empty slice passing the negative one — the 2.1.20 failure mode. Three new assertions
+  pin the guide itself, and all three were **run against the pre-edit README and fail on it**, so
+  they test what they claim rather than passing for free.
+- **Written beside another session's release.** 2.1.21 was being committed in this checkout while
+  this was written (gotcha 18). Nothing was staged with `-A`, every edit was an exact-anchor
+  replacement that refuses to apply unless it matches exactly once, and 2.1.21's own changes to
+  `README.md`, `index.html` and `settings.js` were verified intact afterwards.
+- **Nothing here has been seen on Windows** — it is one table column change and documentation.
+  The guide's claims were read off the code, not off a run.
+- `?v=`: `version.js`(51), `settings.js`(84).
+
+### 2.1.21
 **Asked: rename "WinRx Patient Documents" to **"PDF Receipt"**, and "we can delete this path" —
 the WinRx Document Inbox, whose help said a barcoded PDF is dropped there and WinRx attaches it.**
 No `main.js`/`preload.js` change, but rebuild so `resources/app/` keeps up.

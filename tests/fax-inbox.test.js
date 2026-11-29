@@ -507,9 +507,21 @@ const SCHEMA = {
       /already sent to WinRx on[\s\S]{0,400}second copy[\s\S]{0,120}Send it again/.test(settings));
     check('there is a list of everything pushed', /id="fax-history"/.test(settings) &&
       /getFaxPushes/.test(settings));
-    check('it names the arriving file, the inbox and what it became in WinRx',
-      /Fax that arrived[\s\S]{0,300}Inbox[\s\S]{0,120}Filed in WinRx as/.test(settings) &&
-      /r\.winrx_table/.test(settings));
+    /* Just the history renderer: settings.js is 5k lines and "Patient" or
+       "Inbox" appears all over it, so a whole-file match would pass or fail
+       for reasons that have nothing to do with this table. */
+    const hist = settings.slice(settings.indexOf('const renderHistory'),
+                                settings.indexOf('const renderHistory') + 2200);
+    check('it names the arriving file, what it became in WinRx and who sent it',
+      /Fax that arrived[\s\S]{0,200}Filed in WinRx as[\s\S]{0,120}By<\/th>/.test(hist));
+    /* Patient and Inbox were columns that read the same on every row: nothing
+       has collected a PHN since 2.1.13 (the patient is assigned in WinMail,
+       where the fax is), so Patient was always "not assigned", and there is
+       one fax inbox, so Inbox was always "WinRx fax inbox". A column that
+       cannot vary is noise in a table read at a counter. */
+    check('…and keeps no column that is the same on every row',
+      !/>Patient</.test(hist) && !/>Inbox</.test(hist) &&
+      !/patient_label/.test(hist) && !/winrx_table/.test(hist));
     check('both lists refresh after a push without a reload',
       /renderHistory\(\);/.test(settings) && /data-sent=/.test(settings));
     /* A `const` arrow called before its line would throw. The declaration is
@@ -769,6 +781,21 @@ const SCHEMA = {
       !/enter the PHN and/.test(settings));
     check('and so is the claim that nothing is ever sent automatically',
       !/Nothing is sent automatically/.test(settings));
+
+    /* The feature shipped in 2.1.2 with nothing in the user guide and stayed
+       undocumented for nineteen releases — long enough that the gap had to be
+       rediscovered by reading the code. These pin the facts a user acts on,
+       not the prose around them. */
+    console.log('\nthe user guide');
+    const readme = fs.readFileSync(path.join(ROOT, 'README.md'), 'utf8');
+    check('the guide has a section for inbound faxes, listed in the contents',
+      /^## \d+\. Inbound Faxes → WinRx$/m.test(readme) &&
+      /\[Inbound Faxes → WinRx\]\(#\d+-inbound-faxes--winrx\)/.test(readme));
+    check('…it names both folders and says a blank WinRx folder pushes nothing',
+      /Incoming Faxes/.test(readme) && /WinRx Fax Inbox/.test(readme) &&
+      /Leave the WinRx folder blank and nothing is ever pushed/.test(readme));
+    check('…and tells staff where the fax is listed and where the patient is assigned',
+      /Refresh in WinMail/.test(readme) && /Assign the patient in WinMail/.test(readme));
   }
 
   console.log(`\n${passed} passed, ${failed} failed`);
