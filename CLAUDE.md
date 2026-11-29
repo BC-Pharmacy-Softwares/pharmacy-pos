@@ -48,7 +48,7 @@ is a Mac (this repo). **Claude cannot run the app** — the user tests on Window
 - **Must stay in sync with** `electron-app/package.json` `"version"` (that names the installer `.exe`).
 - Shown in-app on the **login screen** and **Settings top-right**.
 - Scheme: `MAJOR.MINOR.PATCH`. Most builds = PATCH bump.
-- **Current version: 2.1.20**
+- **Current version: 2.1.21**
 - When making a build, bump both files and note it in the Work Log below.
 
 ---
@@ -321,7 +321,47 @@ pharmacy-pos/
 
 ## Work Log (newest first — append new entries here)
 
-### 2.1.20 — (current)
+### 2.1.21 — (current)
+**Asked: rename "WinRx Patient Documents" to **"PDF Receipt"**, and "we can delete this path" —
+the WinRx Document Inbox, whose help said a barcoded PDF is dropped there and WinRx attaches it.**
+No `main.js`/`preload.js` change, but rebuild so `resources/app/` keeps up.
+
+- **The deleted route was the second way to file one document, and the reason a pickup could lie.**
+  `doc_folder_path` took an A5 PDF dropped into a folder WinRx was said to watch; 2.1.1 had already
+  found that a pickup printed **"✓ Saved (folder)"** while nothing reached the patient's record,
+  and nothing has ever been seen arriving in WinRx from that drop. **One route now:** the receipt
+  PDF is written into the PDF Receipt folder and attached by filename, and the sign-off says
+  *"✓ Attached to the patient in WinRx"* or it fails with the reason. The *"Saved to folder — NOT
+  attached"* half-success is gone with the route that produced it.
+- **Deleted, not hidden:** the Save Folders row, its `SETTINGS_SEARCH` entry, its `SettingsHealth`
+  check and write-probe entry, the folder-drop block in the sign-off, and
+  `PharmacyDashboardAPI.savePdfToFolder` with its export. A test fails if a quoted
+  `'doc_folder_path'` reappears anywhere.
+- **`winrx_pdf_folder` is now "PDF Receipt"** and takes over the health check (*"PDF Receipt folder
+  is not set — receipts are not attached to the patient in WinRx"*) and the write probe, so a
+  folder that exists but cannot be written to is reported rather than failing silently at the
+  counter. The sign-off's failure link follows it to `#fd-doc-pdf`; it still pointed at
+  `#sql-pdf-folder`, the id 2.1.18 removed — a dead link that flashes nothing (2.1.9).
+- **`generateFolderDocBase64` / `buildFolderDocHTML` are now uncalled and were KEPT, with a comment
+  saying so.** They build the only document this POS can produce with a scannable **RCPT barcode**
+  — the thermal receipt has none (1.4.24) — so deleting them would lose a capability, not just
+  code. Uncommented dead code is the `_saveTransaction` trap, so the comment names the reason and
+  says to delete both if the barcode is never wanted.
+- **Two more tests had gone vacuous.** Both document-filing sections sliced `pos.js` on
+  `'let folderOk'` and `'const anyOk = folderOk || sqlOk;'`; with those lines deleted `indexOf`
+  returned **-1** and the slices silently became most of the file, so the assertions passed against
+  the wrong text. Both now assert their slice was found before testing it. That is the fourth
+  time — treat `indexOf` in a test as a thing that must be checked, not trusted.
+- **Tests — `tests/winrx-schema.test.js` 122** (was 114): one route in the sign-off, no second
+  drop, success meaning the record was updated, a failure offering retry and linking to the live
+  id, the setting gone from all four files, the row renamed, the write probe added, and the A5
+  builder documented as uncalled and really uncalled. All 14 suites green.
+- **README** updated in three places (the integrations table, the folders table, the troubleshooting
+  table).
+- `?v=`: `version.js`(50), `settings-health.js`(9), `print.js`(38), `pharmacy-dashboard.js`(32),
+  `pos.js`(96), `settings.js`(83).
+
+### 2.1.20
 **Asked (with a screenshot showing *✓ by the schedule* above *Nothing has been pushed into WinRx
 from this POS yet*): "if it has been pushed, why did not go into 'Pushed into WinRx' section?"**
 No `main.js`/`preload.js` change, but rebuild so `resources/app/` keeps up.

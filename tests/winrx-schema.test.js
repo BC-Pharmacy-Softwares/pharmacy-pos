@@ -292,8 +292,10 @@ console.log('\nfiling a document: file first, then the row');
 
   // One PDF per pickup — not a second, differently laid out one.
   const pos = fs.readFileSync(path.join(ROOT, 'js/screens/pos.js'), 'utf8');
-  const signoff = pos.slice(pos.indexOf('const folderDoc = await Print.generateFolderDocBase64'),
-                            pos.indexOf('const anyOk = folderOk || sqlOk;'));
+  const signoffStart = pos.indexOf('const sqlDoc = await Print.generateReceiptBase64');
+  const signoffEnd   = pos.indexOf('      if (sqlOk) {');
+  check('the sign-off block was found in pos.js', signoffStart > 0 && signoffEnd > signoffStart);
+  const signoff = pos.slice(signoffStart, signoffEnd);
   check('the attached document is the receipt as printed, as a PDF',
         /saveDocument\([\s\S]{0,140}sqlDoc\.base64/.test(signoff));
   check('…built by the thermal-receipt builder',
@@ -303,26 +305,28 @@ console.log('\nfiling a document: file first, then the row');
           fs.readFileSync(path.join(ROOT, 'js/utils/print.js'), 'utf8')));
   check('the filename carries the transaction number',
         /POS\$\{txn\.transaction_id\}_\$\{sqlDoc\.filename\}/.test(signoff));
-  check('the inbox-folder A5 is still built for its own route',
-        /generateFolderDocBase64/.test(signoff));
+  /* 2.1.21: the watched-folder drop is gone. Two routes to one document let a
+     pickup report success while the patient's record was untouched. */
+  check('there is ONE route — no second drop into a watched folder',
+        !/generateFolderDocBase64/.test(signoff) && !/savePdfToFolder/.test(signoff));
 }
 
 console.log('\nthe till says whether the PATIENT RECORD was updated');
 {
   const pos = fs.readFileSync(path.join(ROOT, 'js/screens/pos.js'), 'utf8');
-  const signoff = pos.slice(pos.indexOf('let folderOk'), pos.indexOf('skipBtn.disabled = false;'));
-  check('a folder-only save no longer reads as full success',
-        /NOT attached in WinRx/.test(signoff));
-  check('…and an attached one says so',
-        /attached to patient|Attached to the patient/.test(signoff));
-  check('the reason is shown to staff, not just logged',
-        /Not added to the patient's WinRx documents: \$\{attachNote\}/.test(signoff));
-  check('…and links to the setting that fixes it',
-        /SettingsLink\.linkify\([\s\S]{0,160}#sql-pdf-folder/.test(signoff));
-  check('"not set up" is not treated as a fault',
+  const a = pos.indexOf('let sqlOk'), b = pos.indexOf('setTimeout(() => overlay.querySelector(\'#rph-name\')');
+  check('the sign-off reporting block was found', a > 0 && b > a);
+  const signoff = pos.slice(a, b);
+  check('success means the patient record was updated, nothing less',
+        /btn\.textContent = '✓ Attached to the patient in WinRx'/.test(signoff) &&
+        !/Saved to folder/.test(signoff));
+  check('a failure says so and offers a retry',
+        /Pick Up Confirmation upload failed/.test(signoff) && /Retry Upload/.test(signoff));
+  check('…and links to the folder that fixes it, at its current id',
+        /SettingsLink\.linkify\([\s\S]{0,200}#fd-doc-pdf/.test(signoff) &&
+        !/#sql-pdf-folder|#fd-doc'/.test(signoff));
+  check('"not set up" is still told apart from a real fault',
         /\['no-folder', 'no-desktop', 'no-input'\]\.includes/.test(signoff));
-  check('a real fault stays on screen longer',
-        /attachBad\) \? 6000 : 1800/.test(signoff));
 
   const settings = fs.readFileSync(path.join(ROOT, 'js/screens/settings.js'), 'utf8');
   check('Settings can check filing without filing anything',
@@ -492,6 +496,38 @@ console.log('\nthe saved receipt PDF is receipt-sized');
         /pageSize:\s+\{ width: widthMm \* 1000, height: Math\.round\(contentMm \* 1000\) \}/.test(printer));
   check('the reason the two differ is written down',
         /Electron 21 changed it[\s\S]{0,120}still microns/.test(pdf));
+}
+
+/* ── The watched-folder route is gone (2.1.21) ───────────────────────────── */
+console.log('\nthe watched-folder drop is gone, not just unused');
+{
+  const settings = fs.readFileSync(path.join(ROOT, 'js/screens/settings.js'), 'utf8');
+  const health   = fs.readFileSync(path.join(ROOT, 'js/utils/settings-health.js'), 'utf8');
+  const pd       = fs.readFileSync(path.join(ROOT, 'js/api/pharmacy-dashboard.js'), 'utf8');
+  const pos      = fs.readFileSync(path.join(ROOT, 'js/screens/pos.js'), 'utf8');
+
+  // A live use is always a quoted key; the prose explaining the removal is not.
+  check('the setting is deleted everywhere, not just hidden',
+        !/['"]doc_folder_path['"]/.test(settings + health + pd + pos) &&
+        !/c\.doc_folder_path/.test(health));
+  check('…including its Save Folders row and its search entry',
+        !/id: 'fd-doc'/.test(settings) && !/sel: '#fd-doc'/.test(settings));
+  check('…and its health check now names the folder that is still used',
+        /winrx_pdf_folder[\s\S]{0,120}#fd-doc-pdf/.test(health));
+  check('savePdfToFolder is gone from the API and its exports',
+        !/function savePdfToFolder/.test(pd) && !/savePdfToFolder,/.test(pd));
+  check('the surviving folder is named PDF Receipt',
+        /id: 'fd-doc-pdf',\s*\n\s*title: 'PDF Receipt'/.test(settings));
+  check('…and it is write-probed, since a read-only folder files nothing',
+        /key: 'winrx_pdf_folder',\s+field: '#fd-doc-pdf'/.test(health));
+  /* The A5 is the only POS document with a scannable RCPT barcode (1.4.24),
+     so it is kept deliberately — but it must say so, or it reads as a live
+     path the way _saveTransaction did for three releases. */
+  const print = fs.readFileSync(path.join(ROOT, 'js/utils/print.js'), 'utf8');
+  check('the now-uncalled A5 builder says it has no caller and why it stays',
+        /NOTHING CALLS THIS since 2\.1\.21[\s\S]{0,320}scannable RCPT barcode/.test(print));
+  check('…and really has no caller left',
+        !/generateFolderDocBase64\(/.test(settings + pos + pd));
 }
 
 console.log(`\n${passed} passed, ${failed} failed`);

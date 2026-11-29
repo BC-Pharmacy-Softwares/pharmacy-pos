@@ -376,46 +376,9 @@ const PharmacyDashboardAPI = (() => {
     };
   }
 
-  /* Save a receipt PDF to the WinRx document inbox folder.
-     filename: e.g. "RCPT60004A.pdf"
-     base64:   PDF as base64 string
-     Uses IPC directly — does NOT require WinRx SQL to be connected. */
-  async function savePdfToFolder(base64, filename) {
-    const folderPath = await Config.get('doc_folder_path');
-    if (!folderPath) return { ok: false, reason: 'no-folder-configured' };
-
-    // Prefer direct IPC (always available in Electron, no SQL dependency)
-    if (window.electronAPI?.savePdfFile) {
-      try {
-        const result = await window.electronAPI.savePdfFile({ base64, filename, folderPath });
-        if (result?.ok) {
-          console.log(`savePdfToFolder: saved ${filename} → ${result.path}`);
-          return { ok: true, path: result.path };
-        }
-        throw new Error(result?.error || 'save failed');
-      } catch (e) {
-        console.warn('savePdfToFolder IPC error:', e.message);
-        return { ok: false, reason: e.message };
-      }
-    }
-
-    // Fallback: HTTP API (only if local SQL API is running)
-    if (!_localApi()) return { ok: false, reason: 'no-local-api' };
-    try {
-      const resp = await fetch(`${_localApi()}/save-pdf-file`, {
-        method:  'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body:    JSON.stringify({ base64, filename, folderPath }),
-      });
-      const json = await resp.json().catch(() => ({}));
-      if (!resp.ok || !json.ok) throw new Error(json.error || `HTTP ${resp.status}`);
-      console.log(`savePdfToFolder: saved ${filename} → ${json.path}`);
-      return { ok: true, path: json.path };
-    } catch (e) {
-      console.warn('savePdfToFolder error:', e.message);
-      return { ok: false, reason: e.message };
-    }
-  }
+  /* savePdfToFolder went with doc_folder_path in 2.1.21 — the drop into a
+     watched folder was a second route to the same document and nothing was
+     ever seen arriving in WinRx from it. saveDocument() is the one route. */
 
   /* ── Fax inbox (WinRx WINMAIL_RECEIVED) ──────────────────────────────
 
@@ -553,7 +516,7 @@ const PharmacyDashboardAPI = (() => {
   }
 
   return { getPatient, getPatients, getPatientProfile, getAllBilled, getPatientBilled, getAllBilledByRx, getRxOwners,
-           getRxTx, getDrug, saveDocument, checkDocumentFiling, savePdfToFolder, ping, getPharmacyInfo,
+           getRxTx, getDrug, saveDocument, checkDocumentFiling, ping, getPharmacyInfo,
            getFaxInbox, pushFax,
            getNarcoticDispenses, getDrugCandidates };
   // v10: dedicated POS worker; POST + JSON body; X-POS-Key auth; PHARMACY_ID in body

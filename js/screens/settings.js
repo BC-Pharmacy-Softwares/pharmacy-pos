@@ -165,7 +165,6 @@ const SETTINGS_SEARCH = [
   { t: 'Automatic daily report',            tab: 'emailreports', sel: '#auto-daily-on', k: 'schedule email' },
   { t: 'Automatic monthly report',          tab: 'emailreports', sel: '#auto-monthly-on', k: 'schedule email' },
 
-  { t: 'WinRx document inbox folder',       tab: 'folders', sel: '#fd-doc',            k: 'receipt pdf barcode upload path' },
   { t: 'BTC records folder',                tab: 'folders', sel: '#fd-btc',            k: 'schedule ii controlled path' },
   { t: 'Opening & closing sign-off folder', tab: 'folders', sel: '#fd-shift',          k: 'shift checklist sod eod pdf path' },
   { t: 'Nightly backup folder',             tab: 'folders', sel: '#fd-backup',         k: 'onedrive path' },
@@ -4187,11 +4186,6 @@ class SettingsScreen {
     const canCheck = !!window.electronAPI?.checkFolder;
     const canOpen  = !!window.electronAPI?.openFolder;
     const ROWS = [
-      { key: 'doc_folder_path', id: 'fd-doc', admin: true,
-        title: 'WinRx Document Inbox',
-        what: 'After each payment a receipt PDF with a barcode (<code>RCPT{RxNum}A.pdf</code>) is dropped here. WinRx watches this folder and attaches the receipt to the patient\'s Rx.',
-        ph: 'e.g. C:\\WinRx\\Documents\\Inbox',
-        unset: 'Receipts are not being sent to WinRx.' },
       { key: 'btc_records_folder', id: 'fd-btc',
         title: 'BTC / Schedule II Records',
         what: 'One PDF per BTC (behind-the-counter) sale, for your records and audits.',
@@ -4213,7 +4207,7 @@ class SettingsScreen {
         ph: 'e.g. D:\\WinRX\\fax',
         unset: 'Faxes will NOT be pushed into WinRx.' },
       { key: 'winrx_pdf_folder', id: 'fd-doc-pdf',
-        title: 'WinRx Patient Documents',
+        title: 'PDF Receipt',
         what: 'WinRx keeps a patient document as a file here and stores only its filename against the patient, so this must be the folder WinRx itself opens documents from — the one named in a &ldquo;File Not Found&rdquo; message. Each Rx pickup confirmation is written here and attached. Check it with <a href="#" data-goto="sql" data-goto-field="#btn-doc-check">WinRx &amp; McKesson → WinRx Connection</a>.',
         ph: 'e.g. D:\\WinRX\\pdf',
         unset: 'Pickup receipts will NOT be attached to the patient in WinRx.' },

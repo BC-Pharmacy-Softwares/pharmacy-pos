@@ -671,7 +671,12 @@ const Print = (() => {
       '</style></head><body>' + body + '</body></html>';
   }
 
-  /* Generate A5 PDF with barcode — for WinRx document inbox folder */
+  /* The A5 Pick Up Confirmation, with the large RCPT barcode.
+     NOTHING CALLS THIS since 2.1.21 removed the watched-folder drop. It is
+     kept because it is the ONLY document the POS can produce carrying a
+     scannable RCPT barcode (the thermal receipt has none — 1.4.24), so
+     deleting it would lose that capability rather than just some code.
+     Delete both this and buildFolderDocHTML if the barcode is never wanted. */
   async function generateFolderDocBase64(txn, items, payments, patient, rphInfo) {
     try {
       var html    = await buildFolderDocHTML(txn, items, payments, patient, rphInfo || null);

@@ -4,7 +4,7 @@ A point-of-sale system for pharmacies. It rings up prescriptions and OTC product
 takes payments, keeps compliance records, tracks patient accounts, talks to WinRx and
 McKesson, and prints receipts, shelf tags, and reports — all from one Windows app.
 
-> **Version 2.1.20.** The installed version is shown on the login screen and at the
+> **Version 2.1.21.** The installed version is shown on the login screen and at the
 > top-right of Settings. Check it before reporting a problem.
 >
 > **Download the latest installer:**
@@ -45,7 +45,7 @@ McKesson, and prints receipts, shelf tags, and reports — all from one Windows 
 | **Accounts** | Tracks what each patient owes vs. paid, with statements, aging, and write-offs |
 | **Compliance** | Pharmacist sign-off + counselling, BTC/controlled logging, PODSA opening & closing checklists |
 | **Inventory** | Auto-deducts stock on each sale, low-stock alerts, receive stock |
-| **WinRx** | Looks up patients & Rx, pushes pick-up confirmation PDFs to the WinRx document inbox |
+| **WinRx** | Looks up patients & Rx, attaches the pick-up receipt PDF to the patient's documents |
 | **McKesson** | Catalog sync, order upload, invoice download & auto-receive |
 | **Reports** | Sales, tax, methods, products, shifts, BTC log, accounts receivable, year-end — printable, emailed, CSV |
 | **Printing** | 80mm receipts, A5 pick-up confirmations, shelf price tags, staff name badges |
@@ -262,7 +262,7 @@ or OneDrive) or the POS isn't allowed to save there. **📂 Open** shows it in F
 
 | Folder | What goes there | Example |
 |--------|-----------------|---------|
-| WinRx Document Inbox *(Admin)* | Rx pick-up confirmation PDFs with a WinRx-readable barcode | `C:\WinRx\Documents\Inbox` |
+| PDF Receipt | The folder WinRx opens patient documents from. Each Rx pick-up receipt is written here and attached to the patient. | `D:\WinRX\pdf` |
 | BTC / Schedule II Records | One PDF per BTC / controlled sale | `C:\Pharmacy Records\BTC` |
 | Opening & Closing Sign-offs | `OPEN_…` / `CLOSE_…` checklist PDFs | `C:\Pharmacy Records\Shift` |
 | Nightly Backup *(Admin)* | Daily database backup (schedule: Backup & Restore) | `D:\PharmacyBackups` |
@@ -783,7 +783,7 @@ Keep these handy when setting up a pharmacy:
 | McKesson **Customer #** | WinRx → Supplier → Customer# | Settings → WinRx & McKesson → McKesson Login |
 | McKesson web login | your PharmaClik credentials | Settings → WinRx & McKesson → McKesson Login |
 | Clover device IP | Clover → Network Pay Display screen | Settings → Card Terminal |
-| WinRx document inbox | the folder WinRx watches | Settings → Folders & Backup → Save Folders |
+| PDF Receipt | the folder WinRx opens patient documents from | Settings → Folders & Backup → Save Folders |
 | BTC records folder | any folder you create | Settings → Folders & Backup → Save Folders |
 | Sign-off (shift records) folder | any folder you create | Settings → Folders & Backup → Save Folders |
 | Sign-off email recipients | who should receive them | Settings → Email & Reports |
@@ -893,4 +893,4 @@ Copy it from the old account to the new one.
 
 ---
 
-*Pharmacy POS — User & Setup Guide · v2.1.20*
+*Pharmacy POS — User & Setup Guide · v2.1.21*

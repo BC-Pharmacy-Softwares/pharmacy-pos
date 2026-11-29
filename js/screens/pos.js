@@ -4734,21 +4734,15 @@ class POSScreen {
 
       // Persist counselling record to transaction
       try { DB.saveRphSignoff(txn.transaction_id, rphInfo); } catch(_) {}
-      let folderOk   = false;
       let sqlOk      = false;
       let errorMsg   = '';
       let attachNote = '';     // why the patient record was NOT updated
       let attachBad  = false;  // true = a real fault, not just "not set up"
       try {
-        // A5 PDF with large barcode — for WinRx document inbox folder
-        const folderDoc = await Print.generateFolderDocBase64(txn, items, payments, patient, rphInfo);
-        if (folderDoc?.base64) {
-          const folderResult = await PharmacyDashboardAPI.savePdfToFolder(folderDoc.base64, folderDoc.filename);
-          folderOk = folderResult.ok;
-          if (!folderOk && folderResult.reason !== 'no-folder-configured' && folderResult.reason !== 'no-local-api') {
-            console.warn('Folder save failed:', folderResult.reason);
-          }
-        }
+        /* One route only (2.1.21). The A5 drop into a watched folder went with
+           doc_folder_path — nothing was ever seen arriving in WinRx from it,
+           and two routes meant a pickup could report success while the
+           patient's record was untouched. */
 
         // The receipt exactly as it prints, turned into a PDF — written into
         // WinRx's PDF folder and attached to the patient by filename. Real
@@ -4771,40 +4765,21 @@ class POSScreen {
           }
         }
 
-        if (!folderOk && !sqlOk) {
+        if (!sqlOk) {
           throw new Error(attachBad
             ? `Document not saved — ${attachNote}`
-            : 'Document not saved — set the WinRx document inbox folder in Settings → Folders & Backup');
+            : 'Document not saved — set the PDF Receipt folder in Settings → Folders & Backup');
         }
       } catch(e) {
         errorMsg = e.message;
         console.error('RPh receipt upload failed:', e.message);
       }
 
-      const anyOk = folderOk || sqlOk;
-      if (anyOk) {
-        // Say plainly whether the PATIENT RECORD was updated — "saved" used to
-        // mean "the folder drop worked", which reads as success even when
-        // nothing reached WinRx.
-        btn.textContent = sqlOk
-          ? (folderOk ? '✓ Saved to folder + attached to patient'
-                      : '✓ Attached to the patient in WinRx')
-          : '✓ Saved to folder — NOT attached in WinRx';
-        btn.style.background = sqlOk ? '#28a745' : '#b8860b';
-        if (!sqlOk && attachNote) {
-          let noteEl = overlay.querySelector('#rph-attach-note');
-          if (!noteEl) {
-            noteEl = document.createElement('div');
-            noteEl.id = 'rph-attach-note';
-            noteEl.style.cssText = `color:#8a6d3b;font-size:12px;margin-top:8px;
-              padding:8px 12px;background:#fcf8e3;border-radius:4px;border:1px solid #faebcc;`;
-            btn.parentNode.insertBefore(noteEl, btn);
-          }
-          noteEl.innerHTML = SettingsLink.linkify(
-            `Not added to the patient's WinRx documents: ${attachNote}.`, '#sql-pdf-folder');
-        }
-        // A real fault stays on screen; "not set up" closes as usual.
-        setTimeout(() => { overlay.remove(); fireClose(); }, (!sqlOk && attachBad) ? 6000 : 1800);
+      if (sqlOk) {
+        // Says whether the PATIENT RECORD was updated — nothing else counts.
+        btn.textContent = '✓ Attached to the patient in WinRx';
+        btn.style.background = '#28a745';
+        setTimeout(() => { overlay.remove(); fireClose(); }, 1800);
       } else {
         btn.disabled    = false;
         btn.textContent = 'Retry Upload';
@@ -4818,8 +4793,8 @@ class POSScreen {
           btn.parentNode.insertBefore(errEl, btn);
         }
         // errorMsg may already name the setting — don't say it twice
-        const hint = String(errorMsg).includes('Settings →') ? '' : ' Set the WinRx document inbox folder in Settings → Folders & Backup.';
-        errEl.innerHTML = SettingsLink.linkify(`Pick Up Confirmation upload failed: ${errorMsg}.${hint}`, '#fd-doc');
+        const hint = String(errorMsg).includes('Settings →') ? '' : ' Set the PDF Receipt folder in Settings → Folders & Backup.';
+        errEl.innerHTML = SettingsLink.linkify(`Pick Up Confirmation upload failed: ${errorMsg}.${hint}`, '#fd-doc-pdf');
       }
     });
 

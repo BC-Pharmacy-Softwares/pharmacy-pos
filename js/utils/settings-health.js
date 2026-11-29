@@ -19,8 +19,8 @@ const SettingsHealth = (() => {
   const FOLDERS = [
     { key: 'shift_records_folder', field: '#fd-shift',  name: 'Opening & closing sign-off folder' },
     { key: 'btc_records_folder',   field: '#fd-btc',    name: 'BTC records folder' },
-    { key: 'doc_folder_path',      field: '#fd-doc',    name: 'WinRx document inbox folder' },
     { key: 'auto_backup_folder',   field: '#fd-backup', name: 'Nightly backup folder' },
+    { key: 'winrx_pdf_folder',     field: '#fd-doc-pdf', name: 'PDF Receipt folder' },
   ];
 
   /* Ask the desktop app whether a folder exists and can be written to.
@@ -94,7 +94,7 @@ const SettingsHealth = (() => {
 
     if (!c.shift_records_folder) add('folders', 'warn',  'Opening & closing sign-offs are not being saved as PDFs.', '#fd-shift');
     if (!c.btc_records_folder)   add('folders', 'warn',  'BTC sale records are not being saved as PDFs.', '#fd-btc');
-    if (!c.doc_folder_path)      add('folders', 'setup', 'WinRx document inbox is not set — receipts are not sent to WinRx.', '#fd-doc');
+    if (!c.winrx_pdf_folder)     add('folders', 'setup', 'PDF Receipt folder is not set — receipts are not attached to the patient in WinRx.', '#fd-doc-pdf');
 
     // Faxes: only worth mentioning once the pharmacy has pointed the POS at
     // its incoming folder. 'setup', not 'warn' — pushing faxes is optional and
