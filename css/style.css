@@ -543,3 +543,26 @@ label { font-size: 13px; font-weight: 500; color: var(--text-muted); display: bl
 /* ── Settings Phase 3: email quick setup ── */
 .er-presets { display: flex; flex-wrap: wrap; gap: 8px; }
 .er-preset.active { background: var(--primary); color: #fff; border-color: var(--primary); }
+
+/* ── Narcotic register, embedded in Settings ───────────────────────────────
+   Its own tab strip. Deliberately NOT .settings-nav-item: those styles are
+   for the full-height sidebar and Reports already shares them (gotcha 11),
+   so reusing them inside the settings content drags sidebar layout in. */
+.narc-embed { margin-top: 10px; }
+.narc-tabs {
+  display: flex; flex-wrap: wrap; gap: 6px;
+  border-bottom: 1px solid var(--border); padding-bottom: 10px; margin-bottom: 14px;
+}
+.narc-tab {
+  appearance: none; cursor: pointer; font: inherit; font-size: 13px;
+  background: var(--surface2); color: var(--text);
+  border: 1px solid var(--border); border-radius: var(--radius);
+  padding: 7px 12px; line-height: 1.2; white-space: nowrap;
+}
+.narc-tab:hover { background: var(--border); }
+.narc-tab.active {
+  background: var(--primary-soft); border-color: var(--primary);
+  color: var(--primary); font-weight: 600;
+}
+@media (max-width: 760px) { .narc-tab { font-size: 12px; padding: 6px 9px; } }
+

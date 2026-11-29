@@ -48,7 +48,7 @@ is a Mac (this repo). **Claude cannot run the app** — the user tests on Window
 - **Must stay in sync with** `electron-app/package.json` `"version"` (that names the installer `.exe`).
 - Shown in-app on the **login screen** and **Settings top-right**.
 - Scheme: `MAJOR.MINOR.PATCH`. Most builds = PATCH bump.
-- **Current version: 2.1.7**
+- **Current version: 2.1.8**
 - When making a build, bump both files and note it in the Work Log below.
 
 ---
@@ -280,7 +280,49 @@ pharmacy-pos/
 
 ## Work Log (newest first — append new entries here)
 
-### 2.1.7 — (current)
+### 2.1.8 — (current)
+**Asked: "Move into Settings"** — the narcotic register now renders *inside* Settings → Narcotic
+Inventory instead of on a screen of its own. This is the second half of 2.1.7's "keep narcotic
+counting in settings", which I had read as *leave it where it is*; the owner meant *move it in*.
+No `main.js`/`preload.js` change, but rebuild so `resources/app/` keeps up.
+- **One implementation, rendered somewhere else — not a copy.** New
+  **`NarcoticsScreen.renderInto(container)`** builds the tab strip and a content div, sets `this._el`
+  to that wrapper, and calls the existing `_renderTab()`. Every panel method (`_renderDashboard`,
+  `_renderCount`, `_renderRegister`, `_renderLedger`, `_renderSync`, `_renderMovements`,
+  `_reconcile…`) is reused untouched. A second copy inside `settings.js` is how the old app came to
+  show two different AR balances (gotcha 12).
+- **The standalone route is now a doorway, not a screen.** `render()` no longer builds the book; it
+  redirects to `settings` with `{ tab: 'narcotics' }`. So an old deep link or a stray
+  `navigate('narcotics')` lands where the register actually is — and lands behind the PIN gate,
+  rather than on a second, ungated copy. There is exactly one `#narc-content` in the file now.
+- **The tab strip is `.narc-tab`, deliberately NOT `.settings-nav-item`.** Those styles are written
+  for the full-height sidebar and **Reports already shares them** (gotcha 11), so reusing the class
+  inside the settings content would have dragged sidebar layout in with it. New scoped styles in
+  `style.css`; the tabs are pills that wrap, and `_go()` now targets `[data-tab]` within `this._el`
+  rather than the sidebar class, so both it and the strip stay in step.
+- **`#nx-open` survives as the id of the embedded register.** It used to be the button that opened
+  the separate screen, and **six `SettingsHealth` "Fix →" links plus a `SETTINGS_SEARCH` entry point
+  at it** — deleting it would have left every one of them flashing nothing. Now it is the container
+  the register renders into, which is a better destination than the old button anyway.
+- **The PIN gate from 2.1.7 covers all of it for free**: the page is `controlled: true`, so the
+  refusal and the PIN happen before `_renderNarcotics` runs, and the register inside it is never
+  reached unopened. No second prompt. `detach()` drops the instance.
+- **A failed embed says so** rather than leaving a blank page under the settings — the silent-failure
+  pattern this project keeps paying for.
+- **Checked by rendering it**, not just by reading it: the real `NARC_TABS` markup with the real
+  stylesheet, screenshotted — pills wrap cleanly at narrow widths, the active tab takes the brand
+  green, and nothing inherits the sidebar's full-height styling.
+- **Tests — `tests/narcotic-access.test.js` now 42 assertions** (was 33): the Settings page renders
+  the register into itself, the old "open a separate screen" button is gone, `#nx-open` still exists
+  so the Fix → links still land, a failed embed reports, the instance is dropped on detach, the
+  standalone route renders no book and keeps no second content area, the embed reuses the panels,
+  the tabs do not reuse the sidebar class and *are* styled, and tab clicks are scoped to the embed
+  rather than the document.
+- **Not exercised on Windows** — the embedded register wants one real look, particularly the wide
+  panels (Register, Reconciliation) inside the narrower settings column.
+- `?v=`: `version.js`(37), `style.css`(11), `settings.js`(74), `narcotics.js`(3).
+
+### 2.1.7
 **Asked: "Keep narcotic counting in settings and need a pin to enter, only Admin and Pharmacist can
 enter."** All three done. No `main.js`/`preload.js` change, but rebuild so `resources/app/` keeps up.
 - **THE TRAP, and the reason this needed care: there is no PHARMACIST role in this app.** The roles

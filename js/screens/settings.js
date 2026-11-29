@@ -641,10 +641,9 @@ class SettingsScreen {
         <p style="color:var(--text-muted);font-size:13px;line-height:1.6;max-width:760px;">
           The POS keeps a perpetual inventory for the drugs you put in the narcotic register: receipts,
           dispenses imported from WinRx, till sales, losses, and physical counts with their
-          discrepancies. The day-to-day work — counting, receiving, the register page and the
-          reconciliation report — is on its own screen.
+          discrepancies. Counting, receiving, the register page and the reconciliation report are
+          all below, on this page.
         </p>
-        <button class="btn btn-primary" id="nx-open">&#128138; Open the Narcotic Register</button>
 
         <div style="display:flex;gap:10px;flex-wrap:wrap;margin:16px 0;">
           ${[['Drugs in register', health.summary.drugs, false],
@@ -689,18 +688,30 @@ class SettingsScreen {
           <div style="margin-top:18px;background:#fff3cd;color:#664d03;border-radius:var(--radius);
                 padding:10px 14px;font-size:13px;max-width:760px;">
             <strong>The narcotic register is empty, so nothing is being counted yet.</strong>
-            Open the register and add the drugs you keep in the safe — it can suggest them from your
-            own WinRx dispensing history and from the McKesson catalogue's narcotic flags.
+            Add the drugs you keep in the safe on the <strong>Drug Register</strong> tab below — it can
+            suggest them from your own WinRx dispensing history and from the McKesson catalogue's
+            narcotic flags.
           </div>`}
+
+        <hr style="margin:22px 0 0;" />
+        <!-- id kept: every SettingsHealth "Fix →" link and the search entry point at #nx-open,
+             which used to be the button that opened a separate screen. -->
+        <div id="nx-open" style="margin-top:4px;"></div>
       </div>`;
 
-    content.querySelector('#nx-open').addEventListener('click', async () => {
-      // Reached only from a page that is already gated, but the register is a
-      // controlled-drug record — check again rather than trust the route in.
-      if (!this._mayOpenControlled()) return;
-      if (!this._controlledUnlocked() && !(await this._askControlledPin())) return;
-      if (window.App) window.App.navigate('narcotics');
-    });
+    /* The register itself, rendered into this page rather than on a screen of
+       its own. Reaching here means the page's controlled gate already passed,
+       so there is no second PIN prompt. One instance per render; detach()
+       drops it. */
+    try {
+      this._narc = new NarcoticsScreen({
+        onNavigate: (screen, params) => window.App && window.App.navigate(screen, params),
+      });
+      this._narc.renderInto(content.querySelector('#nx-open'));
+    } catch (e) {
+      content.querySelector('#nx-open').innerHTML =
+        `<div style="color:var(--danger);font-size:13px;">The narcotic register could not be loaded: ${e.message}</div>`;
+    }
     content.querySelector('#nx-save').addEventListener('click', async () => {
       const st = content.querySelector('#nx-status');
       const d  = parseInt(content.querySelector('#nx-days').value, 10);
@@ -5464,6 +5475,8 @@ class SettingsScreen {
 
   detach() {
     this._detached = true;
+    if (this._narc && this._narc.detach) { try { this._narc.detach(); } catch (_) {} }
+    this._narc = null;
     if (this._onConfigChanged) window.removeEventListener('config-changed', this._onConfigChanged);
     clearTimeout(this._healthTimer);
   }

@@ -6,10 +6,21 @@
    (gotcha 12 — two places adding up the same figure is how AR came to show two
    different ones, and a narcotic count that contradicts itself is worse).
 
-   Reuses `.settings-nav` / `.settings-body` / `.settings-nav-item` the way
+   Rendered INSIDE Settings → Narcotic Inventory via `renderInto` (2.1.8).
+   Its own tab strip is `.narc-tab`, not
    Reports does. Per gotcha 11 that means NO new styles may be added under
    `.settings-v2` from here, and nothing here may restyle those shared classes.
    ============================================================ */
+
+const NARC_TABS = [
+  ['dashboard', '&#128202; On Hand'],
+  ['count',     '&#128207; Physical Count'],
+  ['movements', '&#128230; Receive &amp; Adjust'],
+  ['register',  '&#128220; Drug Register'],
+  ['ledger',    '&#128214; Register Page'],
+  ['sync',      '&#128260; WinRx Dispenses'],
+  ['reconcile', '&#9878;&#65039; Reconciliation'],
+];
 
 class NarcoticsScreen {
   constructor({ onNavigate }) {
@@ -28,69 +39,56 @@ class NarcoticsScreen {
   }
 
   /* ── Shell ─────────────────────────────────────────────────────────────── */
+  /* The register now lives INSIDE Settings → Narcotic Inventory (2.1.8), so
+     this route is only a doorway: an old deep link or a stray
+     navigate('narcotics') lands on the page that holds it, which is also where
+     the PIN is asked. Nothing is rendered here, so there is no second copy of
+     the register to drift out of step with the embedded one. */
   render(params = {}) {
+    const el = document.createElement('div');
+    el.innerHTML = `<div style="padding:48px;text-align:center;color:var(--text-muted);">
+        Opening Settings &rarr; Narcotic Inventory…</div>`;
+    const go = () => {
+      if (window.App && window.App.navigate) window.App.navigate('settings', { tab: 'narcotics' });
+      else if (this._onNavigate) this._onNavigate('settings', { tab: 'narcotics' });
+    };
+    setTimeout(go, 0);
+    return el;
+  }
+
+  /* Render the register into a container that somebody else owns — the
+     Settings content area. No topbar and no Back button: the surrounding page
+     already has both. `this._el` is the wrapper, so `_renderTab` and `_go`
+     keep working unchanged and every panel method is reused as-is.
+
+     The tab strip is `.narc-tab`, NOT `.settings-nav-item`: those styles are
+     written for the full-height sidebar and Reports already shares them
+     (gotcha 11), so reusing the class inside the settings content would drag
+     sidebar styling in with it. */
+  renderInto(container, params = {}) {
     if (params.tab)  this._tab  = params.tab;
     if (params.ndId) this._ndId = params.ndId;
 
-    /* The count book is a controlled-drug record. Settings gates the way in,
-       but this screen is reachable by navigate('narcotics') on its own, so it
-       checks for itself rather than trusting the route. Same rule, same place:
-       Auth. No PIN prompt here — the unlock is what the PIN bought. */
-    if (typeof Auth !== 'undefined' && !(Auth.isPharmacistOrAdmin() && Auth.controlledUnlocked())) {
-      this._el = document.createElement('div');
-      this._el.className = 'settings-screen';
-      this._el.innerHTML = `
-        <div class="topbar">
-          <button class="btn btn-outline btn-sm" id="btn-back">&#8592; Back</button>
-          <span style="font-weight:600;font-size:15px;margin-left:8px;">Narcotic &amp; Controlled Inventory</span>
-        </div>
-        <div style="text-align:center;padding:70px 40px;">
-          <div style="font-size:40px;margin-bottom:14px;">&#128274;</div>
-          <div style="font-weight:700;font-size:16px;margin-bottom:8px;">Locked</div>
-          <div style="color:var(--text-muted);font-size:13px;max-width:430px;margin:0 auto;">
-            The narcotic count book opens from
-            <strong>Settings &rarr; Narcotic Inventory</strong>, which asks for your PIN.
-            Only an Admin or a pharmacist (a staff member with a License #) can open it.
-          </div>
-        </div>`;
-      this._el.querySelector('#btn-back')
-        .addEventListener('click', () => this._onNavigate && this._onNavigate('pos'));
-      return this._el;
-    }
-
     this._el = document.createElement('div');
-    this._el.className = 'settings-screen';
+    this._el.className = 'narc-embed';
     this._el.innerHTML = `
-      <div class="topbar">
-        <button class="btn btn-outline btn-sm" id="btn-back">&#8592; Back</button>
-        <span style="font-weight:600;font-size:15px;margin-left:8px;">Narcotic &amp; Controlled Inventory</span>
-        <span id="narc-head-badge" style="margin-left:10px;"></span>
+      <div class="narc-tabs">
+        ${NARC_TABS.map(([id, label]) =>
+          `<button type="button" class="narc-tab${id === this._tab ? ' active' : ''}" data-tab="${id}">${label}</button>`
+        ).join('')}
       </div>
-      <div class="settings-body">
-        <div class="settings-nav">
-          ${[['dashboard', '&#128202; On Hand'],
-             ['count',     '&#128207; Physical Count'],
-             ['movements', '&#128230; Receive &amp; Adjust'],
-             ['register',  '&#128220; Drug Register'],
-             ['ledger',    '&#128214; Register Page'],
-             ['sync',      '&#128260; WinRx Dispenses'],
-             ['reconcile', '&#9878;&#65039; Reconciliation']].map(([id, label]) =>
-            `<div class="settings-nav-item${id === this._tab ? ' active' : ''}" data-tab="${id}">${label}</div>`
-          ).join('')}
-        </div>
-        <div class="settings-content" id="narc-content"></div>
-      </div>`;
+      <div id="narc-content"></div>`;
 
-    this._el.querySelector('#btn-back').addEventListener('click', () => this._onNavigate('pos'));
-    this._el.querySelectorAll('.settings-nav-item').forEach(item => {
+    this._el.querySelectorAll('[data-tab]').forEach(item => {
       item.addEventListener('click', () => {
-        this._el.querySelectorAll('.settings-nav-item').forEach(i => i.classList.remove('active'));
-        item.classList.add('active');
         this._tab = item.dataset.tab;
+        this._el.querySelectorAll('[data-tab]').forEach(i =>
+          i.classList.toggle('active', i.dataset.tab === this._tab));
         this._renderTab();
       });
     });
 
+    container.appendChild(this._el);
     this._renderTab();
     return this._el;
   }
@@ -98,7 +96,7 @@ class NarcoticsScreen {
   _go(tab, ndId) {
     if (ndId) this._ndId = ndId;
     this._tab = tab;
-    this._el.querySelectorAll('.settings-nav-item').forEach(i =>
+    this._el.querySelectorAll('[data-tab]').forEach(i =>
       i.classList.toggle('active', i.dataset.tab === tab));
     this._renderTab();
   }

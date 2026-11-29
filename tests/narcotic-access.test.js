@@ -123,18 +123,42 @@ const ALL = [ADMIN, RPH_CASH, MANAGER, CASHIER, RPH_BLANK];
   check('Settings does not keep its own copy of the rule',
     !/license_number/.test(gate) && /Auth\.isPharmacistOrAdmin\(\)/.test(gate));
   check('nor its own unlock clock', !/Date\.now\(\) [<>]/.test(gate));
-  check('the Open-the-register button is gated too, not just the page',
-    /nx-open[\s\S]{0,320}_mayOpenControlled\(\)[\s\S]{0,260}navigate\('narcotics'\)/.test(settingsSrc));
+  check('the gate returns before the page is rendered',
+    gate.indexOf('return;') !== -1 && /return;\s*\n\s*\}\s*\n\s*\}/.test(gate));
 
-  // And the register screen cannot be walked into directly.
-  check('the register screen checks for itself',
-    /Auth\.isPharmacistOrAdmin\(\) && Auth\.controlledUnlocked\(\)/.test(narcSrc));
-  check('it renders a locked page rather than the book',
-    /Locked[\s\S]{0,400}Settings &rarr; Narcotic Inventory/.test(narcSrc));
-  check('its Back button uses the real callback property',
-    /this\._onNavigate && this\._onNavigate\('pos'\)/.test(narcSrc) && !/this\.onNavigate\b/.test(narcSrc));
-  check('counting still lives in Settings — the nav entry is still there',
+  console.log('\nthe register is IN Settings, not on a screen of its own');
+  check('counting is still a Settings page',
     /case 'narcotics':\s*this\._renderNarcotics\(content\);/.test(settingsSrc));
+  check('the Settings page renders the register into itself',
+    /new NarcoticsScreen\(\{[\s\S]{0,200}\}\);[\s\S]{0,160}renderInto\(content\.querySelector\('#nx-open'\)\)/.test(settingsSrc));
+  check('the "open a separate screen" button is gone',
+    !/id="nx-open">[\s\S]{0,40}Open the Narcotic Register/.test(settingsSrc));
+  check('#nx-open still exists, so every Fix → link still lands somewhere',
+    /id="nx-open"/.test(settingsSrc));
+  check('a failed embed reports instead of leaving the page blank',
+    /narcotic register could not be loaded/.test(settingsSrc));
+  check('the instance is dropped when Settings goes away',
+    /this\._narc && this\._narc\.detach/.test(settingsSrc));
+
+  // The old route must not keep a second, ungated copy of the register.
+  check('the standalone route no longer renders the book',
+    /render\(params = \{\}\) \{[\s\S]{0,700}navigate\('settings', \{ tab: 'narcotics' \}\)/.test(narcSrc));
+  check('and it builds no tab strip or content area of its own',
+    !/id="narc-content"[\s\S]{0,200}topbar/.test(narcSrc) &&
+    (narcSrc.match(/id="narc-content"/g) || []).length === 1);
+  check('renderInto reuses the panels rather than copying them',
+    /renderInto\(container, params = \{\}\)[\s\S]{0,900}this\._renderTab\(\)/.test(narcSrc));
+  check('no stray Back button handler left behind',
+    !/this\.onNavigate\b/.test(narcSrc));
+
+  // Style leak: Reports already shares .settings-nav-item (gotcha 11).
+  const css = fs.readFileSync(path.join(ROOT, 'css/style.css'), 'utf8');
+  check('the embedded tabs do not reuse the sidebar class',
+    !/class="settings-nav-item/.test(narcSrc) && /class="narc-tab/.test(narcSrc));
+  check('and those tabs are styled', /\.narc-tab\b/.test(css) && /\.narc-tab\.active/.test(css));
+  check('tab clicks are scoped to the embed, not the whole document',
+    /this\._el\.querySelectorAll\('\[data-tab\]'\)/.test(narcSrc) &&
+    !/document\.querySelectorAll\('\[data-tab\]'\)/.test(narcSrc));
 
   console.log(`\n${passed} passed, ${failed} failed`);
   process.exit(failed ? 1 : 0);
