@@ -48,7 +48,7 @@ is a Mac (this repo). **Claude cannot run the app** — the user tests on Window
 - **Must stay in sync with** `electron-app/package.json` `"version"` (that names the installer `.exe`).
 - Shown in-app on the **login screen** and **Settings top-right**.
 - Scheme: `MAJOR.MINOR.PATCH`. Most builds = PATCH bump.
-- **Current version: 2.1.10**
+- **Current version: 2.1.11**
 - When making a build, bump both files and note it in the Work Log below.
 
 ---
@@ -201,8 +201,19 @@ pharmacy-pos/
     person's name; and `EntryDate` is **varchar(20)**, so ordering by it sorts text and writing a
     `Date` into it is a conversion error (`_faxDateValue` branches on the real column type).
     A fax is **never** filed without a patient: `/pushFax` resolves the PHN against `PATIENT` and
-    confirms it exists *before a byte is copied*. Writing needs **INSERT** on that one table — the POS
-    login is `db_datareader` (`SQL-SETUP.md`), so the push fails until it is granted.
+    confirms it exists *before a byte is copied*. **This install connects as an ADMIN login
+    (`oatwin`), not the read-only `pos_user` of `SQL-SETUP.md`, so no GRANT is needed here** — and
+    that also means a POS bug can write anywhere in WinRx, which is how 2.1.10 managed to take
+    WinMail down.
+    **NEVER leave a text column NULL in a WinRx table.** WinRx's own screens are VB/WinForms and read
+    columns with `Conversions.ToString()`, which throws `InvalidCastException: 'DBNull' to 'String'`
+    on the first null — killing the whole screen before it paints, not just that row. 2.1.10 filled
+    only the columns it mapped and left `SRFAXID`, `SRFAXFILENAME` and `FAXNUM` null; **one POS row
+    took WinMail's Fax Inbox tab down on load** (`DisplayInbox`, `frmMain.cs:1473`). WinRx's own
+    writer always populates them, so it never null-checks. Any row we insert must look structurally
+    like one of WinRx's: `/pushFax` now writes `''` into every writable text column
+    (`_faxIsWritableText`), skipping identity and computed columns. **`/saveDocument` inserts into
+    `DOCUMENTS` the same partial way and has not been audited for this.**
     **Do NOT add `/save-pdf-file` to `SQL_ROUTES`** — it only writes a file, and putting it behind
     `ensureSqlPool()` would stop PDFs saving exactly when WinRx is down.
 
@@ -280,7 +291,50 @@ pharmacy-pos/
 
 ## Work Log (newest first — append new entries here)
 
-### 2.1.10 — (current)
+### 2.1.11 — (current)
+**I BROKE WINRX'S FAX INBOX, and this fixes it.** Reported with the WinRx crash dialog and its full
+stack trace. **⚠ `main.js` changed → REBUILD REQUIRED.**
+- **What the owner saw:** WinMail's **Fax Inbox** tab blank, and
+  `System.InvalidCastException: Conversion from type 'DBNull' to type 'String' is not valid` at
+  `WinMail.frmMain.DisplayInbox() … frmMain.cs:line 1473`, thrown from `TabPage1_Enter` during
+  `frmMain_Load`. The tab was dead on arrival, every launch.
+- **They asked whether a diagnostic SELECT I had given them caused it. It did not** — two reads of
+  `sys.database_permissions` / `sys.database_role_members`, and they matched nothing anyway because
+  that query named `pos_user` while this install connects as `oatwin`. The stack trace is a UI
+  null-conversion, not SQL. **The cause was my INSERT.**
+- **ROOT CAUSE — a partial row.** `/pushFax` filled only the columns it had mapped (`FILENAME`,
+  `FaxPHN`, `NAME`, `PAGES`, `EntryDate`, `Unread`, `Note`, `Guid`, `Message`) and left every other
+  text column NULL — notably **`SRFAXID`**, **`SRFAXFILENAME`** and **`FAXNUM`**, the last because
+  the Settings page never sends a sender number. WinRx's own SRFax writer always populates those, so
+  `DisplayInbox()` never null-checks them, and `Conversions.ToString(DBNull)` throws on the **first**
+  one — before the grid paints. So a single row from this POS disabled the pharmacy's whole fax
+  inbox. Same family as 1.4.23: a row that lists and does not work, because I matched the columns I
+  understood and ignored the rest.
+- **FIX — never write NULL.** After the mapped values, `/pushFax` writes `''` into **every writable
+  text column the table has**. `_faxIsWritableText` allows only `char`/`nchar`/`varchar`/`nvarchar`/
+  `text`/`ntext`, and **skips identity and computed columns** — writing either fails the whole
+  insert — which `_faxTableColumns` now detects with `COLUMNPROPERTY(… 'IsIdentity' / 'IsComputed')`
+  rather than guessing from the name. Numeric and date columns are deliberately left alone: a 0 or an
+  epoch in a column whose meaning we do not know is a worse lie than a blank.
+- **Recovery for the existing bad row** (the owner runs this; it is their dispensing database):
+  `SELECT … FROM WINMAIL_RECEIVED ORDER BY ID DESC` to see it, then
+  `DELETE FROM WINMAIL_RECEIVED WHERE Note = 'Filed by Pharmacy POS';`. POS rows are also recognisable
+  by `FILENAME` starting `POSFAX`. The copied file in the WinRx fax folder is harmless either way.
+- **Gotcha 17 rewritten** with the NULL rule and with the login correction — it still claimed the POS
+  connects read-only and needs a GRANT, which is false for this install and was the basis of advice I
+  gave the owner twice.
+- **`/saveDocument` does the same partial insert into `DOCUMENTS` and has NOT been audited.** If
+  WinRx's document screen reads a column we leave null, it will fail the same way. That is the next
+  thing to check, and it may also explain 2.1.1's "no POS row ever appeared".
+- **Tests — `tests/fax-inbox.test.js` now 155 assertions** (was 134): every text type writable, int /
+  datetime / image / uniqueidentifier left alone, identity and computed never written, `SRFAXID` and
+  `SRFAXFILENAME` confirmed to be unmapped *and* text (so only the blanket fill reaches them), and in
+  the route — the fill runs after the mapped values so it cannot overwrite one, it skips a column
+  already given a value, identity/computed are detected rather than assumed, and the reason is
+  written where the next person will read it.
+- `?v=`: `version.js`(40). No renderer file changed — this is entirely in `main.js`.
+
+### 2.1.10
 **Asked (with a screenshot showing `WinRx DGTYPE = "N"`): "for suggestion, only suggest ones with
 'N' or 'C' as drug type."** **⚠ `main.js` changed → REBUILD REQUIRED.**
 - **This is the owner confirming what the codes mean, which is the one thing 2.1.3 would not

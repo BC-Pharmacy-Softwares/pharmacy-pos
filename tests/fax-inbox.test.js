@@ -97,7 +97,8 @@ function load(pool) {
   return new Function('sqlPool', 'sql',
     faxBlock + pushBlock +
     '\nreturn { _discoverFaxTable, _faxSelectExpr, _faxOrderBy, _faxFolders, _isPlainIdent,' +
-    '         _mapFaxCols, _faxNameShape, _faxDateValue, _resolveFaxPatient };'
+    '         _mapFaxCols, _faxNameShape, _faxDateValue, _resolveFaxPatient,' +
+    '         _faxIsWritableText };'
   )(pool, sql);
 }
 
@@ -313,6 +314,37 @@ const SCHEMA = {
     eq('a nameless patient record falls back to the PHN', r.label, '55');
   }
 
+  console.log('\na row must never carry a NULL text column (2.1.11)');
+  {
+    const { pool } = fakePool(SCHEMA);
+    const m = load(pool);
+    const yes = (t, extra = {}) => m._faxIsWritableText({ col: 'X', type: t, ...extra });
+    check('varchar can take an empty string',  yes('varchar'));
+    check('nvarchar too',                      yes('nvarchar'));
+    check('char and nchar too',                yes('char') && yes('nchar'));
+    check('text and ntext too',                yes('text') && yes('ntext'));
+    check('an int is left alone',              !yes('int'));
+    check('a datetime is left alone',          !yes('datetime'));
+    check('an image is left alone',            !yes('image'));
+    check('a uniqueidentifier is left alone',  !yes('uniqueidentifier'));
+    // Writing either of these fails the whole INSERT.
+    check('an identity column is never written', !yes('varchar', { identity: true }));
+    check('a computed column is never written',  !yes('varchar', { computed: true }));
+    check('nothing at all is not writable',    !m._faxIsWritableText(null));
+
+    // The three that actually broke WinMail: left NULL by 2.1.10.
+    const map = m._mapFaxCols(WINMAIL);
+    const mapped = new Set(Object.values(map).filter(Boolean).map(c => c.col.toUpperCase()));
+    for (const col of ['SRFAXID', 'SRFAXFILENAME']) {
+      check(`${col} is not one of the mapped columns, so only the blanket fill reaches it`,
+        !mapped.has(col));
+      check(`${col} is text, so the blanket fill does reach it`,
+        m._faxIsWritableText(WINMAIL.find(c => c.col.toUpperCase() === col)));
+    }
+    check('the identity ID column would be skipped',
+      !m._faxIsWritableText({ col: 'ID', type: 'int', identity: true }));
+  }
+
   console.log('\nwiring in main.js');
   {
     const route = mainSrc.slice(mainSrc.indexOf("expressApp.post('/pushFax'"),
@@ -339,6 +371,17 @@ const SCHEMA = {
     check('the fax is filed unread so staff see it', /add\(m\.unreadCol, sql\.Int, 1\)/.test(route));
     check('a read-only login is explained rather than shown as a raw SQL error',
       /permission\|denied[\s\S]{0,200}read-only/.test(route));
+    check('every writable text column is filled, not just the mapped ones',
+      /for \(const c of cols\)[\s\S]{0,260}_faxIsWritableText\(c\)[\s\S]{0,260}add\(c, sql\.VarChar\(8000\), ''\)/.test(route));
+    check('the blanket fill runs AFTER the mapped values, so it cannot overwrite one',
+      route.indexOf('add(m.msgCol') < route.indexOf('for (const c of cols)'));
+    check('and it skips a column already given a value',
+      /for \(const c of cols\)[\s\S]{0,300}insertCols\.some\(x => x\.toUpperCase\(\) === c\.col\.toUpperCase\(\)\)[\s\S]{0,80}continue/.test(route));
+    check('identity and computed columns are detected, not guessed',
+      /COLUMNPROPERTY\([\s\S]{0,200}'IsIdentity'/.test(mainSrc) &&
+      /COLUMNPROPERTY\([\s\S]{0,200}'IsComputed'/.test(mainSrc));
+    check('the reason is recorded where the next person will read it',
+      /DBNull[\s\S]{0,200}before the grid paints/.test(route));
     check('the patient is resolved BEFORE anything is copied',
       route.indexOf('_resolveFaxPatient(') !== -1 &&
       route.indexOf('_resolveFaxPatient(') < route.indexOf('copyFile('));

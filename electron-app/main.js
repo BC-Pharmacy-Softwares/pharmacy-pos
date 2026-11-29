@@ -1847,14 +1847,27 @@ function addSqlRoutes(expressApp) {
     const result = await sqlPool.request()
       .input('tbl', sql.VarChar, String(name))
       .query(`
-        SELECT COLUMN_NAME, DATA_TYPE, CHARACTER_MAXIMUM_LENGTH
-        FROM INFORMATION_SCHEMA.COLUMNS
-        WHERE TABLE_NAME = @tbl
-        ORDER BY ORDINAL_POSITION
+        SELECT c.COLUMN_NAME, c.DATA_TYPE, c.CHARACTER_MAXIMUM_LENGTH,
+               COLUMNPROPERTY(OBJECT_ID(QUOTENAME(c.TABLE_SCHEMA) + '.' + QUOTENAME(c.TABLE_NAME)),
+                              c.COLUMN_NAME, 'IsIdentity') AS IsIdentity,
+               COLUMNPROPERTY(OBJECT_ID(QUOTENAME(c.TABLE_SCHEMA) + '.' + QUOTENAME(c.TABLE_NAME)),
+                              c.COLUMN_NAME, 'IsComputed') AS IsComputed
+        FROM INFORMATION_SCHEMA.COLUMNS c
+        WHERE c.TABLE_NAME = @tbl
+        ORDER BY c.ORDINAL_POSITION
       `);
     return result.recordset.map(r => ({
       col: r.COLUMN_NAME, type: r.DATA_TYPE, max: r.CHARACTER_MAXIMUM_LENGTH,
+      identity: r.IsIdentity === 1, computed: r.IsComputed === 1,
     }));
+  }
+
+  /* A column an empty string can safely be written into. Identity and
+     computed columns would fail the insert; numeric and date columns are left
+     alone deliberately (see the loop in /pushFax). */
+  function _faxIsWritableText(c) {
+    if (!c || c.identity || c.computed) return false;
+    return /^(char|nchar|varchar|nvarchar|text|ntext)$/.test(String(c.type || '').toLowerCase());
   }
 
   /* Returns { table, cols, candidates } — table is null when nothing fits. */
@@ -2202,6 +2215,26 @@ function addSqlRoutes(expressApp) {
       add(m.guidCol,   sql.VarChar(36),  crypto.randomUUID());
       add(m.msgCol,    sql.VarChar(500),
           `Incoming fax for ${patient.label} (PHN ${patient.phn})`.slice(0, 500));
+
+      /* NEVER leave a text column NULL. 2.1.10 filled only the columns it
+         understood and left the rest — including SRFaxID, SRFaxFileName and,
+         because the page sends no sender, FAXNUM. WinRx's own fax inbox reads
+         those with Conversions.ToString(), which throws "Conversion from type
+         'DBNull' to type 'String' is not valid" on the FIRST null it meets,
+         before the grid paints. One row from this POS therefore took WinMail's
+         entire Fax Inbox tab down on load (DisplayInbox, frmMain.cs:1473).
+
+         WinRx's own SRFax writer always populates them, so it never null-
+         checks. A row we write has to look structurally like one of its own:
+         every writable text column gets at least an empty string. Identity and
+         computed columns are skipped — writing either fails the insert — and
+         numeric and date columns are left alone, because a 0 or an epoch in a
+         column whose meaning we do not know is a worse lie than a blank. */
+      for (const c of cols) {
+        if (!_faxIsWritableText(c)) continue;
+        if (insertCols.some(x => x.toUpperCase() === c.col.toUpperCase())) continue;
+        add(c, sql.VarChar(8000), '');
+      }
 
       const stmt = `INSERT INTO [${table}] (${insertCols.join(', ')}) VALUES (${insertVals.join(', ')})`;
       await request.query(stmt);
