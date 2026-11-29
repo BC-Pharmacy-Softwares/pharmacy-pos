@@ -795,9 +795,23 @@ function registerIpcHandlers() {
      nothing deleted: the same rules as the manual push (gotcha 17). */
   const FAX_TASK      = 'PharmacyPOS Fax to WinRx';
   const faxScriptPath = () => path.join(app.getPath('userData'), 'fax-to-winrx.ps1');
+  const faxVbsPath    = () => path.join(app.getPath('userData'), 'fax-to-winrx.vbs');
   const psStr         = (v) => `'${String(v).replace(/'/g, "''")}'`;
-  const faxTaskRun    = () =>
-    `powershell -NoProfile -ExecutionPolicy Bypass -File "${faxScriptPath()}"`;
+  const vbsStr        = (v) => `"${String(v).replace(/"/g, '""')}"`;
+  /* The task launches WSCRIPT, not PowerShell. Task Scheduler runs a console
+     program in the logged-on session, so `powershell -File …` puts a black
+     window on the till every few minutes — `-WindowStyle Hidden` only hides
+     it after the console host has already appeared, so it still flashes.
+     wscript has no console of its own and starts PowerShell with window style
+     0, so nothing is ever drawn.
+     shortcut: a locked-down PC may block wscript; then the task fails and
+     Send waiting faxes now reports it. Upgrade to a compiled launcher only if
+     that actually happens. */
+  const faxTaskRun    = () => `wscript.exe "${faxVbsPath()}" //B //Nologo`;
+  const faxVbs        = () =>
+    "' Written by Pharmacy POS - runs the fax copy with no window on screen.\r\n" +
+    'CreateObject("WScript.Shell").Run "powershell.exe -NoProfile -ExecutionPolicy Bypass -File " & ' +
+    `Chr(34) & ${vbsStr(faxScriptPath())} & Chr(34), 0, False\r\n`;
   // The same thing as one line the owner can paste into a command prompt.
   const faxTaskCommand = (every) =>
     `schtasks /Create /F /SC MINUTE /MO ${every} /TN "${FAX_TASK}" ` +
@@ -841,7 +855,8 @@ function registerIpcHandlers() {
 
     if (action === 'status') {
       const r = await schtasks(['/Query', '/TN', FAX_TASK, '/FO', 'LIST']);
-      return { ok: true, exists: r.ok, detail: r.out.trim(), command, script: faxScriptPath() };
+      return { ok: true, exists: r.ok, detail: r.out.trim(), command, script: faxScriptPath(),
+               windowless: /wscript/i.test(r.out) };
     }
     if (action === 'remove') {
       const r = await schtasks(['/Delete', '/TN', FAX_TASK, '/F']);
@@ -858,6 +873,7 @@ function registerIpcHandlers() {
     }
     try {
       await fs.promises.writeFile(faxScriptPath(), faxScript(srcFolder, destFolder, faxSentLog()), 'utf8');
+      await fs.promises.writeFile(faxVbsPath(), faxVbs(), 'utf8');
     } catch (e) {
       return { ok: false, command, error: `Could not write ${faxScriptPath()}: ${e.code || e.message}` };
     }

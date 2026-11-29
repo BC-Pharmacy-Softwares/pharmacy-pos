@@ -5176,8 +5176,8 @@ class SettingsScreen {
         <h4 style="margin:18px 0 6px;font-size:14px;">Send new faxes automatically</h4>
         <p class="text-muted" style="font-size:13px;max-width:760px;">
           Windows copies anything new from the incoming folder into WinRx's fax folder on a timer,
-          whether or not the POS is open. Switch it on and off here &mdash; you never need to open
-          Task Scheduler. A fax the POS has already sent is skipped, and so is one this schedule has
+          whether or not the POS is open, and with nothing shown on screen. Switch it on and off
+          here &mdash; you never need to open Task Scheduler. A fax the POS has already sent is skipped, and so is one this schedule has
           already copied, so nothing goes across twice.
         </p>
         <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:8px;">
@@ -5328,8 +5328,16 @@ class SettingsScreen {
       const r = await sched('status');
       if (!r) return;
       if (r.unsupported) { schedSay(esc(r.error), 'var(--text-muted)'); return; }
-      if (r.exists) schedSay(`&#10003; On — Windows copies new faxes every ${esc(String(schedMins()))} ` +
-                             'minutes, whether or not the POS is open.', 'var(--success)');
+      if (r.exists && !r.windowless) {
+        // A task created before 2.1.16 launches PowerShell directly, which
+        // puts a console window on the till every few minutes.
+        schedSay(`&#10003; On, but it still shows a PowerShell window every ${esc(String(schedMins()))} ` +
+                 'minutes. Press <strong>Turn on</strong> once to replace it with the silent version.',
+                 '#8a6d3b');
+      } else if (r.exists) {
+        schedSay(`&#10003; On — Windows copies new faxes every ${esc(String(schedMins()))} ` +
+                 'minutes, whether or not the POS is open. Nothing appears on screen.', 'var(--success)');
+      }
       else schedSay('Off — a fax goes across only when you press <strong>Send to WinRx</strong>.',
                     'var(--text-muted)');
     };

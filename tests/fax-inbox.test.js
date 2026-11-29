@@ -701,6 +701,24 @@ const SCHEMA = {
       /faxTaskCommand/.test(sch) && /id="fax-sched-cmd"/.test(settings));
     check('the folders are baked into the script, not quoted through schtasks',
       /psStr\(src\)/.test(sch) && !/-Src /.test(sch));
+
+    /* Reported from the floor: a PowerShell window popped up on the till
+       every five minutes. Task Scheduler runs a console program in the
+       logged-on session, and -WindowStyle Hidden only hides the window after
+       the console host has drawn it, so it still flashes. */
+    check('the task launches wscript, never PowerShell directly',
+      /wscript\.exe "\$\{faxVbsPath\(\)\}"/.test(sch) &&
+      !/const faxTaskRun\s+= \(\) => `powershell/.test(sch));
+    check('and wscript starts PowerShell with window style 0',
+      /WScript\.Shell"\)\.Run "powershell\.exe/.test(sch) && /, 0, False/.test(sch));
+    check('the launcher is written alongside the script',
+      /writeFile\(faxVbsPath\(\), faxVbs\(\)/.test(sch));
+    check('the script path is quoted inside the VBS, not pasted bare',
+      /Chr\(34\) & \$\{vbsStr\(faxScriptPath\(\)\)\} & Chr\(34\)/.test(sch));
+    check('a task made before this still copies, and the page says to redo it',
+      /windowless: \/wscript\/i\.test\(r\.out\)/.test(sch) &&
+      /still shows a PowerShell window/.test(settings) &&
+      /Press <strong>Turn on<\/strong> once/.test(settings));
     check('switching it on or off is audited',
       /Fax auto-send scheduled every/.test(settings) && /Fax auto-send schedule removed/.test(settings));
     check('a failed schtasks reports its own error rather than claiming success',

@@ -48,7 +48,7 @@ is a Mac (this repo). **Claude cannot run the app** — the user tests on Window
 - **Must stay in sync with** `electron-app/package.json` `"version"` (that names the installer `.exe`).
 - Shown in-app on the **login screen** and **Settings top-right**.
 - Scheme: `MAJOR.MINOR.PATCH`. Most builds = PATCH bump.
-- **Current version: 2.1.15**
+- **Current version: 2.1.16**
 - When making a build, bump both files and note it in the Work Log below.
 
 ---
@@ -321,7 +321,39 @@ pharmacy-pos/
 
 ## Work Log (newest first — append new entries here)
 
-### 2.1.15 — (current)
+### 2.1.16 — (current)
+**Reported from the floor: "when schedule is working, powershell pops up on the screen."**
+⚠ `main.js` changed → **REBUILD REQUIRED.**
+
+- **Exactly right, and my fault.** 2.1.14 pointed the task at
+  `powershell -NoProfile -ExecutionPolicy Bypass -File …`. Task Scheduler runs a console program
+  **in the logged-on session**, so every five minutes a black window appeared on the till. The
+  usual first thought, `-WindowStyle Hidden`, does **not** fix it: PowerShell applies that after
+  the console host has already been created, so the window still flashes — on a counter that is no
+  better.
+- **FIX — the task launches `wscript.exe`, which has no console of its own**, and a two-line VBS
+  launcher starts PowerShell with window style **0**. Nothing is ever drawn. The `.ps1` is
+  unchanged and still does the work; the `.vbs` is written beside it in userData whenever the
+  schedule is switched on, and the script path is quoted inside it with `Chr(34)` rather than
+  pasted bare.
+  *shortcut, and it is in the code:* a locked-down PC could block `wscript` — then the task fails
+  and **Send waiting faxes now** says so. A compiled launcher only if that actually happens.
+- **An install that already has the old task keeps the window until it is re-created**, so the
+  status line checks for it: `status` reports `windowless` from what `schtasks /Query` prints, and
+  the page says *"On, but it still shows a PowerShell window every N minutes. Press **Turn on**
+  once to replace it with the silent version."* in amber. Pressing it overwrites the task (`/F`).
+  Without that line the owner would install the fix and watch the window keep appearing.
+- **Tests — `tests/fax-inbox.test.js` 226** (was 221): the task launches wscript and never
+  PowerShell directly, the launcher starts it with window style 0, the `.vbs` is written alongside
+  the `.ps1`, the path is quoted inside the VBS, and an old task is detected and called out on the
+  page. All 14 suites green.
+- **Still only checked by rendering what gets written** — the VBS and the `schtasks` line were
+  printed and read, but nothing here can run either. If a window still appears, the task was not
+  re-created; check it with `schtasks /Query /TN "PharmacyPOS Fax to WinRx" /FO LIST /V` and look
+  at **Task To Run**.
+- `?v=`: `version.js`(45), `settings.js`(79).
+
+### 2.1.15
 **Asked: "can you check if pdf receipt is being pushed to patient documents? directly by our app?"
 — it is, and tracing it found the hole 2.1.11 left behind.** ⚠ `main.js` changed →
 **REBUILD REQUIRED.**
