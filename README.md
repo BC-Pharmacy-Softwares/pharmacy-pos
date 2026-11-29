@@ -4,7 +4,7 @@ A point-of-sale system for pharmacies. It rings up prescriptions and OTC product
 takes payments, keeps compliance records, tracks patient accounts, talks to WinRx and
 McKesson, and prints receipts, shelf tags, and reports — all from one Windows app.
 
-> **Version 2.1.19.** The installed version is shown on the login screen and at the
+> **Version 2.1.20.** The installed version is shown on the login screen and at the
 > top-right of Settings. Check it before reporting a problem.
 >
 > **Download the latest installer:**
@@ -893,4 +893,4 @@ Copy it from the old account to the new one.
 
 ---
 
-*Pharmacy POS — User & Setup Guide · v2.1.19*
+*Pharmacy POS — User & Setup Guide · v2.1.20*

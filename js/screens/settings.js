@@ -5208,18 +5208,20 @@ class SettingsScreen {
         <hr style="margin:20px 0;" />
         <h3>Pushed into WinRx</h3>
         <p class="text-muted" style="font-size:13px;">
-          What this POS has filed, newest first. WinRx's own row knows the file it ended up with,
-          not the file it came from, so this is the only record of <em>which</em> arriving fax went
-          across. A fax listed twice was pushed twice.
+          Everything that has gone across from this PC, newest first &mdash; sent by hand here, or
+          copied by the schedule. WinRx's own row knows the file it ended up with, not the file it
+          came from, so this is the only record of <em>which</em> arriving fax went across. A fax
+          listed twice went twice.
         </p>
         <div id="fax-history" style="font-size:12px;"></div>
         <div style="margin-top:10px;">
           <button class="btn btn-outline" id="fax-history-clear" style="font-size:12px;">Clear this log</button>
           <span id="fax-history-cleared" style="margin-left:8px;font-size:12px;"></span>
           <div class="fd-what" style="margin-top:4px;max-width:760px;">
-            Empties this list only. Nothing is removed from WinRx and no fax is un-filed. What you lose
-            is the &#10003; marker on the waiting list above, so a fax that has already gone across will no
-            longer warn you before it goes a second time.
+            Empties the POS's own entries only &mdash; the schedule's runs stay in its run log, and
+            nothing is removed from WinRx. What you lose is the &#10003; marker on the waiting list
+            above, so a fax that has already gone across will no longer warn you before it goes a
+            second time.
           </div>
         </div>
 
@@ -5561,11 +5563,30 @@ class SettingsScreen {
 
     /* Everything this POS has filed. Local, because WinRx cannot answer it:
        its row names the file we wrote, not the one that arrived. */
-    const renderHistory = () => {
+    /* The Windows task runs OUTSIDE the app, so it cannot write to the POS's
+       database — it records what it copied in its own run log. Without this
+       the history said "nothing has been pushed" while the waiting list said
+       the fax had gone, which is worse than having no history at all. */
+    const scheduledPushes = async () => {
+      if (!window.electronAPI || !window.electronAPI.faxSchedule) return [];
+      const r = await window.electronAPI.faxSchedule({ action: 'log' });
+      return (r && r.lines ? r.lines : []).reduce((out, line) => {
+        const m = line.match(/^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})\s+copied (.+?) -> (.+)$/);
+        if (m) out.push({ pushed_at: m[1].replace(' ', 'T'), source_name: m[2],
+                          stored_name: m[3], winrx_table: 'WinRx fax inbox',
+                          staff_name: 'Windows schedule' });
+        return out;
+      }, []);
+    };
+
+    const renderHistory = async () => {
       const box = content.querySelector('#fax-history');
       if (!box) return;
       let rows = [];
       try { rows = (DB.getFaxPushes && DB.getFaxPushes({ limit: 100 })) || []; } catch (_) {}
+      try { rows = rows.concat(await scheduledPushes()); } catch (_) {}
+      // Newest first across both sources.
+      rows.sort((a, b) => new Date(b.pushed_at) - new Date(a.pushed_at));
       if (!rows.length) {
         box.innerHTML = '<span class="text-muted">Nothing has been pushed into WinRx from this POS yet.</span>';
         return;

@@ -512,8 +512,33 @@ const SCHEMA = {
       /r\.winrx_table/.test(settings));
     check('both lists refresh after a push without a reload',
       /renderHistory\(\);/.test(settings) && /data-sent=/.test(settings));
+    /* A `const` arrow called before its line would throw. The declaration is
+       matched exactly, so a changed signature fails here instead of making
+       indexOf return -1 and the comparison pass for the wrong reason. */
     check('renderHistory is declared before it is called at the end',
-      settings.indexOf('const renderHistory = () =>') < settings.lastIndexOf('renderHistory();'));
+      settings.includes('const renderHistory = async () =>') &&
+      settings.indexOf('const renderHistory = async () =>') < settings.lastIndexOf('renderHistory();'));
+
+    /* The Windows task runs outside the app and cannot write to the POS
+       database, so a fax it copied showed as gone on the waiting list while
+       the history said nothing had ever been pushed. */
+    check('the history includes what the schedule copied',
+      /const scheduledPushes = async \(\)/.test(settings) &&
+      /rows\.concat\(await scheduledPushes\(\)\)/.test(settings));
+    check('…read from the run log, which is the only place it is recorded',
+      /faxSchedule\(\{ action: 'log' \}\)[\s\S]{0,200}copied \(\.\+\?\) -> /.test(settings));
+    check('…only copy lines, never a STOP or a FAILED line',
+      /\^\(\\d\{4\}-\\d\{2\}-\\d\{2\} \\d\{2\}:\\d\{2\}:\\d\{2\}\)\\s\+copied /.test(settings));
+    check('…labelled so it is clear nobody pressed a button',
+      /staff_name: 'Windows schedule'/.test(settings));
+    check('…and both sources shown newest first',
+      /rows\.sort\(\(a, b\) => new Date\(b\.pushed_at\) - new Date\(a\.pushed_at\)\)/.test(settings));
+    check('a failed log read does not lose the POS\'s own history',
+      /try \{ rows = rows\.concat\(await scheduledPushes\(\)\); \} catch \(_\) \{\}/.test(settings));
+    check('the section no longer claims to be only what was sent by hand',
+      /sent by hand here, or\s*\n?\s*copied by the schedule/.test(settings));
+    check('and Clear says the schedule\'s runs are not in it',
+      /the schedule's runs stay in its run log/.test(settings));
 
 
     const health = fs.readFileSync(path.join(ROOT, 'js/utils/settings-health.js'), 'utf8');

@@ -48,7 +48,7 @@ is a Mac (this repo). **Claude cannot run the app** — the user tests on Window
 - **Must stay in sync with** `electron-app/package.json` `"version"` (that names the installer `.exe`).
 - Shown in-app on the **login screen** and **Settings top-right**.
 - Scheme: `MAJOR.MINOR.PATCH`. Most builds = PATCH bump.
-- **Current version: 2.1.19**
+- **Current version: 2.1.20**
 - When making a build, bump both files and note it in the Work Log below.
 
 ---
@@ -321,7 +321,42 @@ pharmacy-pos/
 
 ## Work Log (newest first — append new entries here)
 
-### 2.1.19 — (current)
+### 2.1.20 — (current)
+**Asked (with a screenshot showing *✓ by the schedule* above *Nothing has been pushed into WinRx
+from this POS yet*): "if it has been pushed, why did not go into 'Pushed into WinRx' section?"**
+No `main.js`/`preload.js` change, but rebuild so `resources/app/` keeps up.
+
+- **Because the Windows task runs OUTSIDE the app.** *Pushed into WinRx* reads `fax_pushes`, a
+  table in the POS's own database, written by the renderer when somebody presses *Send to WinRx*.
+  PowerShell cannot write to it, so a fax the schedule copied was recorded only in the shared
+  marker and the run log — the waiting list knew (it reads the marker) and the history did not.
+  Working as built, and the build was wrong: the section stated it was *the only record of which
+  arriving fax went across*, and that stopped being true the moment 2.1.14 added a second sender.
+  Two sources of truth disagreeing on one screen is the fault AR was rebuilt for in 1.4.9.
+- **FIX — the history shows both.** `scheduledPushes()` reads the run log through the existing
+  read-only `log` action and turns each `copied <arrived> -> <stored>` line into a row, stamped
+  with the time the script wrote it and attributed to **Windows schedule** so it is obvious nobody
+  pressed a button. The two sources are merged and sorted newest-first. Only `copied` lines are
+  taken — a `STOP` or `FAILED` line is not a push. A log that cannot be read leaves the POS's own
+  history intact rather than emptying the table.
+- **Wording corrected where it over-claimed**: the section now says *everything that has gone
+  across from this PC — sent by hand here, or copied by the schedule*, and **Clear this log** says
+  it empties the POS's own entries only, the schedule's runs staying in its run log (it would
+  otherwise look like a clear that silently does nothing to half the list).
+- **A test that had quietly stopped testing anything.** `renderHistory` became `async`, and the
+  guard `indexOf('const renderHistory = () =>') < lastIndexOf('renderHistory();')` then compared
+  **-1** against a real index and passed for the wrong reason. It now asserts the declaration
+  exists before comparing. Third time in this project that a passing test needed its expectation
+  checked (1.4.16, 1.4.19).
+- **Tests — `tests/fax-inbox.test.js` 235** (was 227): the schedule's copies reach the history,
+  read from the run log, only copy lines taken, labelled as the schedule, both sources sorted
+  together, a failed log read keeping the POS's own rows, and both corrected sentences. All 14
+  suites green.
+- **Still not seen on Windows.** The parse was run against real log lines by hand; the merged
+  table has not been rendered on the till.
+- `?v=`: `version.js`(49), `settings.js`(82).
+
+### 2.1.19
 **Sent the saved PDF itself: "there is a bug on the saved, not proper sizing."**
 ⚠ `main.js` changed → **REBUILD REQUIRED.**
 
