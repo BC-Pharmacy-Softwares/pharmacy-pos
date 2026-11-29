@@ -169,7 +169,7 @@ const SettingsLink = (() => {
     ['Settings → Folders & Backup → Save Folders',               'folders',      ''],
     ['Settings → WinRx & McKesson → McKesson Login',             'mckesson',     '#mk-user'],
     ['Settings → WinRx & McKesson → WinRx Connection',           'sql',          '#sql-server'],
-    ['Settings → WinRx & McKesson → Fax',                        'fax',          '#fax-table'],
+    ['Settings → WinRx & McKesson → WinRx Inbound Fax',           'fax',          '#fax-table'],
     ['Settings → Folders & Backup',                              'folders',      ''],
     ['Settings → Email & Reports',                               'emailreports', '#er-service'],
     ['Settings → Card Terminal',                                 'clover',       '#term-type'],

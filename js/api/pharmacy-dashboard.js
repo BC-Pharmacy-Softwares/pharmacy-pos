@@ -419,10 +419,14 @@ const PharmacyDashboardAPI = (() => {
 
   /* ── Fax inbox (WinRx WINMAIL_RECEIVED) ──────────────────────────────
 
-     getFaxInbox is READ ONLY — it is how the real row shape and WinRx's own
-     fax folder get read off a genuine fax instead of guessed at.
-     pushFax files one received fax: the file is copied into WinRx's fax folder
-     first, then a row is written naming it (the 1.4.23 order).              */
+     getFaxInbox and getErxInbox are READ ONLY — they are how the real row
+     shape and WinRx's own folders get read off a genuine row instead of
+     guessed at.
+     pushFax files one received fax: the file is copied into WinRx's folder
+     first, then a row is written naming it (the 1.4.23 order). WHERE that row
+     goes is decided by the PHN (2.1.12): a named patient sends it to the
+     e-prescribing inbox (ERX), no patient sends it to the general fax inbox
+     (WINMAIL_RECEIVED) for somebody to assign.                              */
 
   async function getFaxInbox({ limit = 5, table } = {}) {
     if (!_localApi()) throw new Error('WinRx is not connected → Settings → WinRx & McKesson → WinRx Connection.');
@@ -436,33 +440,57 @@ const PharmacyDashboardAPI = (() => {
     return json;
   }
 
-  async function pushFax({ sourcePath, phn, faxNumber, name, note, pages, dryRun } = {}) {
+  /* The e-prescribing inbox, read-only. Nothing is known about ERX's columns
+     beyond XFAX and XSOURCE, so this is what settles whether a fax can be
+     filed there at all: it reports the column mapping the writer would use
+     and whether that is enough (canFile). */
+  async function getErxInbox({ limit = 5, table } = {}) {
+    if (!_localApi()) throw new Error('WinRx is not connected → Settings → WinRx & McKesson → WinRx Connection.');
+    const resp = await fetch(`${_localApi()}/getErxInbox`, {
+      method:  'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body:    JSON.stringify({ Limit: limit, TableOverride: table || undefined }),
+    });
+    const json = await resp.json().catch(() => ({}));
+    if (!resp.ok || !json.ok) throw new Error(json.error || `HTTP ${resp.status}`);
+    return json;
+  }
+
+  /* A fax with a PHN goes to ERX; a fax without one goes to the fax inbox.
+     The PHN is no longer required — "no patient yet" is a real state, and
+     refusing it here is what left arriving faxes sitting on the PC. */
+  async function pushFax({ sourcePath, phn, faxNumber, name, note, pages, dryRun, target } = {}) {
     if (!sourcePath) throw new Error('No fax file chosen');
-    // A fax tied to no patient cannot be found again in WinRx, so the push
-    // needs one. The route checks it against WinRx as well.
-    if (!phn) return { ok: false, error: 'A patient PHN is required before a fax can be filed in WinRx.' };
     if (!_localApi()) throw new Error('WinRx is not connected → Settings → WinRx & McKesson → WinRx Connection.');
 
-    // Blank folder = the feature is off, exactly like winrx_pdf_folder.
+    const cleanPhn = String(phn == null ? '' : phn).trim();
+    const where    = (target === 'erx' || target === 'winmail') ? target : (cleanPhn ? 'erx' : 'winmail');
+
+    // Blank folder = the feature is off, exactly like winrx_pdf_folder. ERX
+    // may use a folder of its own; blank means "the same one".
     const faxFolder = String(await Config.get('winrx_fax_folder') || '').trim();
-    if (!faxFolder) {
-      return { ok: false, skipped: true,
-               error: 'No WinRx fax folder set — nothing was filed. Settings → WinRx & McKesson → Fax.' };
+    const erxFolder = String(await Config.get('winrx_erx_folder') || '').trim();
+    if (!faxFolder && !(where === 'erx' && erxFolder)) {
+      return { ok: false, skipped: true, target: where,
+               error: 'No WinRx fax folder set — nothing was filed. Settings → WinRx & McKesson → WinRx Inbound Fax.' };
     }
 
     const resp = await fetch(`${_localApi()}/pushFax`, {
       method:  'POST',
       headers: { 'Content-Type': 'application/json' },
       body:    JSON.stringify({
-        SourcePath:    sourcePath,
-        FaxFolder:     faxFolder,
-        PHN:           phn       || undefined,
-        FaxNumber:     faxNumber || undefined,
-        Name:          name      || undefined,
-        Note:          note      || undefined,
-        Pages:         pages     || undefined,
-        TableOverride: (await Config.get('fax_table_name')) || undefined,
-        DryRun:        dryRun === true || undefined,
+        SourcePath:       sourcePath,
+        FaxFolder:        faxFolder,
+        ErxFolder:        erxFolder || undefined,
+        Target:           where,
+        PHN:              cleanPhn  || undefined,
+        FaxNumber:        faxNumber || undefined,
+        Name:             name      || undefined,
+        Note:             note      || undefined,
+        Pages:            pages     || undefined,
+        TableOverride:    (await Config.get('fax_table_name')) || undefined,
+        ErxTableOverride: (await Config.get('erx_table_name')) || undefined,
+        DryRun:           dryRun === true || undefined,
       }),
     });
     const json = await resp.json().catch(() => ({}));
@@ -480,7 +508,7 @@ const PharmacyDashboardAPI = (() => {
           source_path:   sourcePath,
           stored_name:   json.stored || null,
           winrx_table:   json.table  || null,
-          phn:           (json.patient && json.patient.phn)   || phn || null,
+          phn:           (json.patient && json.patient.phn)   || cleanPhn || null,
           patient_label: (json.patient && json.patient.label) || null,
           staff_name:    who ? who.name : null,
         });
@@ -519,7 +547,7 @@ const PharmacyDashboardAPI = (() => {
 
   return { getPatient, getPatients, getPatientProfile, getAllBilled, getPatientBilled, getAllBilledByRx, getRxOwners,
            getRxTx, getDrug, saveDocument, checkDocumentFiling, savePdfToFolder, ping, getPharmacyInfo,
-           getFaxInbox, pushFax,
+           getFaxInbox, getErxInbox, pushFax,
            getNarcoticDispenses, getDrugCandidates };
   // v10: dedicated POS worker; POST + JSON body; X-POS-Key auth; PHARMACY_ID in body
 })();

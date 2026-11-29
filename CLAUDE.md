@@ -48,7 +48,7 @@ is a Mac (this repo). **Claude cannot run the app** — the user tests on Window
 - **Must stay in sync with** `electron-app/package.json` `"version"` (that names the installer `.exe`).
 - Shown in-app on the **login screen** and **Settings top-right**.
 - Scheme: `MAJOR.MINOR.PATCH`. Most builds = PATCH bump.
-- **Current version: 2.1.11**
+- **Current version: 2.1.12**
 - When making a build, bump both files and note it in the Work Log below.
 
 ---
@@ -191,9 +191,19 @@ pharmacy-pos/
     `sqlPool.request()` MUST be added to `SQL_ROUTES` — `tests/sql-pool.test.js` fails if it is not.
 
 17. **WinRx keeps inbound FAXES the same way it keeps documents — a file plus a row that names it —
-    and `ERX` is not where they go.** `ERX` is the **e-prescribing** inbox (structured prescription
-    data; only `XFAX` is known of it). Scanned/received faxes belong in **`WINMAIL_RECEIVED`**, whose
-    columns are listed in `docs/data-mapping-reference.md` §2. Those notes are the owner's, not the
+    and `ERX` is a different inbox, chosen by whether a patient is named (2.1.12).** `ERX` is the
+    **e-prescribing** inbox (structured prescription data; only `XFAX` and `XSOURCE` are known of it,
+    and **`XFAX` is a fax NUMBER, not a file** — the reference groups it with `DOCTOR.DRFAX`,
+    `RX.RXDRFAX`, `PHARMACIES.FAX`). A fax with **no patient** belongs in **`WINMAIL_RECEIVED`**, whose
+    columns are listed in `docs/data-mapping-reference.md` §2.
+    **2.1.12 routes on the PHN, at the owner's request:** PHN entered → `ERX`, filed against that
+    patient; PHN blank → `WINMAIL_RECEIVED`, to be assigned in WinRx. Nothing about ERX is named in
+    code — the table and every column come from `INFORMATION_SCHEMA` and are matched by ROLE, the file
+    column must be a TEXT column and can never be the fax-number one, and if ERX has no file column or
+    no patient column the push **REFUSES and prints the real column list** rather than filing a fax
+    that cannot be opened (re-routing it silently would be this project's own silent-success trap).
+    `/getErxInbox` is the read-only inspector that settles the mapping off a real row — **nothing on
+    the ERX side has ever run against a real ERX.** Those notes are the owner's, not the
     vendor's, so nothing in `main.js` assumes a column name — the fax table and its columns are
     resolved from `INFORMATION_SCHEMA`, and **whether the filename column holds a bare name or a full
     path is read off the newest existing row** (`_faxNameShape`), never guessed. Two traps: the table
@@ -239,7 +249,12 @@ pharmacy-pos/
     different answer once more movements land, and the variance would stop being reproducible.
     Three more traps in the same feature:
     **(a) The ledger is append-only.** No UPDATE, no DELETE — a wrong row is `voided` with a reason
-    and a name, stays on the printed page struck through, and drops out of the balance.
+    and a name, stays on the printed page struck through, and drops out of the balance. The ONE
+    exception is `DB.narcResetBook()` (2.1.12), for a register built while trying the feature out:
+    it empties the book **wholesale or not at all** — no date range, no single drug, because a partial
+    delete leaves a book that reads as complete and is not — Admin only, the word RESET typed, one
+    transaction, audited as `NARCOTIC_RESET`. Correcting a book in USE is still void + count + a
+    signed adjustment.
     **(b) The sign comes from the entry TYPE, never the caller** (`NARC_IN` / `NARC_OUT` in `db.js`).
     A caller that picks its own sign is how 1.4.5 charged a customer for a refund.
     **(c) `/getNarcoticDispenses` is filtered to the register's DINs, so it can NEVER report a drug
@@ -291,7 +306,86 @@ pharmacy-pos/
 
 ## Work Log (newest first — append new entries here)
 
-### 2.1.11 — (current)
+### 2.1.12 — (current)
+**Four things the owner asked for, in one release.** ⚠ `main.js` changed → **REBUILD REQUIRED.**
+
+- **BUG — entering the narcotic PIN opened nothing.** Reported: *"when i enter PIN, it doesn't open
+  the page, i had to go back on main screen and back in settings to access narcotics page."*
+  **My bug.** The unlock handler called `this.render({ tab, field: sel })`, but `render()` **builds a
+  whole new screen element and returns it for the router to insert** — and nothing inserted it. So
+  the unlocked page was rendered into an orphan while the lock screen stayed on display, **and
+  `this._el` then pointed at that orphan**, so the sidebar went dead with it: leaving Settings and
+  coming back really was the only way in. Now `this._openTab(tab, sel)`, which re-renders into the
+  live page with the gate passing the second time. The previous `NarcoticsScreen` instance is
+  detached before a re-render instead of being leaked.
+- **The 💊 Narcotics button is gone from the till** (*"remove from main page"*). Settings → Narcotic
+  Inventory, behind the PIN, is now the only way in — a second door on the POS top bar was a second
+  place that had to stay gated. The `narcotics` route still exists and still redirects into Settings,
+  so old deep links and the six SettingsHealth **Fix →** links still land.
+- **"can i reset it in next update?" — yes.** The screenshot showed **70 drugs registered, 45 counts
+  due, 44 negative balances**: a register built from WinRx suggestions with dispenses imported and no
+  opening receipts, which is exactly what a negative balance means. New **Start the count book over**
+  on Settings → Narcotic Inventory: *clear the count book* (keeps the registered drugs) or *clear
+  everything*. **This is the one exception to the append-only rule (gotcha 19a)**, written so it
+  cannot be mistaken for the normal way to fix a balance: Admin only (re-checked in the handler, not
+  just hidden from the markup), the word RESET typed, no-undo stated plainly, **wholesale or nothing
+  — no date range and no single drug**, because a partial delete leaves a book that reads as complete
+  and is not; one transaction; audited as `NARCOTIC_RESET`; and the box itself says to void or count
+  instead once the book is in real use.
+- **Faxes now route on the PHN** (*"if PHN is added, it should goto ERX, if no PHN is added, it
+  should be pushed to WINMAIL"*). `/pushFax` picks the inbox: **PHN → `ERX`**, filed against that
+  patient; **blank → `WINMAIL_RECEIVED`**, with no patient, to be assigned in WinRx. The old hard
+  refusal ("a patient PHN is required") is gone from both the route and the API — that rule is what
+  left unidentified faxes sitting on the PC. The waiting list gains a **Goes to** column that follows
+  the PHN box as it is typed; the history gains an **Inbox** column.
+  - **Nothing about ERX is guessed.** Only `XFAX` and `XSOURCE` are known of it, and **`XFAX` is a
+    fax NUMBER, not a file** (the reference groups it with `DOCTOR.DRFAX`, `RX.RXDRFAX`,
+    `PHARMACIES.FAX`), so the file-column matcher takes only a text column and never a fax-number
+    one. Table and columns come from `INFORMATION_SCHEMA`, matched by role. **If ERX has no file
+    column or no patient column the push is REFUSED** — with its real column list and a line saying
+    to leave the PHN blank instead. Quietly re-routing to WinMail would be the silent-success trap
+    this project keeps paying for (1.4.10 / 1.4.13 / 1.4.16 / 1.4.23 / 2.1.1).
+  - **New read-only `/getErxInbox`, and a "Check e-prescribing inbox (ERX)" button** that prints
+    ERX's real columns, its newest rows, the folders those rows point at, **the mapping the writer
+    would use, and whether filing is possible at all** (`canFile`). Gotcha 15's order: read a real
+    row before trusting the writer. Press it before relying on any of this.
+  - 2.1.11's **never-write-NULL** blanket fill covers both inboxes, because it is the same insert; a
+    fax with no patient leaves the patient column to that blank rather than inventing a number; a POS
+    row in ERX is stamped `XSOURCE = 'POS'`. New Config `winrx_erx_folder` (blank = the fax folder)
+    and `erx_table_name` (blank = `ERX`), both in `SETTINGS_SEARCH`, the folder as a Save Folders row.
+- **The Fax page is now "WinRx Inbound Fax"** (owner's screenshot of the nav). Renamed in
+  `SETTINGS_NAV`, in `SettingsLink`'s MAP and in every "Settings → …" message across `main.js`,
+  `pharmacy-dashboard.js` and `settings.js` — a phrase missing from the MAP never becomes a link
+  (gotcha 11) — and a test now fails if any message still names the old page.
+- **Two stale things found while in there.** The page still said *"each box saves the moment you
+  click out of it"* after 2.1.9 moved the folder boxes to Save Folders (the owner spotted it); and
+  the inspector's **"Use this"** folder button still assigned to `winrxEl`, the input that went with
+  them — a `ReferenceError`, so the button did nothing at all. It now writes the folder setting
+  itself, and targets the ERX folder when the ERX inspector is the one showing.
+- **Tests — all 14 suites green.** `fax-inbox` **190** (was 134): a routing section — `XFAX` read as
+  a number and never as the file, an ERX carrying only its two known columns refusing to take a fax,
+  a non-text column never chosen for a file name, each table mapped with its own rules, the refusal
+  printing real columns, forcing ERX with no PHN refused, no PHN meaning no patient lookup and no
+  invented patient value, `XSOURCE='POS'`, file-before-row on both paths, the blanket fill covering
+  both, the ERX folder falling back, and `/getErxInbox` writing nothing and sitting in `SQL_ROUTES`;
+  plus every old PHN-required assertion rewritten to pin the new rule.
+  `narcotic-access` **62** (was 42): the unlock re-renders the live page and never calls `render()`,
+  plus every guard on the reset. `narcotics` **182** (was 171): the till has no way in, and a real
+  reset against the real schema — keeps the register, clears the balances, clears both, and an empty
+  book clearing to nothing without throwing.
+- **Not exercised on Windows, and the ERX half has never met a real ERX.** First thing after
+  installing: Settings → WinRx & McKesson → WinRx Inbound Fax → **Check e-prescribing inbox (ERX)**.
+  What it prints is the first real evidence of ERX's shape and belongs in
+  `docs/data-mapping-reference.md`. If it reports that a fax cannot be filed there, that is the
+  honest answer, and faxes with a PHN stay refused until the mapping is known — leave the PHN blank
+  meanwhile and they go to the fax inbox as before.
+- **Still open:** the fax page asks for a PHN but faxes carry a NAME, so a name search is probably
+  needed at the counter; and the README still has no section for the fax feature at all (2.1.2
+  shipped without one).
+- `?v=`: `version.js`(41), `db.js`(40), `settings-health.js`(8), `pharmacy-dashboard.js`(28),
+  `pos.js`(95), `settings.js`(76).
+
+### 2.1.11
 **I BROKE WINRX'S FAX INBOX, and this fixes it.** Reported with the WinRx crash dialog and its full
 stack trace. **⚠ `main.js` changed → REBUILD REQUIRED.**
 - **What the owner saw:** WinMail's **Fax Inbox** tab blank, and

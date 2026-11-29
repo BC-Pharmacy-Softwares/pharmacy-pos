@@ -913,6 +913,28 @@ const DB = (() => {
          WHERE entry_id=? AND voided=0`, [localISOStr(), by || null, reason, entryId]);
   }
 
+  /* THE ONE exception to "the ledger is append-only" (gotcha 19a): starting the
+     count book over. This is for a register built while trying the feature out —
+     drugs suggested from WinRx, dispenses imported with no opening receipts, so
+     every balance is negative — NOT for correcting a book in use. A wrong entry
+     in a live book is voided, and a wrong balance is settled with a signed
+     count_adjust; both of those stay on the register page, which is the point of
+     a perpetual inventory. So this empties the book wholesale or not at all: it
+     takes no date range and no single drug, because a partial delete would leave
+     a book that reads as complete and is not. Caller must gate it on Admin and a
+     typed confirmation, and log it. */
+  function narcResetBook({ alsoDrugs = false } = {}) {
+    const entries = (get('SELECT COUNT(*) AS n FROM narcotic_ledger') || {}).n || 0;
+    const drugs   = (get('SELECT COUNT(*) AS n FROM narcotic_drugs')  || {}).n || 0;
+    _inTransaction(() => {
+      // Ledger first: narcotic_ledger.nd_id references narcotic_drugs.
+      _db.run('DELETE FROM narcotic_ledger');
+      if (alsoDrugs) _db.run('DELETE FROM narcotic_drugs');
+    });
+    _persist();
+    return { entries, drugs: alsoDrugs ? drugs : 0 };
+  }
+
   /* THE balance query. Narcotics.balances() is its only caller. */
   function narcBalanceRows() {
     return all(`SELECT d.*,
@@ -1696,7 +1718,7 @@ const DB = (() => {
     findNarcoticDrugByDin, findNarcoticDrugByProduct,
     addNarcoticEntry, addNarcoticEntries, narcEntryExists, narcExistingRefs,
     narcLedger, narcEntry, voidNarcoticEntry, narcBalanceRows, narcBalanceAsOf, narcCounts,
-    narcCatalogueCandidates,
+    narcCatalogueCandidates, narcResetBook,
     normDin: _normDin, NARC_IN, NARC_OUT,
     addShiftChecklist, getShiftChecklists, getShiftChecklistsAll, getShiftChecklist, setShiftChecklistPdf,
     addTransactionItem, getItemsForTransaction,

@@ -1011,7 +1011,7 @@ function addSqlRoutes(expressApp) {
   const SQL_ROUTES = ['/getPatient', '/getPatients', '/getRxTx', '/debug-rx', '/getPatientProfile',
     '/getAllBilled', '/getPatientBilled', '/getAllBilledByRx', '/getRxOwners', '/getStore',
     '/getDrug', '/saveDocument', '/list-document-tables', '/schema-search', '/all-tables',
-    '/getFaxInbox', '/pushFax',
+    '/getFaxInbox', '/pushFax', '/getErxInbox',
     '/getNarcoticDispenses', '/getDrugCandidates'];
   expressApp.use(SQL_ROUTES, async (req, res, next) => {
     if (await ensureSqlPool()) return next();
@@ -2097,24 +2097,131 @@ function addSqlRoutes(expressApp) {
 
   /* FAX-PUSH-END */
 
-  /* /pushFax — copy one received fax into WinRx's fax folder and file a row
-     for it in WinRx's fax inbox.
-     Body: { SourcePath, FaxFolder, PHN, FaxNumber, Name, Note, Pages,
-             TableOverride, DryRun } */
+  /* ERX-BEGIN ───────────────────────────────────────────────────────────────
+     Where a pushed fax goes, at the owner's request (2.1.12):
+       a PHN was entered  → WinRx's e-prescribing inbox, ERX
+       no PHN was entered → the general fax inbox, WINMAIL_RECEIVED, for
+                            somebody to pick up and assign.
+
+     Gotcha 17's warning still stands — ERX is structured e-prescribing data,
+     not a fax tray, and this project knows exactly two of its columns (XFAX
+     and XSOURCE, from the owner's third-party notes, which are not vendor
+     documentation). So nothing here is named in code. The table and every
+     column are resolved from INFORMATION_SCHEMA and matched by ROLE, and if
+     ERX has nowhere to put a file the push REFUSES and prints the column list
+     instead of inventing a place for it. /getErxInbox is the read-only
+     inspector that settles the mapping off a real row first — the same order
+     2.1.2 followed for the fax inbox, and gotcha 15's rule.
+
+     XFAX is a fax NUMBER, not a file: the reference groups it with
+     DOCTOR.DRFAX, RX.RXDRFAX and PHARMACIES.FAX. A filename written into it
+     would be 1.4.22's "the row lists and then says File Not Found" again, so
+     the file-column matcher will not accept a fax-number column.            */
+  const ERX_TABLE_NAME = 'ERX';
+
+  function _isTextCol(c) {
+    return /^(char|nchar|varchar|nvarchar|text|ntext)$/.test(String(c && c.type || '').toLowerCase());
+  }
+
+  function _mapErxCols(cols) {
+    const up    = (c) => String(c.col).toUpperCase();
+    const exact = (...names) => cols.find(c => names.includes(up(c))) || null;
+    const loose = (re, pred)  => cols.find(c => re.test(up(c)) && (!pred || pred(c))) || null;
+    return {
+      fileCol:   exact('XFILENAME', 'FILENAME', 'XFILE', 'XPATH', 'FILEPATH') ||
+                 loose(/FILE|PATH|ATTACH|SCAN|DOCUMENT/, c => _isTextCol(c) && !/FAXNUM|FAXNO/.test(up(c))),
+      phnCol:    exact('XPHN', 'XPANUM', 'PANUM', 'FAXPHN', 'PHN') || loose(/PHN|PANUM|PATNUM/),
+      faxNumCol: exact('XFAX') || loose(/FAXNUM|FROMFAX|SENDER/),
+      nameCol:   exact('XNAME', 'NAME'),
+      pagesCol:  loose(/PAGES/),
+      dateCol:   exact('XDATE', 'ENTRYDATE') || loose(/DATE|TIME/),
+      unreadCol: loose(/UNREAD/),
+      noteCol:   exact('XNOTE', 'NOTE') || loose(/NOTE|COMMENT/),
+      guidCol:   loose(/GUID/),
+      msgCol:    loose(/MESSAGE|BODY/, _isTextCol),
+      sourceCol: exact('XSOURCE') || loose(/SOURCE/),
+    };
+  }
+
+  async function _discoverErxTable(overrideName) {
+    const name = String(overrideName || ERX_TABLE_NAME).trim();
+    if (!_isPlainIdent(name)) return { table: null, cols: [], bad: true };
+    const cols = await _faxTableColumns(name);
+    return { table: cols.length ? name : null, cols, asked: name };
+  }
+  /* ERX-END */
+
+  /* /getErxInbox — read WinRx's e-prescribing inbox. READ ONLY.
+     This is the button that tells us whether a fax can be filed there at all.
+     Body or query: { Limit, TableOverride }. */
+  expressApp.all('/getErxInbox', async (req, res) => {
+    const src      = Object.assign({}, req.query || {}, req.body || {});
+    const limit    = Math.min(Math.max(parseInt(src.Limit || src.limit, 10) || 5, 1), 50);
+    const override = String(src.TableOverride || '').trim() || null;
+
+    let found;
+    try { found = await _discoverErxTable(override); }
+    catch (e) { return res.status(500).json({ ok: false, error: `Schema discovery failed: ${e.message}` }); }
+
+    if (found.bad)    return res.status(400).json({ ok: false, error: 'The table name must be a plain name, e.g. ERX.' });
+    if (!found.table) return res.status(404).json({ ok: false, error: `WinRx has no table called "${found.asked}".` });
+
+    const { table, cols } = found;
+    const m      = _mapErxCols(cols);
+    const order  = _faxOrderBy(cols);
+    const picked = cols.map(_faxSelectExpr);
+    try {
+      const result = await sqlPool.request()
+        .input('limit', sql.Int, limit)
+        .query(`SELECT TOP (@limit) ${picked.map(p => p.expr).join(', ')} FROM [${table}]` +
+               (order.expr ? ` ORDER BY ${order.expr}` : ''));
+      const rows = result.recordset || [];
+      res.json({
+        ok: true, table, orderedBy: order.by,
+        columns: cols.map((c, i) => ({
+          col: c.col, as: picked[i].as,
+          type: c.type + (c.max > 0 ? `(${c.max})` : (c.max === -1 ? '(max)' : '')),
+        })),
+        rows,
+        folders: _faxFolders(rows),
+        mapping: Object.fromEntries(Object.entries(m).map(([k, v]) => [k, v ? v.col : null])),
+        canFile: !!(m.fileCol && m.phnCol),
+      });
+    } catch (e) {
+      res.status(500).json({ ok: false, error: e.message, table });
+    }
+  });
+
+  /* /pushFax — copy one received fax into a WinRx folder and file a row for it.
+     WHICH inbox is decided by whether a patient was named (2.1.12):
+       PHN entered → ERX, WinRx's e-prescribing inbox
+       no PHN      → WINMAIL_RECEIVED, the general fax inbox, to be assigned later
+     Target forces one of them explicitly ('erx' | 'winmail').
+     Body: { SourcePath, FaxFolder, ErxFolder, PHN, FaxNumber, Name, Note, Pages,
+             TableOverride, ErxTableOverride, Target, DryRun } */
   expressApp.post('/pushFax', async (req, res) => {
     const b          = req.body || {};
     const sourcePath = String(b.SourcePath || '').trim();
-    const faxFolder  = String(b.FaxFolder  || '').trim();
     const override   = String(b.TableOverride || '').trim() || null;
     const dryRun     = b.DryRun === true || b.DryRun === 'true';
+    const phnWanted  = String(b.PHN == null ? '' : b.PHN).trim();
+    const forced     = String(b.Target || '').trim().toLowerCase();
+    const target     = (forced === 'erx' || forced === 'winmail') ? forced : (phnWanted ? 'erx' : 'winmail');
+    // ERX gets its own folder setting, falling back to the fax folder rather
+    // than refusing: one folder is the common case and two is the exception.
+    const faxFolder  = String((target === 'erx' ? (b.ErxFolder || b.FaxFolder) : b.FaxFolder) || '').trim();
 
     if (!sourcePath) return res.status(400).json({ ok: false, error: 'SourcePath is required' });
+    if (target === 'erx' && !phnWanted) {
+      return res.status(400).json({ ok: false, target,
+        error: 'A PHN is required to file a fax in the e-prescribing inbox. Leave it blank to send the fax to the general fax inbox instead.' });
+    }
     // No WinRx fax folder means nothing is filed at all — same gate as the
     // document folder in 1.4.23, so an install that has not set it is
     // unchanged.
     if (!faxFolder) {
-      return res.json({ ok: false, skipped: true,
-        error: 'No WinRx fax folder set — nothing was filed. Settings → WinRx & McKesson → Fax.' });
+      return res.json({ ok: false, skipped: true, target,
+        error: 'No WinRx fax folder set — nothing was filed. Settings → WinRx & McKesson → WinRx Inbound Fax.' });
     }
 
     let st;
@@ -2123,32 +2230,48 @@ function addSqlRoutes(expressApp) {
     if (!st.isFile()) return res.status(400).json({ ok: false, error: 'SourcePath is not a file' });
 
     let found;
-    try { found = await _discoverFaxTable(override); }
-    catch (e) { return res.status(500).json({ ok: false, error: `Schema discovery failed: ${e.message}` }); }
-    if (found.bad)     return res.status(400).json({ ok: false, error: 'The table name must be a plain name, e.g. WINMAIL_RECEIVED.' });
-    if (!found.table)  return res.status(404).json({ ok: false, error: 'No fax inbox table found in WinRx.', candidates: found.candidates || [] });
+    try {
+      found = target === 'erx' ? await _discoverErxTable(b.ErxTableOverride)
+                               : await _discoverFaxTable(override);
+    }
+    catch (e) { return res.status(500).json({ ok: false, target, error: `Schema discovery failed: ${e.message}` }); }
+    if (found.bad)    return res.status(400).json({ ok: false, target, error: 'The table name must be a plain name, e.g. WINMAIL_RECEIVED.' });
+    if (!found.table) {
+      return res.status(404).json({ ok: false, target, candidates: found.candidates || [],
+        error: target === 'erx'
+          ? `WinRx has no table called "${found.asked}", so there is no e-prescribing inbox to file into. Leave the PHN blank to send the fax to the general fax inbox instead.`
+          : 'No fax inbox table found in WinRx.' });
+    }
 
     const { table, cols } = found;
-    const m = _mapFaxCols(cols);
+    const m = target === 'erx' ? _mapErxCols(cols) : _mapFaxCols(cols);
     if (!m.fileCol) {
-      return res.status(500).json({ ok: false, table,
+      // Refuse and show the columns. ERX is structured prescription data and
+      // may simply have nowhere to keep a scanned page; guessing a column
+      // would file a fax that WinRx can never open (1.4.22).
+      return res.status(500).json({ ok: false, target, table, columns: cols.map(c => c.col),
         error: `${table} has no filename column, so a fax cannot be attached to it. ` +
-               `Its columns are: ${cols.map(c => c.col).join(', ')}.` });
+               `Its columns are: ${cols.map(c => c.col).join(', ')}.` +
+               (target === 'erx' ? ' Leave the PHN blank to send the fax to the general fax inbox instead.' : '') });
     }
 
-    // The patient comes first: resolved and confirmed to exist in WinRx before
-    // a single byte is copied, so a refusal leaves nothing behind.
-    let patient;
-    try {
-      patient = await _resolveFaxPatient(b.PHN);
-    } catch (e) {
-      return res.status(500).json({ ok: false, table, error: `Could not look the patient up in WinRx: ${e.message}` });
-    }
-    if (!patient.ok) return res.status(400).json({ ok: false, table, error: patient.error });
-    if (!m.phnCol) {
-      return res.status(500).json({ ok: false, table,
-        error: `${table} has no patient column, so a fax cannot be tied to a patient. ` +
-               `Its columns are: ${cols.map(c => c.col).join(', ')}.` });
+    /* The patient comes first: resolved and confirmed to exist in WinRx before
+       a single byte is copied, so a refusal leaves nothing behind. With no PHN
+       the fax is going to the general inbox precisely BECAUSE nobody knows
+       whose it is, so there is nothing to resolve. */
+    let patient = { ok: true, phn: '', label: '', unassigned: true };
+    if (phnWanted) {
+      try {
+        patient = await _resolveFaxPatient(phnWanted);
+      } catch (e) {
+        return res.status(500).json({ ok: false, target, table, error: `Could not look the patient up in WinRx: ${e.message}` });
+      }
+      if (!patient.ok) return res.status(400).json({ ok: false, target, table, error: patient.error });
+      if (!m.phnCol) {
+        return res.status(500).json({ ok: false, target, table, columns: cols.map(c => c.col),
+          error: `${table} has no patient column, so a fax cannot be tied to a patient. ` +
+                 `Its columns are: ${cols.map(c => c.col).join(', ')}.` });
+      }
     }
 
     // Learn the shape WinRx itself writes, from the newest existing row.
@@ -2172,8 +2295,8 @@ function addSqlRoutes(expressApp) {
     const stored   = shape === 'full' ? destPath : destName;
 
     if (dryRun) {
-      return res.json({ ok: true, dryRun: true, table, shape, sample,
-        patient: { phn: patient.phn, label: patient.label },
+      return res.json({ ok: true, dryRun: true, target, table, shape, sample,
+        patient: { phn: patient.phn, label: patient.label, unassigned: !!patient.unassigned },
         wouldCopyTo: destPath, wouldStore: stored,
         columns: Object.fromEntries(Object.entries(m).map(([k, v]) => [k, v ? v.col : null])) });
     }
@@ -2201,12 +2324,16 @@ function addSqlRoutes(expressApp) {
       };
 
       add(m.fileCol, sql.VarChar(300), stored);
-      add(m.phnCol,  sql.VarChar(20), patient.phn);          // WinRx's own PANUM, trimmed
+      // No PHN means nobody knows whose fax this is yet; the column is left to
+      // the blanket blank below rather than being given a made-up number.
+      if (patient.phn) add(m.phnCol, sql.VarChar(20), patient.phn);   // WinRx's own PANUM, trimmed
       if (b.FaxNumber) add(m.faxNumCol, sql.VarChar(50),  String(b.FaxNumber).trim().slice(0, 50));
       // Staff read this column in the inbox list, so it carries the patient
       // unless the caller gave something more specific.
       add(m.nameCol, sql.VarChar(50),
-          String(b.Name ? String(b.Name).trim() : patient.label).slice(0, 50));
+          String(b.Name ? String(b.Name).trim() : (patient.label || 'Unassigned fax')).slice(0, 50));
+      // 'POS' marks where the row came from, beside WinRx's own 'LLM' etc.
+      if (target === 'erx') add(m.sourceCol, sql.VarChar(20), 'POS');
       add(m.pagesCol,  sql.VarChar(5),  String(parseInt(b.Pages, 10) || 1).slice(0, 5));
       const d = _faxDateValue(m.dateCol, stamp);
       add(m.dateCol,   d.asText ? sql.VarChar(30) : sql.DateTime, d.value);
@@ -2214,7 +2341,8 @@ function addSqlRoutes(expressApp) {
       add(m.noteCol,   sql.VarChar(200), String(b.Note || 'Filed by Pharmacy POS').slice(0, 200));
       add(m.guidCol,   sql.VarChar(36),  crypto.randomUUID());
       add(m.msgCol,    sql.VarChar(500),
-          `Incoming fax for ${patient.label} (PHN ${patient.phn})`.slice(0, 500));
+          (patient.phn ? `Incoming fax for ${patient.label} (PHN ${patient.phn})`
+                       : 'Incoming fax — no patient assigned yet').slice(0, 500));
 
       /* NEVER leave a text column NULL. 2.1.10 filled only the columns it
          understood and left the rest — including SRFaxID, SRFaxFileName and,
@@ -2238,12 +2366,12 @@ function addSqlRoutes(expressApp) {
 
       const stmt = `INSERT INTO [${table}] (${insertCols.join(', ')}) VALUES (${insertVals.join(', ')})`;
       await request.query(stmt);
-      res.json({ ok: true, table, file: destPath, stored, shape, sample, statement: stmt,
-                 patient: { phn: patient.phn, label: patient.label } });
+      res.json({ ok: true, target, table, file: destPath, stored, shape, sample, statement: stmt,
+                 patient: { phn: patient.phn, label: patient.label, unassigned: !!patient.unassigned } });
     } catch (e) {
       // The row failed, so the copy is an orphan — take it back out.
       await fs.promises.unlink(destPath).catch(() => {});
-      res.status(500).json({ ok: false, table, error: e.message,
+      res.status(500).json({ ok: false, target, table, error: e.message,
         hint: /permission|denied/i.test(e.message)
           ? 'The POS SQL login is read-only. It needs INSERT on this one table — see SQL-SETUP.md.'
           : undefined });

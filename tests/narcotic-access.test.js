@@ -160,6 +160,58 @@ const ALL = [ADMIN, RPH_CASH, MANAGER, CASHIER, RPH_BLANK];
     /this\._el\.querySelectorAll\('\[data-tab\]'\)/.test(narcSrc) &&
     !/document\.querySelectorAll\('\[data-tab\]'\)/.test(narcSrc));
 
+  /* ── 2.1.12: the PIN opened nothing ──────────────────────────────────────
+     The unlock handler called this.render(), which BUILDS A NEW SCREEN and
+     returns it for the router to insert. Nothing inserted it, so the page was
+     rendered into an orphan while the lock screen stayed up — and this._el
+     then pointed at the orphan, so the sidebar stopped working too. Leaving
+     Settings and coming back was the only way in. */
+  console.log('\n── entering the PIN opens the page ──');
+  check('the unlock handler re-renders the live page, not a new screen',
+    /_askControlledPin\(\)\) this\._openTab\(tab, sel\)/.test(settingsSrc));
+  check('and never calls render() from inside the gate',
+    !/_askControlledPin\(\)\) this\.render\(/.test(settingsSrc));
+  check('the reason is written down where the next person will read it',
+    /render\(\) builds a WHOLE NEW screen element/.test(settingsSrc));
+  check('the previous register instance is dropped before a re-render',
+    /Drop the previous instance first[\s\S]{0,200}this\._narc = new NarcoticsScreen/.test(settingsSrc));
+
+  /* ── Starting the count book over ─────────────────────────────────────── */
+  console.log('\n── starting the count book over ──');
+  const dbSrc = fs.readFileSync(path.join(ROOT, 'js/db.js'), 'utf8');
+  check('there is one reset, and it empties the book wholesale',
+    /function narcResetBook\(\{ alsoDrugs = false \} = \{\}\)/.test(dbSrc));
+  check('it takes no date range and no single drug — a partial delete would lie',
+    !/function narcResetBook\([^)]*from|function narcResetBook\([^)]*ndId/.test(dbSrc));
+  check('the ledger goes first, because narcotic_ledger references the register',
+    dbSrc.indexOf("DELETE FROM narcotic_ledger") < dbSrc.indexOf("if (alsoDrugs) _db.run('DELETE FROM narcotic_drugs')"));
+  check('it runs in a transaction, so a half-cleared book is impossible',
+    /_inTransaction\(\(\) => \{[\s\S]{0,260}DELETE FROM narcotic_ledger/.test(dbSrc));
+  check('it reports what it deleted rather than claiming success',
+    /return \{ entries, drugs: alsoDrugs \? drugs : 0 \}/.test(dbSrc));
+  check('and it is exported', /narcResetBook/.test(dbSrc.slice(dbSrc.lastIndexOf('return {'))));
+  check('the ledger is still append-only everywhere else: no other DELETE',
+    (dbSrc.match(/DELETE FROM narcotic_(ledger|drugs)/g) || []).length === 2);
+
+  check('only an Admin is offered it',
+    /!Auth\.isAdmin\(\) \|\| !\(health\.summary\.drugs \|\| drugs\.length\) \? '' :/.test(settingsSrc));
+  check('and the handler checks again rather than trusting the markup',
+    /const reset = async \(alsoDrugs\) => \{\s*\n?\s*if \(!Auth\.isAdmin\(\)\) return;/.test(settingsSrc));
+  check('a mis-click is not enough — the word has to be typed',
+    /_confirmNarcReset/.test(settingsSrc) &&
+    /value\.trim\(\)\.toUpperCase\(\) !== 'RESET'/.test(settingsSrc));
+  check('it says there is no undo', /cannot be undone/i.test(settingsSrc));
+  check('it says what to use instead once the book is in real use',
+    /void[\s\S]{0,200}count[\s\S]{0,200}register page/i.test(settingsSrc));
+  check('both scopes are offered: the book alone, or the register with it',
+    /id="nx-reset-book"/.test(settingsSrc) && /id="nx-reset-all"/.test(settingsSrc));
+  check('a controlled-drug record being wiped is logged',
+    /NARCOTIC_RESET/.test(settingsSrc) && /Audit\.configChange\(`Narcotic count book cleared/.test(settingsSrc));
+  check('a failure is reported, not swallowed',
+    /Could not clear the count book/.test(settingsSrc));
+  check('the page re-reads itself afterwards',
+    /this\._openTab\('narcotics'\)/.test(settingsSrc));
+
   console.log(`\n${passed} passed, ${failed} failed`);
   process.exit(failed ? 1 : 0);
 })();

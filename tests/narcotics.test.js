@@ -103,7 +103,7 @@ const section = t => console.log(`\n── ${t}`);
       findNarcoticDrugByDin, findNarcoticDrugByProduct, addNarcoticEntry, addNarcoticEntries,
       narcEntryExists, narcExistingRefs, narcLedger, narcEntry, voidNarcoticEntry,
       narcBalanceRows, narcBalanceAsOf, narcCounts, narcCatalogueCandidates,
-      normDin: _normDin, NARC_IN, NARC_OUT };`
+      narcResetBook, normDin: _normDin, NARC_IN, NARC_OUT };`
   )(db, all, get, run, () => lastRowid, () => {}, () => NOW,
     (fn) => { db.run('BEGIN'); try { const o = fn(); db.run('COMMIT'); return o; }
               catch (e) { try { db.run('ROLLBACK'); } catch (_) {} throw e; } });
@@ -613,13 +613,45 @@ const section = t => console.log(`\n── ${t}`);
   check('a received McKesson invoice posts a receipt', repSrc.includes('Narcotics.recordReceipt'));
 
   const idx = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
+  /* ── Starting over (2.1.12) ───────────────────────────────────────────
+     The one exception to the append-only rule, for a register built while
+     trying the feature out. It must clear everything or nothing. */
+  console.log('\n── starting the count book over ──');
+  {
+    const before = DB.narcDrugs({ activeOnly: false }).length;
+    check('there is something to clear', before > 0 && DB.narcLedger({}).length > 0);
+
+    const kept = DB.narcResetBook({ alsoDrugs: false });
+    check('it says how many entries it deleted', kept.entries > 0);
+    eq('and that it kept the register',          kept.drugs, 0);
+    eq('the count book is empty',                DB.narcLedger({}).length, 0);
+    eq('the registered drugs are still there',   DB.narcDrugs({ activeOnly: false }).length, before);
+    check('and every balance is back to zero',
+      DB.narcBalanceRows().every(r => Number(r.on_hand) === 0));
+
+    // Re-register a movement, then clear the lot.
+    const nd = DB.saveNarcoticDrug({ drug_name: 'Start over', drug_class: 'narcotic' });
+    DB.addNarcoticEntry({ nd_id: nd, entry_type: 'receipt', qty: 5, entry_date: '2026-11-02' });
+    const all = DB.narcResetBook({ alsoDrugs: true });
+    check('clearing everything reports both counts', all.entries === 1 && all.drugs > 0);
+    eq('the register is empty',   DB.narcDrugs({ activeOnly: false }).length, 0);
+    eq('and so is the book',      DB.narcLedger({}).length, 0);
+    eq('an empty book clears to nothing, without throwing',
+       JSON.stringify(DB.narcResetBook({ alsoDrugs: true })), JSON.stringify({ entries: 0, drugs: 0 }));
+  }
+
   check('narcotics.js engine is loaded', /js\/utils\/narcotics\.js\?v=\d+/.test(idx));
   check('the screen is loaded',          /js\/screens\/narcotics\.js\?v=\d+/.test(idx));
   check('the engine loads before the screen',
     idx.indexOf('js/utils/narcotics.js') < idx.indexOf('js/screens/narcotics.js'));
   check('the router knows the screen',
     fs.readFileSync(path.join(ROOT, 'js/app.js'), 'utf8').includes("case 'narcotics'"));
-  check('there is a way in from the till',  posSrc.includes("_onNavigate('narcotics')"));
+  /* 2.1.12: the owner asked for the till button to go. The count book is
+     reached through Settings → Narcotic Inventory, behind the PIN gate, and
+     that is now the only door — a second one on the till is a second place
+     that has to stay gated. */
+  check('the till has no narcotics button',  !posSrc.includes("btn-narcotics"));
+  check('and the till does not navigate there', !posSrc.includes("_onNavigate('narcotics')"));
 
   check('the balance is computed in exactly one place', (() => {
     // Narcotics.balances() is the only consumer of narcBalanceRows, and no other

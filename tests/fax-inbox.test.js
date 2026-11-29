@@ -88,17 +88,19 @@ function fakePool(schema, { rows = {}, throwOn = null, patients = [] } = {}) {
 /* ── The real code, lifted out of main.js ───────────────────────────────── */
 const faxBlock  = cut('  /* FAX-INBOX-BEGIN', '  /* FAX-INBOX-END */');
 const pushBlock = cut('  /* FAX-PUSH-BEGIN',  '  /* FAX-PUSH-END */');
+const erxBlock  = cut('  /* ERX-BEGIN',       '  /* ERX-END */');
 check('the FAX-INBOX block was found in main.js', faxBlock.length  > 800);
 check('the FAX-PUSH block was found in main.js',  pushBlock.length > 800);
+check('the ERX block was found in main.js',       erxBlock.length  > 800);
 
 function load(pool) {
   const type = (name) => Object.assign((n) => `${name}(${n})`, { toString: () => name });
   const sql = { VarChar: type('varchar'), Int: type('int'), DateTime: type('datetime') };
   return new Function('sqlPool', 'sql',
-    faxBlock + pushBlock +
+    faxBlock + pushBlock + erxBlock +
     '\nreturn { _discoverFaxTable, _faxSelectExpr, _faxOrderBy, _faxFolders, _isPlainIdent,' +
     '         _mapFaxCols, _faxNameShape, _faxDateValue, _resolveFaxPatient,' +
-    '         _faxIsWritableText };'
+    '         _faxIsWritableText, _mapErxCols, _discoverErxTable, _isTextCol };'
   )(pool, sql);
 }
 
@@ -390,7 +392,7 @@ const SCHEMA = {
     check('a table with no patient column is refused',
       /if \(!m\.phnCol\)[\s\S]{0,200}cannot be tied to a patient/.test(route));
     check('the row stores WinRx\'s own PANUM, not the typed string',
-      /add\(m\.phnCol,  sql\.VarChar\(20\), patient\.phn\)/.test(route));
+      /add\(m\.phnCol, sql\.VarChar\(20\), patient\.phn\)/.test(route));
     check('the inbox NAME column carries the patient when nothing better is given',
       /patient\.label/.test(route));
     check('a dry run writes nothing',
@@ -429,26 +431,40 @@ const SCHEMA = {
     check('pushFax is exported',     /\bpushFax\b/.test(exports));
     check('a blank WinRx fax folder stops before the route is called',
       push.indexOf('winrx_fax_folder') < push.indexOf("fetch(`${_localApi()}/pushFax`"));
-    check('the API refuses a fax with no patient before calling the route',
-      push.indexOf("A patient PHN is required") !== -1 &&
-      push.indexOf("A patient PHN is required") < push.indexOf("fetch(`${_localApi()}/pushFax`"));
+    /* 2.1.12: a PHN is no longer required — it ROUTES. The old refusal here is
+       what left arriving faxes with no known patient stuck on the PC. */
+    check('the API no longer refuses a fax with no patient',
+      !/A patient PHN is required before a fax can be filed/.test(push));
+    check('the API routes on the PHN: patient → erx, blank → winmail',
+      /cleanPhn \? 'erx' : 'winmail'/.test(push));
+    check('and sends that target to the route', /Target:\s*where/.test(push));
+    check('getErxInbox is exported', /\bgetErxInbox\b/.test(exports));
     check('the folder comes from config, not from the caller',
       /Config\.get\('winrx_fax_folder'\)/.test(push));
 
     const settings = fs.readFileSync(path.join(ROOT, 'js/screens/settings.js'), 'utf8');
-    check('the Fax page is in the nav',            /\{ id: 'fax', label: 'Fax'/.test(settings));
+    check('the Fax page is in the nav, under its new name',
+      /\{ id: 'fax', label: 'WinRx Inbound Fax'/.test(settings));
     check('the Fax page renders',                  /case 'fax':/.test(settings) && /_renderFax\(content\)/.test(settings));
     // Gotcha 11: a setting missing from SETTINGS_SEARCH works but cannot be found.
     for (const sel of ['#fax-table']) {
       check(`${sel} is findable by search`, new RegExp(`sel: '${sel}'`).test(settings));
       check(`${sel} exists on the page`,    settings.includes(`id="${sel.slice(1)}"`));
     }
-    check('the PHN box is marked required, not optional',
-      /placeholder="required"/.test(settings) && !/PHN is optional/.test(settings));
+    check('the PHN box is no longer marked required',
+      !/placeholder="required"/.test(settings));
+    check('the page says what the PHN decides',
+      /PHN decides where each fax goes/.test(settings));
+    check('the destination is shown per row, and follows the PHN box',
+      /data-dest=/.test(settings) && /const showDest =/.test(settings) &&
+      /addEventListener\('input', \(\) => showDest/.test(settings));
     check('the patient is resolved and shown before Send is pressed',
       /PharmacyDashboardAPI\.getPatient\(v\)/.test(settings) && /data-who=/.test(settings));
-    check('Send refuses with no PHN', /Enter the patient\\'s PHN first/.test(settings));
-    check('the result says who the fax was filed for', /Filed for \$\{r\.patient\?\.label/.test(settings));
+    check('Send no longer refuses with no PHN', !/Enter the patient\\'s PHN first/.test(settings));
+    check('the result names the inbox it went to',
+      /Filed in \$\{r\.table\}/.test(settings));
+    check('and says plainly when no patient was assigned',
+      /no patient — to be assigned in WinRx/.test(settings));
     // 2.1.9: both fax folders moved to Folders & Backup → Save Folders, where
     // every other folder the POS uses already lives.
     check('the incoming folder is a Save Folders row',
@@ -495,8 +511,9 @@ const SCHEMA = {
       /already pushed into WinRx on[\s\S]{0,120}Push it again/.test(settings));
     check('there is a list of everything pushed', /id="fax-history"/.test(settings) &&
       /getFaxPushes/.test(settings));
-    check('it names the arriving file and what it became in WinRx',
-      /Fax that arrived[\s\S]{0,200}Filed in WinRx as/.test(settings));
+    check('it names the arriving file, the inbox and what it became in WinRx',
+      /Fax that arrived[\s\S]{0,300}Inbox[\s\S]{0,120}Filed in WinRx as/.test(settings) &&
+      /r\.winrx_table/.test(settings));
     check('both lists refresh after a push without a reload',
       /renderHistory\(\);/.test(settings) && /data-sent=/.test(settings));
     check('renderHistory is declared before it is called at the end',
@@ -506,8 +523,102 @@ const SCHEMA = {
     const health = fs.readFileSync(path.join(ROOT, 'js/utils/settings-health.js'), 'utf8');
     check('a half-set-up fax push is reported as setup, not warn',
       /fax_in_folder && !c\.winrx_fax_folder[\s\S]{0,120}'setup'/.test(health));
-    check('"Settings → WinRx & McKesson → Fax" becomes a link',
-      /'Settings → WinRx & McKesson → Fax',\s*'fax'/.test(health));
+    check('"Settings → WinRx & McKesson → WinRx Inbound Fax" becomes a link',
+      /'Settings → WinRx & McKesson → WinRx Inbound Fax',\s*'fax'/.test(health));
+    check('and no message still names the old page',
+      ![health, settings, pd, mainSrc].some(f => /McKesson → Fax[^a-zA-Z]/.test(f)));
+  }
+
+  /* ── Routing: PHN → ERX, no PHN → the fax inbox (2.1.12) ──────────────── */
+  {
+    console.log('\n── where a pushed fax goes ──');
+    const m = load(fakePool({}));
+
+    /* ERX as the owner's notes describe it: two known columns and nothing
+       else. The point of these is that the writer must NOT invent a place. */
+    const ERX_KNOWN_ONLY = [
+      { col: 'XID',     type: 'int' },
+      { col: 'XFAX',    type: 'varchar', max: 20 },
+      { col: 'XSOURCE', type: 'varchar', max: 10 },
+    ];
+    const bare = m._mapErxCols(ERX_KNOWN_ONLY);
+    check('XFAX is read as a fax NUMBER, never as the file',
+      bare.faxNumCol && bare.faxNumCol.col === 'XFAX' && !bare.fileCol);
+    check('an ERX with no file column cannot take a fax', !bare.fileCol);
+    check('XSOURCE is found, so a POS row can be told apart from WinRx\'s own',
+      !!bare.sourceCol && bare.sourceCol.col === 'XSOURCE');
+
+    /* And if this install's ERX does carry a file and a patient. */
+    const ERX_FULL = ERX_KNOWN_ONLY.concat([
+      { col: 'XPHN',      type: 'varchar', max: 13 },
+      { col: 'XFILENAME', type: 'varchar', max: 200 },
+      { col: 'XDATE',     type: 'datetime' },
+      { col: 'XNOTE',     type: 'varchar', max: 200 },
+    ]);
+    const full = m._mapErxCols(ERX_FULL);
+    eq('the file column is the filename one', full.fileCol.col, 'XFILENAME');
+    eq('the patient column is XPHN',          full.phnCol.col,  'XPHN');
+    eq('and XFAX is still the fax number',    full.faxNumCol.col, 'XFAX');
+
+    /* A numeric column named …FAXNUM must never be chosen for the file name:
+       that is 1.4.22's "the row lists and then says File Not Found". */
+    const trap = m._mapErxCols([{ col: 'XFAXNUMFILE', type: 'int' },
+                                { col: 'XBODY', type: 'ntext', max: -1 }]);
+    check('a non-text column is never used for the file name',
+      !trap.fileCol || m._isTextCol(trap.fileCol));
+
+    check('the ERX table name is still validated before interpolation',
+      !m._isPlainIdent('ERX; DROP TABLE PATIENT') && m._isPlainIdent('ERX'));
+
+    /* Wiring in the route itself. */
+    const route = mainSrc.slice(mainSrc.indexOf("expressApp.post('/pushFax'"),
+                                mainSrc.indexOf("expressApp.post('/save-pdf-file'"));
+    check('a PHN routes to ERX and a blank one to the fax inbox',
+      /\(phnWanted \? 'erx' : 'winmail'\)/.test(route));
+    check('the caller can force either one',
+      /forced === 'erx' \|\| forced === 'winmail'/.test(route));
+    check('ERX is asked for its own table, the fax inbox for its own',
+      /target === 'erx' \? await _discoverErxTable\([\s\S]{0,60}_discoverFaxTable\(override\)/.test(route));
+    check('and mapped with its own column rules',
+      /target === 'erx' \? _mapErxCols\(cols\) : _mapFaxCols\(cols\)/.test(route));
+    check('a fax is REFUSED, not re-routed, when ERX cannot hold it',
+      /if \(!m\.fileCol\)[\s\S]{0,400}cannot be attached to it/.test(route) &&
+      /Leave the PHN blank/.test(route));
+    check('the refusal prints ERX\'s real columns, so the next step is obvious',
+      /columns: cols\.map\(c => c\.col\)/.test(route));
+    check('forcing ERX with no PHN is refused',
+      /target === 'erx' && !phnWanted/.test(route));
+    check('no PHN means the patient is never looked up',
+      /if \(phnWanted\) \{[\s\S]{0,200}_resolveFaxPatient\(phnWanted\)/.test(route));
+    check('and no patient column is invented for it',
+      /if \(patient\.phn\) add\(m\.phnCol/.test(route));
+    check('an unassigned fax says so in the inbox rather than naming nobody',
+      /no patient assigned yet/.test(route));
+    check('a POS row in ERX is marked as one',
+      /target === 'erx'\) add\(m\.sourceCol, sql\.VarChar\(20\), 'POS'\)/.test(route));
+    check('the file still goes in before the row, on both paths',
+      route.indexOf('copyFile(') < route.indexOf('INSERT INTO'));
+    check('and the blanket "never write NULL" fill still runs for both',
+      /for \(const c of cols\)[\s\S]{0,260}_faxIsWritableText\(c\)/.test(route));
+    check('the reply says which inbox it went to',
+      /ok: true, target, table, file: destPath/.test(route));
+
+    /* The ERX folder. One folder is the common case; two is the exception. */
+    check('ERX falls back to the fax folder when it has none of its own',
+      /target === 'erx' \? \(b\.ErxFolder \|\| b\.FaxFolder\) : b\.FaxFolder/.test(route));
+
+    /* The inspector is the only thing that can settle the mapping, so it must
+       be read-only and must say whether filing is possible at all. */
+    const erxRoute = mainSrc.slice(mainSrc.indexOf("expressApp.all('/getErxInbox'"),
+                                   mainSrc.indexOf("expressApp.post('/pushFax'"));
+    check('/getErxInbox writes nothing',
+      !/INSERT |UPDATE |DELETE /.test(erxRoute));
+    check('it reports the mapping the writer would use', /mapping:/.test(erxRoute));
+    check('and whether a fax can be filed there at all',
+      /canFile: !!\(m\.fileCol && m\.phnCol\)/.test(erxRoute));
+    check('/getErxInbox is behind the reconnect middleware (gotcha 16)',
+      /'\/getErxInbox'/.test(mainSrc.slice(mainSrc.indexOf('const SQL_ROUTES'),
+                                           mainSrc.indexOf('expressApp.use(SQL_ROUTES'))));
   }
 
   console.log(`\n${passed} passed, ${failed} failed`);

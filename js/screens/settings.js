@@ -27,7 +27,7 @@ const SETTINGS_NAV = [
   { icon: '🔗', group: 'WinRx & McKesson', pages: [
     { id: 'sql', label: 'WinRx Connection', desktop: true,
       about: 'Connects to the WinRx database to look up patients and prescriptions.' },
-    { id: 'fax', label: 'Fax', desktop: true,
+    { id: 'fax', label: 'WinRx Inbound Fax', desktop: true,
       about: 'Where incoming faxes land on this PC, and the WinRx folder they are copied into so they appear in WinRx\u2019s fax inbox.' },
     { id: 'mckesson', label: 'McKesson Login', admin: true,
       about: 'Your PharmaClik login and account numbers — used for orders, invoices and the catalog.' },
@@ -120,8 +120,11 @@ const SETTINGS_SEARCH = [
   { t: 'WinRx database connection',         tab: 'sql', sel: '#sql-server',            k: 'sql server patients prescriptions rx' },
   { t: 'Incoming fax folder',              tab: 'folders', sel: '#fd-fax-in',    k: 'fax inbox folder where faxes land scan save folders' },
   { t: 'WinRx fax folder',                 tab: 'folders', sel: '#fd-fax-winrx', k: 'winmail fax inbox push into winrx save folders' },
+  { t: 'WinRx e-prescribing folder',       tab: 'folders', sel: '#fd-fax-erx',   k: 'erx folder faxes with a phn save folders' },
   { t: 'Faxes pushed into WinRx',          tab: 'fax', sel: '#fax-history',      k: 'log history what has been sent filed winmail' },
   { t: 'Fax inbox table',                  tab: 'fax', sel: '#fax-table',        k: 'WINMAIL_RECEIVED table override' },
+  { t: 'e-Prescribing (ERX) table',        tab: 'fax', sel: '#erx-table',        k: 'ERX e-prescribing table override patient fax routing' },
+  { t: 'Check e-prescribing inbox (ERX)',  tab: 'fax', sel: '#btn-erx-inspect',  k: 'read erx rows columns mapping can a fax be filed' },
   { t: 'Push a fax into WinRx',            tab: 'fax', sel: '#btn-fax-list',     k: 'send fax to winrx inbox file' },
   { t: 'Check WinRx fax inbox',            tab: 'fax', sel: '#btn-fax-inspect',  k: 'read winmail received rows columns' },
   { t: 'WinRx patient document table',      tab: 'sql', sel: '#sql-doc-table',         k: 'documents pickup upload winrx table dtnum' },
@@ -375,8 +378,15 @@ class SettingsScreen {
             </div>
             <button class="btn btn-primary" id="nx-unlock">&#128273; Unlock</button>
           </div>`;
+        /* _openTab, NOT render(): render() builds a WHOLE NEW screen element and
+           returns it for the router to insert. Called from here nothing inserts
+           it, so the unlocked page was built into an orphan while the lock screen
+           stayed on screen — and this._el then pointed at the orphan, so the
+           sidebar went dead too. That is why leaving Settings and coming back was
+           the only way in (2.1.12). _openTab re-renders into the live page, and
+           the gate above now passes. */
         content.querySelector('#nx-unlock').addEventListener('click', async () => {
-          if (await this._askControlledPin()) this.render({ tab, field: sel });
+          if (await this._askControlledPin()) this._openTab(tab, sel);
         });
         return;
       }
@@ -685,6 +695,28 @@ class SettingsScreen {
         <div id="nx-status" style="font-size:13px;min-height:18px;margin-bottom:8px;"></div>
         <button class="btn btn-primary" id="nx-save">Save</button>
 
+        ${!Auth.isAdmin() || !(health.summary.drugs || drugs.length) ? '' : `
+        <div style="margin-top:22px;border:1px solid #f1c0c4;border-radius:var(--radius);
+              padding:12px 14px;max-width:760px;">
+          <div style="font-weight:700;font-size:14px;color:#842029;">Start the count book over</div>
+          <div style="font-size:12px;color:var(--text-muted);margin-top:6px;line-height:1.6;">
+            Empties the count book so you can begin again with real opening balances. Use this only
+            while <strong>setting the feature up</strong> &mdash; for example if drugs were registered
+            from WinRx and their dispenses imported before any opening receipt was entered, which
+            leaves every balance negative. <strong>It cannot be undone, and nothing is kept:</strong>
+            every receipt, dispense, sale, count and adjustment is deleted.
+            <br/><br/>
+            Once the book is in real use this is the wrong tool. A single wrong entry is
+            <strong>voided</strong> on the Ledger tab, and a balance that does not match the shelf is
+            settled by <strong>counting</strong> it and posting the signed adjustment &mdash; both stay
+            on the register page, which is what a perpetual inventory is for.
+          </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:12px;">
+            <button class="btn btn-outline btn-sm" id="nx-reset-book">Clear the count book &mdash; keep the ${health.summary.drugs} registered drug${health.summary.drugs === 1 ? '' : 's'}</button>
+            <button class="btn btn-outline btn-sm" id="nx-reset-all" style="color:#842029;border-color:#f1c0c4;">Clear everything, register included</button>
+          </div>
+        </div>`}
+
         ${drugs.length ? '' : `
           <div style="margin-top:18px;background:#fff3cd;color:#664d03;border-radius:var(--radius);
                 padding:10px 14px;font-size:13px;max-width:760px;">
@@ -705,6 +737,8 @@ class SettingsScreen {
        so there is no second PIN prompt. One instance per render; detach()
        drops it. */
     try {
+      // Drop the previous instance first: this page re-renders (unlock, reset).
+      if (this._narc && this._narc.detach) { try { this._narc.detach(); } catch (_) {} }
       this._narc = new NarcoticsScreen({
         onNavigate: (screen, params) => window.App && window.App.navigate(screen, params),
       });
@@ -727,6 +761,83 @@ class SettingsScreen {
       });
       Audit.configChange(`Narcotic inventory settings saved (count every ${d} days)`);
       st.innerHTML = '<span style="color:var(--success);">&#10003; Saved.</span>';
+    });
+
+    /* Start over. Admin only — checked here as well as hidden above, because a
+       button that is merely absent from the markup is not a permission. */
+    const reset = async (alsoDrugs) => {
+      if (!Auth.isAdmin()) return;
+      const ok = await this._confirmNarcReset(alsoDrugs, {
+        drugs: health.summary.drugs,
+        entries: DB.narcLedger ? DB.narcLedger({}).length : 0,
+      });
+      if (!ok) return;
+      const who = (this._staffRow() || {}).name || 'Unknown';
+      try {
+        const res = DB.narcResetBook({ alsoDrugs });
+        const what = alsoDrugs
+          ? `${res.entries} ledger entr${res.entries === 1 ? 'y' : 'ies'} and ${res.drugs} registered drug${res.drugs === 1 ? '' : 's'}`
+          : `${res.entries} ledger entr${res.entries === 1 ? 'y' : 'ies'} (register kept)`;
+        try { DB.logEvent(who, 'NARCOTIC_RESET', `Count book cleared: ${what}`); } catch (_) {}
+        Audit.configChange(`Narcotic count book cleared: ${what}`);
+        this._openTab('narcotics');
+      } catch (e) {
+        content.querySelector('#nx-status').innerHTML =
+          `<span style="color:var(--danger);">Could not clear the count book: ${e.message}</span>`;
+      }
+    };
+    const bBook = content.querySelector('#nx-reset-book');
+    const bAll  = content.querySelector('#nx-reset-all');
+    if (bBook) bBook.addEventListener('click', () => reset(false));
+    if (bAll)  bAll.addEventListener('click',  () => reset(true));
+  }
+
+  /* Typing the word is the point: this deletes a controlled-drug record and
+     there is no undo, so a mis-click must not be enough. */
+  _confirmNarcReset(alsoDrugs, counts) {
+    return new Promise((resolve) => {
+      const modal = document.createElement('div');
+      modal.className = 'modal-overlay';
+      modal.innerHTML = `
+        <div class="modal" style="max-width:460px;">
+          <h3 style="margin-top:0;color:#842029;">Start the count book over</h3>
+          <div style="font-size:13px;line-height:1.6;">
+            This permanently deletes <strong>${counts.entries}</strong> ledger
+            entr${counts.entries === 1 ? 'y' : 'ies'} &mdash; every receipt, dispense, sale, count,
+            adjustment and loss${alsoDrugs
+              ? `, and removes all <strong>${counts.drugs}</strong> drug${counts.drugs === 1 ? '' : 's'} from the register`
+              : '. The ' + counts.drugs + ' registered drug' + (counts.drugs === 1 ? '' : 's') + ' stay, with no history'}.
+            <strong>It cannot be undone.</strong>
+            <br/><br/>
+            If this book is in real use, close this and void or count instead.
+          </div>
+          <div class="form-group" style="margin-top:14px;">
+            <label for="nx-reset-word">Type <strong>RESET</strong> to confirm</label>
+            <input type="text" id="nx-reset-word" autocomplete="off" placeholder="RESET" />
+          </div>
+          <div id="nx-reset-err" style="color:var(--danger);font-size:12px;min-height:16px;"></div>
+          <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:12px;">
+            <button class="btn btn-outline" id="nx-reset-cancel">Cancel</button>
+            <button class="btn btn-danger" id="nx-reset-go">Delete it all</button>
+          </div>
+        </div>`;
+      document.body.appendChild(modal);
+      const input = modal.querySelector('#nx-reset-word');
+      input.focus();
+      const close = (v) => { modal.remove(); resolve(v); };
+      const go = () => {
+        if (input.value.trim().toUpperCase() !== 'RESET') {
+          modal.querySelector('#nx-reset-err').textContent = 'Type RESET to confirm.';
+          return;
+        }
+        close(true);
+      };
+      modal.querySelector('#nx-reset-go').addEventListener('click', go);
+      modal.querySelector('#nx-reset-cancel').addEventListener('click', () => close(false));
+      input.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter')  { e.preventDefault(); go(); }
+        if (e.key === 'Escape') { e.preventDefault(); close(false); }
+      });
     });
   }
 
@@ -4090,14 +4201,19 @@ class SettingsScreen {
         unset: 'Sign-offs are not being saved as PDFs (they are still kept in Reports → Opening & Closing Logs).' },
       { key: 'fax_in_folder', id: 'fd-fax-in', readOnly: true,
         title: 'Incoming Faxes',
-        what: 'Where your fax service drops arriving faxes. The POS only ever <strong>reads</strong> this one — faxes are copied out of it, never moved, renamed or deleted. Push them across on <a href="#" data-goto="fax" data-goto-field="#fax-table">WinRx &amp; McKesson → Fax</a>.',
+        what: 'Where your fax service drops arriving faxes. The POS only ever <strong>reads</strong> this one — faxes are copied out of it, never moved, renamed or deleted. Push them across on <a href="#" data-goto="fax" data-goto-field="#fax-table">WinRx &amp; McKesson → WinRx Inbound Fax</a>.',
         ph: 'e.g. C:\\Faxes\\Inbox',
         unset: 'The POS cannot list your waiting faxes.' },
       { key: 'winrx_fax_folder', id: 'fd-fax-winrx',
         title: 'WinRx Fax Inbox',
-        what: 'The folder WinRx reads its faxes from. A pushed fax is copied here and filed against the patient, so it turns up in WinRx\'s fax inbox as unread.',
+        what: 'The folder WinRx reads its faxes from. A fax pushed with <strong>no patient</strong> is copied here, so it turns up in WinRx\'s fax inbox as unread for somebody to assign.',
         ph: 'e.g. D:\\WinRX\\fax',
         unset: 'Faxes will NOT be pushed into WinRx.' },
+      { key: 'winrx_erx_folder', id: 'fd-fax-erx',
+        title: 'WinRx e-Prescribing (ERX)',
+        what: 'Where a fax pushed <strong>with a PHN</strong> is copied, before being filed against that patient in WinRx\'s e-prescribing inbox. Leave it blank to use the fax inbox folder above \u2014 press <em>Check e-prescribing inbox</em> on the fax page to see which folder WinRx\'s own ERX rows point at.',
+        ph: 'blank = same as the fax inbox folder',
+        unset: 'Faxes with a PHN use the WinRx fax inbox folder above.' },
       { key: 'auto_backup_folder', id: 'fd-backup', admin: true,
         title: 'Nightly Backup',
         what: 'A copy of the whole database, saved every night. Ideally a OneDrive, network or external-drive folder, so a copy lives off this PC. The schedule is under <a href="#" data-goto="backup" data-goto-field="#auto-backup-enabled">Backup &amp; Restore</a>.',
@@ -5004,7 +5120,7 @@ class SettingsScreen {
     });
   }
 
-  /* Settings → WinRx & McKesson → Fax.
+  /* Settings → WinRx & McKesson → WinRx Inbound Fax.
 
      Two folders, and they are not the same one:
        fax_in_folder    — where the pharmacy's own fax service drops arriving
@@ -5022,7 +5138,7 @@ class SettingsScreen {
       .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 
     if (!window.electronAPI) {
-      content.innerHTML = `<div class="settings-section"><h3>Fax</h3>
+      content.innerHTML = `<div class="settings-section"><h3>WinRx Inbound Fax</h3>
         <div class="alert alert-info">Faxes can only be pushed into WinRx from the
         <strong>Pharmacy POS desktop app</strong>.</div></div>`;
       return;
@@ -5030,19 +5146,24 @@ class SettingsScreen {
 
     const inDir    = (await Config.get('fax_in_folder'))    || '';
     const winrxDir = (await Config.get('winrx_fax_folder')) || '';
+    const erxDir   = (await Config.get('winrx_erx_folder')) || '';
     const faxTable = (await Config.get('fax_table_name'))   || '';
+    const erxTable = (await Config.get('erx_table_name'))   || '';
 
     content.innerHTML = `
       <div class="settings-section">
-        <h3>Fax</h3>
+        <h3>WinRx Inbound Fax</h3>
         <div class="alert alert-info" style="font-size:13px;">
-          Faxes already arriving on this PC can be copied into WinRx so they appear in
-          <strong>WinRx's own fax inbox</strong> as unread. Two different folders are involved:
-          the one your fax service writes to (only ever read), and the one WinRx reads its
-          faxes from (written to).
+          Faxes already arriving on this PC can be copied into WinRx so they appear there as unread.
+          <strong>Where each one goes depends on the PHN:</strong>
+          <br />&bull; <strong>PHN entered</strong> &rarr; the <strong>e-prescribing inbox (ERX)</strong>,
+          filed against that patient.
+          <br />&bull; <strong>PHN left blank</strong> &rarr; the <strong>general fax inbox</strong>
+          (${esc(faxTable || 'WINMAIL_RECEIVED')}), with no patient, for somebody to pick up and assign.
           <br /><br />
-          <strong>There is no Save button on this page</strong> — each box saves the moment you click
-          out of it, and the line underneath it confirms what was saved.
+          The folders live under <a href="#" data-goto="folders" data-goto-field="#fd-fax-in">Folders
+          &amp; Backup &rarr; Save Folders</a>. The two boxes on this page save on their own, as soon
+          as you click out of them &mdash; the line underneath each one says what was saved.
         </div>
 
         <div class="fd-row" style="margin-bottom:14px;">
@@ -5054,6 +5175,8 @@ class SettingsScreen {
               <code>${inDir ? esc(inDir) : '<span style="color:var(--danger);">not set</span>'}</code></div>
             <div>WinRx fax inbox:
               <code>${winrxDir ? esc(winrxDir) : '<span style="color:var(--danger);">not set</span>'}</code></div>
+            <div>e-Prescribing (ERX) folder:
+              <code>${erxDir ? esc(erxDir) : 'same as the fax inbox folder'}</code></div>
           </div>
           <div class="fd-what" style="margin-top:6px;">
             ${winrxDir ? '' : '<strong>Nothing will be pushed until the WinRx fax folder is set.</strong> '}
@@ -5066,24 +5189,41 @@ class SettingsScreen {
           <input type="text" id="fax-table" value="${esc(faxTable)}" placeholder="WINMAIL_RECEIVED" />
           <small class="text-muted" id="fax-table-status"></small>
         </div>
+        <div class="form-group">
+          <label>e-Prescribing table
+            <span style="font-weight:400;color:var(--text-muted);">(leave blank for ERX)</span></label>
+          <input type="text" id="erx-table" value="${esc(erxTable)}" placeholder="ERX" />
+          <small class="text-muted" id="erx-table-status"></small>
+        </div>
 
         <hr style="margin:20px 0;" />
         <h3>What WinRx has now</h3>
         <p class="text-muted" style="font-size:13px;">
-          Reads the newest faxes already in WinRx — the table's real columns, and the folder its
-          rows point at. <strong>Read-only:</strong> this writes nothing.
+          Reads the newest rows already in WinRx — each table's real columns, and the folders those
+          rows point at. <strong>Read-only:</strong> these write nothing.
         </p>
-        <button class="btn btn-outline" id="btn-fax-inspect">&#128269; Check WinRx fax inbox</button>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <button class="btn btn-outline" id="btn-fax-inspect">&#128269; Check WinRx fax inbox</button>
+          <button class="btn btn-outline" id="btn-erx-inspect">&#128269; Check e-prescribing inbox (ERX)</button>
+        </div>
+        <div class="fd-what" style="margin-top:8px;max-width:760px;">
+          <strong>Check the ERX one before relying on it.</strong> WinRx does not document ERX, and it
+          holds e-prescriptions rather than scanned pages, so it may have nowhere to keep a fax file.
+          This button says which column the POS would use for the file and for the patient, and
+          whether that is enough. If it is not, a fax with a PHN is <em>refused</em> rather than filed
+          somewhere it cannot be opened from.
+        </div>
         <div id="fax-inspect-out" style="margin-top:12px;font-size:12px;"></div>
 
         <hr style="margin:20px 0;" />
         <h3>Faxes waiting on this PC</h3>
         <div class="alert alert-info" style="font-size:13px;">
           <strong>Nothing is sent automatically.</strong> Faxes are pushed one at a time, by pressing
-          <em>Send to WinRx</em> below — there is no background job and no schedule. That is forced by
-          the rule that a fax cannot be filed without a patient: the POS has no way to know whose fax
-          an arriving file is, so somebody has to say. Faxes stay in your incoming folder either way;
-          sending copies them, it does not move or delete them.
+          <em>Send to WinRx</em> below — there is no background job and no schedule. The POS has no
+          way to know whose fax an arriving file is, so somebody has to look at it: enter the PHN and
+          it is filed against that patient in the e-prescribing inbox, or leave it blank and it goes
+          to the general fax inbox to be assigned in WinRx. Faxes stay in your incoming folder either
+          way; sending copies them, it does not move or delete them.
         </div>
         <div style="display:flex;gap:14px;align-items:center;flex-wrap:wrap;margin-bottom:10px;">
           <button class="btn btn-outline" id="btn-fax-list">&#8635; Show waiting faxes</button>
@@ -5104,29 +5244,47 @@ class SettingsScreen {
         <div id="fax-history" style="font-size:12px;"></div>
       </div>`;
 
-    /* ── which table ─────────────────────────────────── */
+    /* ── which tables ────────────────────── */
     const tableEl = content.querySelector('#fax-table');
+    const erxEl   = content.querySelector('#erx-table');
 
     tableEl.addEventListener('change', async () => {
       const v = tableEl.value.trim();
       await Config.set('fax_table_name', v);
       content.querySelector('#fax-table-status').textContent =
-        v ? `✓ Saved — faxes will be filed in ${v}.` : '✓ Saved — the table will be detected automatically.';
+        v ? `✓ Saved — faxes with no patient will be filed in ${v}.`
+          : '✓ Saved — the table will be detected automatically.';
       Audit.configChange(`WinRx fax table set to ${v || '(automatic)'}`);
     });
 
-    /* ── read-only inspector ─────────────────────────────────────────────── */
-    content.querySelector('#btn-fax-inspect').addEventListener('click', async () => {
+    erxEl.addEventListener('change', async () => {
+      const v = erxEl.value.trim();
+      await Config.set('erx_table_name', v);
+      content.querySelector('#erx-table-status').textContent =
+        v ? `✓ Saved — faxes with a PHN will be filed in ${v}.`
+          : '✓ Saved — faxes with a PHN will be filed in ERX.';
+      Audit.configChange(`WinRx e-prescribing table set to ${v || 'ERX'}`);
+    });
+
+    /* ── read-only inspector, for either inbox ─────────────────── */
+    const runInspect = async (kind) => {
+      const erx = kind === 'erx';
       const out = content.querySelector('#fax-inspect-out');
       out.innerHTML = '<span class="text-muted">Reading WinRx…</span>';
       let data;
       try {
-        data = await PharmacyDashboardAPI.getFaxInbox({ limit: 5, table: tableEl.value.trim() });
+        data = erx
+          ? await PharmacyDashboardAPI.getErxInbox({ limit: 5, table: erxEl.value.trim() })
+          : await PharmacyDashboardAPI.getFaxInbox({ limit: 5, table: tableEl.value.trim() });
       } catch (e) {
         out.innerHTML = `<div style="color:var(--danger);">✗ ${esc(e.message)}</div>`;
         return;
       }
 
+      /* "Use this" writes the folder setting itself. The folder inputs moved to
+         Save Folders in 2.1.9 and this handler kept pointing at the box that
+         went with them, so the button threw instead of doing anything. */
+      const folderKey = erx ? 'winrx_erx_folder' : 'winrx_fax_folder';
       const folders = (data.folders || []).map(f => `
         <div style="display:flex;gap:8px;align-items:center;margin-top:4px;">
           <code>${esc(f.folder)}</code>
@@ -5140,27 +5298,49 @@ class SettingsScreen {
           .map(c => `<td style="padding:3px 6px;max-width:220px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;"
                       title="${esc(r[c.as])}">${esc(r[c.as])}</td>`).join('')}</tr>`).join('');
 
+      /* For ERX the mapping is the whole point of pressing the button: it is
+         the only thing that can say whether a fax can be filed there. */
+      const map = data.mapping || {};
+      const mapBox = !erx ? '' : `
+        <div style="margin-top:8px;padding:8px 10px;border-radius:var(--radius);
+              background:${data.canFile ? '#d1e7dd' : '#f8d7da'};color:${data.canFile ? '#0f5132' : '#842029'};">
+          ${data.canFile
+            ? `<strong>✓ A fax can be filed here.</strong> File name → <code>${esc(map.fileCol)}</code>,
+               patient → <code>${esc(map.phnCol)}</code>.`
+            : `<strong>✗ A fax cannot be filed here.</strong> ${
+                 map.fileCol ? '' : 'No column was found that could hold the file name. '}${
+                 map.phnCol  ? '' : 'No patient column was found. '}
+               Until that changes, a fax with a PHN is refused — leave the PHN blank and it goes to
+               the general fax inbox instead.`}
+        </div>`;
+
       out.innerHTML = `
-        <div>Table: <code>${esc(data.table)}</code>
+        <div>${erx ? 'e-Prescribing table' : 'Fax table'}: <code>${esc(data.table)}</code>
           ${data.orderedBy ? `<span class="text-muted">· newest first by ${esc(data.orderedBy)}</span>` : ''}
           ${(data.candidates || []).length > 1
             ? `<span class="text-muted">· others: ${esc(data.candidates.filter(t => t !== data.table).join(', '))}</span>` : ''}
         </div>
+        ${mapBox}
         ${folders ? `<div style="margin-top:8px;"><strong>Folders these rows point at</strong>${folders}</div>`
                   : '<div style="margin-top:8px;" class="text-muted">No folder path found in these rows — the filename column may hold a bare name.</div>'}
         <div style="margin-top:10px;overflow-x:auto;">
           ${(data.rows || []).length
             ? `<table style="border-collapse:collapse;"><thead><tr>${cells}</tr></thead><tbody>${body}</tbody></table>`
-            : '<span class="text-muted">The table is there but has no rows — WinRx has not received a fax through it yet.</span>'}
+            : '<span class="text-muted">The table is there but has no rows yet.</span>'}
         </div>`;
 
       out.querySelectorAll('[data-use-folder]').forEach(btn => {
         btn.addEventListener('click', async () => {
-          winrxEl.value = btn.getAttribute('data-use-folder');
-          winrxEl.dispatchEvent(new Event('change'));
+          const folder = btn.getAttribute('data-use-folder');
+          await Config.set(folderKey, folder);
+          Audit.configChange(`${erx ? 'WinRx e-prescribing' : 'WinRx fax'} folder set to ${folder}`);
+          btn.textContent = '✓ Saved';
+          btn.disabled = true;
         });
       });
-    });
+    };
+    content.querySelector('#btn-fax-inspect').addEventListener('click', () => runInspect('fax'));
+    content.querySelector('#btn-erx-inspect').addEventListener('click', () => runInspect('erx'));
 
     /* ── waiting faxes + push ────────────────────────────────────────────── */
     const renderList = async () => {
@@ -5189,8 +5369,9 @@ class SettingsScreen {
       out.innerHTML = `
         <div class="text-muted" style="margin-bottom:6px;">
           ${res.files.length} of ${res.total} file${res.total === 1 ? '' : 's'}, newest first.
-          A <strong>PHN is required</strong> — a fax filed against no patient cannot be found
-          again in WinRx. It is checked against WinRx before anything is copied.
+          <strong>The PHN decides where each fax goes.</strong> Enter one and the fax is filed against
+          that patient in the e-prescribing inbox; leave it blank and it goes to the general fax inbox
+          with no patient. A PHN you do type is checked against WinRx before anything is copied.
         </div>
         <table style="border-collapse:collapse;width:100%;">
           <thead><tr>
@@ -5198,7 +5379,8 @@ class SettingsScreen {
             <th style="text-align:right;padding:4px 6px;">Size</th>
             <th style="text-align:left;padding:4px 6px;">Arrived</th>
             <th style="text-align:left;padding:4px 6px;">In WinRx</th>
-            <th style="text-align:left;padding:4px 6px;">PHN</th>
+            <th style="text-align:left;padding:4px 6px;">PHN <span class="text-muted" style="font-weight:400;">(optional)</span></th>
+            <th style="text-align:left;padding:4px 6px;">Goes to</th>
             <th></th>
           </tr></thead>
           <tbody>${res.files.map((f, i) => `
@@ -5215,9 +5397,12 @@ class SettingsScreen {
                   : '<span class="text-muted">Not pushed</span>'
               }</td>
               <td style="padding:4px 6px;">
-                <input type="text" data-phn="${i}" placeholder="required"
-                       style="width:110px;padding:2px 6px;font-size:12px;" />
+                <input type="text" data-phn="${i}" placeholder="blank = fax inbox"
+                       style="width:120px;padding:2px 6px;font-size:12px;" />
                 <div data-who="${i}" class="text-muted" style="font-size:11px;"></div>
+              </td>
+              <td style="padding:4px 6px;white-space:nowrap;" data-dest="${i}">
+                <span class="text-muted">Fax inbox</span>
               </td>
               <td style="padding:4px 6px;white-space:nowrap;">
                 <button class="btn btn-primary" data-push="${i}" style="padding:3px 10px;font-size:11px;">Send to WinRx</button>
@@ -5226,10 +5411,22 @@ class SettingsScreen {
             </tr>`).join('')}</tbody>
         </table>`;
 
+      /* The destination follows the PHN box, so nobody has to remember the rule. */
+      const showDest = (i, phn) => {
+        const cell = out.querySelector(`[data-dest="${i}"]`);
+        if (!cell) return;
+        cell.innerHTML = phn
+          ? '<span style="color:var(--primary);font-weight:600;">e-Prescribing (ERX)</span>'
+          : '<span class="text-muted">Fax inbox</span>';
+      };
+
       out.querySelectorAll('[data-phn]').forEach(inp => {
+        const idx = inp.getAttribute('data-phn');
+        inp.addEventListener('input', () => showDest(idx, inp.value.trim()));
         inp.addEventListener('change', async () => {
           const whoEl = out.querySelector(`[data-who="${inp.getAttribute('data-phn')}"]`);
           const v = inp.value.trim();
+          showDest(idx, v);
           if (!v) { whoEl.textContent = ''; whoEl.style.color = ''; return; }
           whoEl.textContent = 'Looking up…'; whoEl.style.color = '';
           try {
@@ -5251,11 +5448,7 @@ class SettingsScreen {
           const phn    = out.querySelector(`[data-phn="${i}"]`).value.trim();
           const resEl  = out.querySelector(`[data-result="${i}"]`);
           const dry    = content.querySelector('#fax-dry').checked;
-          if (!phn) {
-            resEl.style.color = 'var(--danger)';
-            resEl.textContent = '✗ Enter the patient\'s PHN first';
-            return;
-          }
+          // No PHN is allowed now: that is what sends it to the general fax inbox.
           // Already across? Say so before filing a second copy against a patient.
           if (pushed[file.name] && !dry) {
             const p = pushed[file.name].last;
@@ -5269,17 +5462,19 @@ class SettingsScreen {
             const r = await PharmacyDashboardAPI.pushFax({
               sourcePath: file.path, phn, name: file.name, dryRun: dry,
             });
+            const who = r.patient?.label || phn || 'no patient — to be assigned in WinRx';
             if (r.ok && r.dryRun) {
               resEl.style.color = 'var(--text-muted)';
-              resEl.textContent = `Would file for ${r.patient?.label || phn} — copy to ${r.wouldCopyTo}, ` +
+              resEl.textContent = `Would file for ${who} — copy to ${r.wouldCopyTo}, ` +
                                   `store "${r.wouldStore}" in ${r.table}`;
             } else if (r.ok) {
               resEl.style.color = 'var(--success)';
-              resEl.textContent = `✓ Filed for ${r.patient?.label || phn} in ${r.table}`;
+              resEl.textContent = `✓ Filed in ${r.table} — ${who}`;
               Audit.configChange(`Fax ${file.name} pushed into WinRx (${r.table})`);
               const sent = out.querySelector(`[data-sent="${i}"]`);
               if (sent) sent.innerHTML =
-                `<span style="color:var(--success);">&#10003; just now — ${esc(r.patient?.label || phn)}</span>`;
+                `<span style="color:var(--success);">&#10003; just now — ${esc(r.table)}${
+                   r.patient?.label ? ', ' + esc(r.patient.label) : ''}</span>`;
               try { pushed = (DB.getFaxPushIndex && DB.getFaxPushIndex()) || pushed; } catch (_) {}
               renderHistory();
             } else {
@@ -5315,6 +5510,7 @@ class SettingsScreen {
             <th style="text-align:left;padding:4px 6px;">When</th>
             <th style="text-align:left;padding:4px 6px;">Fax that arrived</th>
             <th style="text-align:left;padding:4px 6px;">Patient</th>
+            <th style="text-align:left;padding:4px 6px;">Inbox</th>
             <th style="text-align:left;padding:4px 6px;">Filed in WinRx as</th>
             <th style="text-align:left;padding:4px 6px;">By</th>
           </tr></thead>
@@ -5323,7 +5519,8 @@ class SettingsScreen {
               <td style="padding:4px 6px;white-space:nowrap;">${esc(when(r.pushed_at))}</td>
               <td style="padding:4px 6px;max-width:220px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;"
                   title="${esc(r.source_path || r.source_name)}">${esc(r.source_name)}</td>
-              <td style="padding:4px 6px;white-space:nowrap;">${esc(r.patient_label || r.phn || '—')}</td>
+              <td style="padding:4px 6px;white-space:nowrap;">${esc(r.patient_label || r.phn || 'not assigned')}</td>
+              <td style="padding:4px 6px;white-space:nowrap;">${esc(r.winrx_table || '—')}</td>
               <td style="padding:4px 6px;max-width:240px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;"
                   title="${esc(r.stored_name || '')}">${esc(r.stored_name || '—')}</td>
               <td style="padding:4px 6px;white-space:nowrap;">${esc(r.staff_name || '—')}</td>
