@@ -126,6 +126,8 @@ const SETTINGS_SEARCH = [
   { t: 'Clear the fax push log',           tab: 'fax', sel: '#fax-history-clear', k: 'empty history pushed into winrx reset list' },
   { t: 'Push a fax into WinRx',            tab: 'fax', sel: '#btn-fax-list',     k: 'send fax to winrx inbox file' },
   { t: 'Check WinRx fax inbox',            tab: 'fax', sel: '#btn-fax-inspect',  k: 'read winmail received rows columns' },
+  { t: 'Send faxes automatically',         tab: 'fax', sel: '#fax-sched-on',    k: 'schedule windows task scheduler every 5 minutes automatic background refresh push' },
+  { t: 'How often faxes are sent',         tab: 'fax', sel: '#fax-sched-mins',  k: 'interval minutes schedule automatic fax' },
   { t: 'WinRx patient document table',      tab: 'sql', sel: '#sql-doc-table',         k: 'documents pickup upload winrx table dtnum' },
   { t: 'WinRx PDF folder (patient documents)', tab: 'sql', sel: '#sql-pdf-folder',      k: 'documents pickup attach winrx pdf folder file not found' },
   { t: 'McKesson username & password',      tab: 'mckesson', sel: '#mk-user',          k: 'pharmaclik login' },
@@ -462,6 +464,8 @@ class SettingsScreen {
       if (this._activeTab !== tab) return;          // user moved on
       const el = content.querySelector(sel);
       if (!el) { if (++tries < 40) setTimeout(tick, 50); return; }
+      // A field inside a collapsed <details> would flash where nobody can see it.
+      for (let d = el.closest('details'); d; d = d.parentElement.closest('details')) d.open = true;
       const box = el.closest('.form-group, .fd-row') || el;
       box.scrollIntoView({ block: 'center', behavior: 'smooth' });
       box.classList.remove('sn-flash'); void box.offsetWidth; box.classList.add('sn-flash');
@@ -5143,25 +5147,17 @@ class SettingsScreen {
     const faxTable = (await Config.get('fax_table_name'))   || '';
     const writeRow = String(await Config.get('fax_inbox_write_row') || '') === 'true';
 
+    const every = parseInt(await Config.get('fax_schedule_minutes'), 10) || 5;
+
     content.innerHTML = `
       <div class="settings-section">
         <h3>WinRx Inbound Fax</h3>
-        <div class="alert alert-info" style="font-size:13px;">
-          Sending a fax here <strong>copies it into WinRx's fax folder, and nothing else</strong>.
-          WinMail watches that folder and lists the fax itself when you press <em>Refresh</em>, so
-          one fax becomes <strong>one entry</strong>. Before 2.1.13 the POS wrote an inbox row as
-          well and WinMail then added its own for the same file &mdash; which is why the same fax
-          appeared twice. The arriving file is copied, never moved or deleted.
-          <br /><br />
-          <strong>No patient is asked for.</strong> ERX cannot hold a fax on this WinRx (checked
-          2026-11-29 &mdash; its columns are a prescription, with nowhere to put a PDF), and nothing
-          else about where a fax goes depends on knowing the patient. Assign it in WinMail, where the
-          fax already is.
-          <br /><br />
-          The folders live under <a href="#" data-goto="folders" data-goto-field="#fd-fax-in">Folders
-          &amp; Backup &rarr; Save Folders</a>. The boxes on this page save on their own, as soon as
-          you click out of them &mdash; the line underneath each one says what was saved.
-        </div>
+        <p class="text-muted" style="font-size:13px;max-width:760px;">
+          A fax is <strong>copied into WinRx's fax folder</strong>, and nothing else. WinMail watches
+          that folder and lists it itself on <em>Refresh</em>, so one fax becomes
+          <strong>one entry</strong>. The arriving file is copied &mdash; never moved, renamed or
+          deleted. <strong>No patient is asked for</strong>: assign it in WinMail, where the fax is.
+        </p>
 
         <div class="fd-row" style="margin-bottom:14px;">
           <div class="fd-head"><strong>Folders</strong>
@@ -5173,58 +5169,40 @@ class SettingsScreen {
             <div>WinRx fax inbox:
               <code>${winrxDir ? esc(winrxDir) : '<span style="color:var(--danger);">not set</span>'}</code></div>
           </div>
-          <div class="fd-what" style="margin-top:6px;">
-            ${winrxDir ? '' : '<strong>Nothing will be pushed until the WinRx fax folder is set.</strong> '}
-            Both live with every other folder the POS writes to, under Folders &amp; Backup &rarr; Save Folders.
-          </div>
-        </div>
-        <div class="form-group">
-          <label>Fax inbox table
-            <span style="font-weight:400;color:var(--text-muted);">(leave blank to detect automatically)</span></label>
-          <input type="text" id="fax-table" value="${esc(faxTable)}" placeholder="WINMAIL_RECEIVED" />
-          <small class="text-muted" id="fax-table-status"></small>
-        </div>
-        <div class="form-group">
-          <label style="display:flex;align-items:center;gap:8px;">
-            <input type="checkbox" id="fax-write-row" ${writeRow ? 'checked' : ''} />
-            Write the fax inbox row myself (advanced)
-          </label>
-          <small class="text-muted" id="fax-write-row-status"></small>
-          <div class="fd-what" style="margin-top:4px;max-width:760px;">
-            <strong>Leave this off on this pharmacy's system.</strong> WinMail here watches its fax
-            folder and writes its own inbox row, and when the POS wrote one as well the fax appeared
-            <strong>twice</strong> &mdash; and the POS's entry was the <strong>blank</strong> one,
-            which is the fault 2.1.13 fixed. Switching it on is expected to bring that back.
-            <br /><br />
-            It is here for a <em>different</em> install, one whose WinMail does not import its fax
-            folder: there, a fax copied in never appears at all, even after Refresh, and the POS
-            writing the row is the only way. If you turn it on, send one fax and look at WinMail
-            before trusting it &mdash; and the POS then writes into the WinRx database, which is how
-            the Fax Inbox tab was brought down in 2.1.10.
-          </div>
+          ${winrxDir && inDir ? '' : `<div class="fd-what" style="margin-top:6px;">
+            <strong>Nothing will be pushed until both folders are set.</strong></div>`}
         </div>
 
-        <hr style="margin:20px 0;" />
-        <h3>What WinRx has now</h3>
-        <p class="text-muted" style="font-size:13px;">
-          Reads the newest rows already in WinRx's fax inbox — its real columns, and the folders
-          those rows point at. <strong>Read-only:</strong> this writes nothing.
+        <h4 style="margin:18px 0 6px;font-size:14px;">Send new faxes automatically</h4>
+        <p class="text-muted" style="font-size:13px;max-width:760px;">
+          Windows copies anything new from the incoming folder into WinRx's fax folder on a timer,
+          whether or not the POS is open. Switch it on and off here &mdash; you never need to open
+          Task Scheduler. A fax the POS has already sent is skipped, and so is one this schedule has
+          already copied, so nothing goes across twice.
         </p>
-        <button class="btn btn-outline" id="btn-fax-inspect">&#128269; Check WinRx fax inbox</button>
-        <div id="fax-inspect-out" style="margin-top:12px;font-size:12px;"></div>
+        <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:8px;">
+          <label style="margin:0;font-size:13px;">Every</label>
+          <input type="number" id="fax-sched-mins" min="1" max="1440" value="${every}"
+                 style="width:70px;" />
+          <label style="margin:0;font-size:13px;">minutes</label>
+          <button class="btn btn-primary" id="fax-sched-on">Turn on</button>
+          <button class="btn btn-outline" id="fax-sched-run">Send waiting faxes now</button>
+          <button class="btn btn-outline" id="fax-sched-off">Turn off</button>
+        </div>
+        <div id="fax-sched-status" style="font-size:13px;min-height:18px;"></div>
+        <details style="margin-top:6px;">
+          <summary style="cursor:pointer;font-size:12px;color:var(--text-muted);">
+            The command this runs</summary>
+          <pre id="fax-sched-cmd" style="font-size:11px;white-space:pre-wrap;word-break:break-all;
+               background:var(--surface);padding:8px;border-radius:6px;margin:6px 0 0;"></pre>
+          <div class="fd-what">Run it yourself in a Command Prompt if the button is blocked. It
+            creates a Windows scheduled task; it copies files and touches no database.</div>
+        </details>
 
         <hr style="margin:20px 0;" />
         <h3>Faxes waiting on this PC</h3>
-        <div class="alert alert-info" style="font-size:13px;">
-          <strong>Nothing is sent automatically.</strong> Faxes are pushed one at a time, by pressing
-          <em>Send to WinRx</em> below — there is no background job and no schedule. The POS has no
-          way to know whose fax an arriving file is, so somebody has to look at it: enter the PHN and
-          it is filed against that patient in the e-prescribing inbox, or leave it blank and it goes
-          to the general fax inbox to be assigned in WinRx. Faxes stay in your incoming folder either
-          way; sending copies them, it does not move or delete them.
-        </div>
         <div style="display:flex;gap:14px;align-items:center;flex-wrap:wrap;margin-bottom:10px;">
-          <button class="btn btn-outline" id="btn-fax-list">&#8635; Show waiting faxes</button>
+          <button class="btn btn-outline" id="btn-fax-list">&#8635; Refresh</button>
           <label style="display:flex;align-items:center;gap:6px;font-size:13px;margin:0;">
             <input type="checkbox" id="fax-dry" />
             Test only — show what would happen, write nothing
@@ -5237,7 +5215,7 @@ class SettingsScreen {
         <p class="text-muted" style="font-size:13px;">
           What this POS has filed, newest first. WinRx's own row knows the file it ended up with,
           not the file it came from, so this is the only record of <em>which</em> arriving fax went
-          to which patient. A fax listed twice was pushed twice.
+          across. A fax listed twice was pushed twice.
         </p>
         <div id="fax-history" style="font-size:12px;"></div>
         <div style="margin-top:10px;">
@@ -5245,10 +5223,56 @@ class SettingsScreen {
           <span id="fax-history-cleared" style="margin-left:8px;font-size:12px;"></span>
           <div class="fd-what" style="margin-top:4px;max-width:760px;">
             Empties this list only. Nothing is removed from WinRx and no fax is un-filed. What you lose
-            is the ✓ marker on the waiting list above, so a fax that has already gone across will no
+            is the &#10003; marker on the waiting list above, so a fax that has already gone across will no
             longer warn you before it goes a second time.
           </div>
         </div>
+
+        <hr style="margin:20px 0;" />
+        <details>
+          <summary style="cursor:pointer;font-weight:600;">Advanced &amp; diagnostics</summary>
+
+          <p class="text-muted" style="font-size:13px;max-width:760px;margin-top:10px;">
+            Before 2.1.13 the POS wrote an inbox row as well, and WinMail added its own for the same
+            file, so the same fax appeared twice. ERX cannot hold a fax on this WinRx (checked
+            2026-11-29 &mdash; its columns are a prescription, with nowhere to put a PDF), which is
+            why the patient is assigned in WinMail instead.
+          </p>
+
+          <div class="form-group">
+            <label>Fax inbox table
+              <span style="font-weight:400;color:var(--text-muted);">(leave blank to detect automatically)</span></label>
+            <input type="text" id="fax-table" value="${esc(faxTable)}" placeholder="WINMAIL_RECEIVED" />
+            <small class="text-muted" id="fax-table-status"></small>
+          </div>
+          <div class="form-group">
+            <label style="display:flex;align-items:center;gap:8px;">
+              <input type="checkbox" id="fax-write-row" ${writeRow ? 'checked' : ''} />
+              Write the fax inbox row myself (advanced)
+            </label>
+            <small class="text-muted" id="fax-write-row-status"></small>
+            <div class="fd-what" style="margin-top:4px;max-width:760px;">
+              <strong>Leave this off on this pharmacy's system.</strong> WinMail here watches its fax
+              folder and writes its own inbox row, and when the POS wrote one as well the fax appeared
+              <strong>twice</strong> &mdash; and the POS's entry was the <strong>blank</strong> one,
+              which is the fault 2.1.13 fixed. Switching it on is expected to bring that back.
+              <br /><br />
+              It is here for a <em>different</em> install, one whose WinMail does not import its fax
+              folder: there, a fax copied in never appears at all, even after Refresh, and the POS
+              writing the row is the only way. If you turn it on, send one fax and look at WinMail
+              before trusting it &mdash; and the POS then writes into the WinRx database, which is how
+              the Fax Inbox tab was brought down in 2.1.10.
+            </div>
+          </div>
+
+          <h4 style="margin:16px 0 6px;font-size:14px;">What WinRx has now</h4>
+          <p class="text-muted" style="font-size:13px;">
+            Reads the newest rows already in WinRx's fax inbox — its real columns, and the folders
+            those rows point at. <strong>Read-only:</strong> this writes nothing.
+          </p>
+          <button class="btn btn-outline" id="btn-fax-inspect">&#128269; Check WinRx fax inbox</button>
+          <div id="fax-inspect-out" style="margin-top:12px;font-size:12px;"></div>
+        </details>
       </div>`;
 
     /* ── which table ─────────────────────── */
@@ -5271,6 +5295,71 @@ class SettingsScreen {
           'is expected to list the fax twice, the POS\'s entry blank. Send one and check WinMail.</span>'
         : '✓ Saved — the POS copies the file and WinRx lists it itself.';
       Audit.configChange(`Fax inbox row written by ${on ? 'the POS' : 'WinRx'}`);
+    });
+
+    /* ── the Windows schedule, switched on and off from in here ──────────
+       Windows Task Scheduler does the repeating; this just registers, runs
+       and deletes the task so nobody has to open a command prompt. The task
+       and the Send button share one "already copied" list in userData, so a
+       fax cannot go across twice. */
+    const schedEl = content.querySelector('#fax-sched-status');
+    const minsEl  = content.querySelector('#fax-sched-mins');
+    const schedMins = () => Math.min(Math.max(parseInt(minsEl.value, 10) || 5, 1), 1440);
+    const schedSay  = (html, colour) =>
+      schedEl.innerHTML = colour ? `<span style="color:${colour};">${html}</span>` : html;
+
+    const sched = async (action) => {
+      if (!window.electronAPI || !window.electronAPI.faxSchedule) {
+        schedSay('Scheduling needs the desktop app.', 'var(--text-muted)');
+        return null;
+      }
+      const r = await window.electronAPI.faxSchedule({
+        action,
+        minutes:    schedMins(),
+        srcFolder:  String(await Config.get('fax_in_folder')    || '').trim(),
+        destFolder: String(await Config.get('winrx_fax_folder') || '').trim(),
+      });
+      const cmd = content.querySelector('#fax-sched-cmd');
+      if (cmd && r && r.command) cmd.textContent = r.command;
+      return r;
+    };
+
+    const refreshSched = async () => {
+      const r = await sched('status');
+      if (!r) return;
+      if (r.unsupported) { schedSay(esc(r.error), 'var(--text-muted)'); return; }
+      if (r.exists) schedSay(`&#10003; On — Windows copies new faxes every ${esc(String(schedMins()))} ` +
+                             'minutes, whether or not the POS is open.', 'var(--success)');
+      else schedSay('Off — a fax goes across only when you press <strong>Send to WinRx</strong>.',
+                    'var(--text-muted)');
+    };
+
+    content.querySelector('#fax-sched-on').addEventListener('click', async () => {
+      schedSay('Setting up…', 'var(--text-muted)');
+      const r = await sched('create');
+      if (!r) return;
+      if (!r.ok) { schedSay(`&#9888; ${esc(r.error || 'Could not create the scheduled task')}`, 'var(--danger)'); return; }
+      await Config.set('fax_schedule_minutes', String(r.every));
+      Audit.configChange(`Fax auto-send scheduled every ${r.every} minutes`);
+      schedSay(`&#10003; On — every ${r.every} minutes. The first run is up to ${r.every} minutes ` +
+               'away; <em>Send waiting faxes now</em> goes at once.', 'var(--success)');
+    });
+
+    content.querySelector('#fax-sched-run').addEventListener('click', async () => {
+      schedSay('Running…', 'var(--text-muted)');
+      const r = await sched('run');
+      if (!r) return;
+      if (!r.ok) { schedSay(`&#9888; ${esc(r.error || 'Could not run the task — is it switched on?')}`, 'var(--danger)'); return; }
+      schedSay('&#10003; Started. Press <em>Refresh</em> in WinMail in a moment.', 'var(--success)');
+      setTimeout(renderList, 2500);   // the copies land a second or two later
+    });
+
+    content.querySelector('#fax-sched-off').addEventListener('click', async () => {
+      const r = await sched('remove');
+      if (!r) return;
+      if (!r.ok) { schedSay(`&#9888; ${esc(r.error || 'Could not remove the task')}`, 'var(--danger)'); return; }
+      Audit.configChange('Fax auto-send schedule removed');
+      schedSay('Off — nothing is sent until you press Send to WinRx.', 'var(--text-muted)');
     });
 
     /* ── read-only inspector ───────────────────────────────────── */
@@ -5375,9 +5464,10 @@ class SettingsScreen {
               <td style="padding:4px 6px;white-space:nowrap;" data-sent="${i}">${
                 pushed[f.name]
                   ? `<span style="color:var(--success);">&#10003; ${esc(when(pushed[f.name].last.pushed_at))}` +
-                    `${pushed[f.name].last.patient_label ? ' — ' + esc(pushed[f.name].last.patient_label) : ''}` +
                     `${pushed[f.name].count > 1 ? ` <strong>(&times;${pushed[f.name].count})</strong>` : ''}</span>`
-                  : '<span class="text-muted">Not pushed</span>'
+                  : f.sent
+                    ? '<span style="color:var(--success);">&#10003; by the schedule</span>'
+                    : '<span class="text-muted">Not pushed</span>'
               }</td>
               <td style="padding:4px 6px;white-space:nowrap;">
                 <button class="btn btn-primary" data-push="${i}" style="padding:3px 10px;font-size:11px;">Send to WinRx</button>
@@ -5392,10 +5482,14 @@ class SettingsScreen {
           const file   = res.files[Number(i)];
           const resEl  = out.querySelector(`[data-result="${i}"]`);
           const dry    = content.querySelector('#fax-dry').checked;
-          // Already across? Say so — a second copy means a second entry in WinMail.
-          if (pushed[file.name] && !dry) {
-            const p = pushed[file.name].last;
-            if (!confirm(`${file.name} was already sent to WinRx on ${when(p.pushed_at)}.\n\n` +
+          // Already across — by hand or by the schedule? A second copy means a
+          // second entry in WinMail, so it is asked for, not assumed.
+          const gone = pushed[file.name] || file.sent;
+          if (gone && !dry) {
+            const was = pushed[file.name]
+              ? `was already sent to WinRx on ${when(pushed[file.name].last.pushed_at)}`
+              : 'has already been copied into WinRx\u2019s fax folder by the schedule';
+            if (!confirm(`${file.name} ${was}.\n\n` +
                          'Sending it again puts a second copy in the fax folder, which WinMail ' +
                          'will list as a second fax.\n\nSend it again?')) return;
           }
@@ -5404,7 +5498,7 @@ class SettingsScreen {
           resEl.textContent = dry ? 'Checking…' : 'Sending…';
           try {
             const r = await PharmacyDashboardAPI.pushFax({
-              sourcePath: file.path, name: file.name, dryRun: dry,
+              sourcePath: file.path, name: file.name, dryRun: dry, force: !!gone,
             });
             if (r.ok && r.dryRun) {
               resEl.style.color = 'var(--text-muted)';
@@ -5500,6 +5594,7 @@ class SettingsScreen {
 
     renderList();           // show what is waiting without being asked
     renderHistory();
+    refreshSched();         // and say whether Windows is already doing it
 
   }
 

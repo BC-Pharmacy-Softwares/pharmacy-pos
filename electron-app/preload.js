@@ -59,6 +59,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
   listFaxFiles: (params) => ipcRenderer.invoke('list-fax-files', params),
   // Copy a fax into WinRx's inbound folder and let WinMail import it itself (2.1.13).
   copyFaxFile: (params) => ipcRenderer.invoke('copy-fax-file', params),
+  /** The Windows task that copies new faxes across on its own — 2.1.14.
+      { action: 'status' | 'create' | 'run' | 'remove', srcFolder, destFolder, minutes } */
+  faxSchedule: (params) => ipcRenderer.invoke('fax-schedule', params),
 
   /** Open a folder in File Explorer (folders only, never files) — returns { ok, error? } */
   openFolder: (folderPath) => ipcRenderer.invoke('open-folder', folderPath),

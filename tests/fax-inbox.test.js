@@ -451,7 +451,7 @@ const SCHEMA = {
     check('the PHN box is no longer marked required',
       !/placeholder="required"/.test(settings));
     check('the page says one fax becomes one entry, and why it used to be two',
-      /one fax becomes <strong>one entry<\/strong>/.test(settings) &&
+      /one fax becomes\s*\n?\s*<strong>one entry<\/strong>/.test(settings) &&
       /the same fax\s*\n?\s*appeared twice/.test(settings));
 
     check('Send no longer refuses with no PHN', !/Enter the patient\\'s PHN first/.test(settings));
@@ -503,7 +503,7 @@ const SCHEMA = {
     check('the waiting list marks what has already gone across',
       /getFaxPushIndex/.test(settings) && /Not pushed/.test(settings));
     check('sending the same fax twice asks first, and says what happens',
-      /already sent to WinRx on[\s\S]{0,200}second copy[\s\S]{0,120}Send it again/.test(settings));
+      /already sent to WinRx on[\s\S]{0,400}second copy[\s\S]{0,120}Send it again/.test(settings));
     check('there is a list of everything pushed', /id="fax-history"/.test(settings) &&
       /getFaxPushes/.test(settings));
     check('it names the arriving file, the inbox and what it became in WinRx',
@@ -572,7 +572,7 @@ const SCHEMA = {
 
     check('a fax is copied, not inserted',
       /if \(!writeRow\) \{/.test(push) &&
-      push.indexOf("copyFaxFile({ sourcePath, destFolder: faxFolder })") !== -1);
+      push.indexOf("copyFaxFile({ sourcePath, destFolder: faxFolder, force })") !== -1);
     check('and that path never reaches the SQL route',
       push.indexOf("if (!writeRow) {") < push.indexOf("fetch(`${_localApi()}/pushFax`"));
     check('so a fax still gets across with WinRx SQL down',
@@ -636,6 +636,93 @@ const SCHEMA = {
     check('it is audited',  /FAX_LOG_CLEARED/.test(settings));
     check('and the list is redrawn afterwards',
       /clearFaxPushes\(\)[\s\S]{0,900}renderHistory\(\)/.test(settings));
+  }
+
+  /* ── Sending on a schedule, driven from inside Settings (2.1.14) ─────────
+     The owner asked for faxes to go across on their own every few minutes,
+     and for the schedule to be controlled from the app rather than from Task
+     Scheduler. Two things have to hold: a fax must never go twice (in WinMail
+     that is two faxes), and the schedule must not drag the POS back into
+     writing to the WinRx database. */
+  {
+    console.log('\n── the 5-minute Windows schedule ──');
+    const settings = fs.readFileSync(path.join(ROOT, 'js/screens/settings.js'), 'utf8');
+    const preload  = fs.readFileSync(path.join(ROOT, 'electron-app/preload.js'), 'utf8');
+    const sch = cut('/* FAX-SCHEDULE', '/* FAX-SCHEDULE-END */');
+
+    // One shared list, or the two senders duplicate each other's work.
+    const list = cut('/* The one record of which arriving faxes', '/* FAX-SCHEDULE');
+    check('one "already copied" list lives in userData',
+      /faxSentLog = \(\) => path\.join\(app\.getPath\('userData'\), 'fax-sent\.log'\)/.test(list));
+    check('the manual copy reads it before copying',
+      /if \(!force && \(await faxSentKeys\(\)\)\.has\(key\)\)/.test(list));
+    check('and writes to it only after the copy succeeded',
+      list.indexOf('copyFile(sourcePath, dest)') < list.indexOf('appendFile(faxSentLog()'));
+    check('the scheduled script reads and writes the same list',
+      /\$Log = /.test(sch) && /faxSentLog\(\)/.test(sch) &&
+      /Add-Content -LiteralPath \$Log/.test(sch) && /\$seen\.ContainsKey\(\$key\)/.test(sch));
+    check('both key a fax the same way — name and size, never a timestamp',
+      /faxKey\s+= \(name, size\) => `\$\{name\}\|\$\{size\}`/.test(list) &&
+      /\$key = \$f\.Name \+ '\|' \+ \$f\.Length/.test(sch));
+    check('the waiting list shows what the schedule already took',
+      /sent: seen\.has\(faxKey\(name, st\.size\)\)/.test(list) &&
+      /by the schedule/.test(settings));
+    check('a deliberate resend is still possible',
+      /force: !!gone/.test(settings) && /destFolder: faxFolder, force/.test(
+        fs.readFileSync(path.join(ROOT, 'js/api/pharmacy-dashboard.js'), 'utf8')));
+
+    // The whole point of 2.1.13: the POS hands over a file and stops.
+    check('the scheduled script only ever copies',
+      /Copy-Item -LiteralPath/.test(sch) &&
+      !/Remove-Item|Move-Item|Invoke-Sqlcmd|System\.Data\.SqlClient/.test(sch));
+    check('and it is not behind the SQL middleware (gotcha 17)',
+      !/'\/fax-schedule'/.test(mainSrc.slice(mainSrc.indexOf('const SQL_ROUTES'),
+                                             mainSrc.indexOf('expressApp.use(SQL_ROUTES'))));
+    check('it copies only fax-shaped files',
+      /pdf\|tif\|tiff\|png\|jpg\|jpeg/.test(sch));
+    check('it gives up quietly if either folder has gone',
+      /Test-Path -LiteralPath \$Src[\s\S]{0,80}exit 1/.test(sch));
+
+    // Controlled from in the app — the owner's second message.
+    check('status, create, run and remove are all available',
+      /action === 'status'/.test(sch) && /action === 'remove'/.test(sch) &&
+      /action === 'run'/.test(sch) && /\/Create/.test(sch));
+    check('and exposed to the renderer',  /faxSchedule: \(params\)/.test(preload));
+    check('the page has a switch, an interval and a run-now',
+      /id="fax-sched-on"/.test(settings) && /id="fax-sched-off"/.test(settings) &&
+      /id="fax-sched-mins"/.test(settings) && /id="fax-sched-run"/.test(settings));
+    check('it says on load whether Windows is already doing it',
+      /refreshSched\(\)/.test(settings) && /sched\('status'\)/.test(settings));
+    check('the interval is clamped in main.js, not trusted from the page',
+      /Math\.min\(Math\.max\(parseInt\(minutes, 10\) \|\| 5, 1\), 1440\)/.test(sch));
+    check('a non-Windows machine is told why, not left silent',
+      /process\.platform !== 'win32'/.test(sch) && /unsupported: true/.test(sch));
+    check('the command is shown so it can be run by hand',
+      /faxTaskCommand/.test(sch) && /id="fax-sched-cmd"/.test(settings));
+    check('the folders are baked into the script, not quoted through schtasks',
+      /psStr\(src\)/.test(sch) && !/-Src /.test(sch));
+    check('switching it on or off is audited',
+      /Fax auto-send scheduled every/.test(settings) && /Fax auto-send schedule removed/.test(settings));
+    check('a failed schtasks reports its own error rather than claiming success',
+      /ok: r\.ok, created: r\.ok/.test(sch) && /error: r\.error/.test(sch));
+    check('both folders must be set before a task is created',
+      /if \(!srcFolder \|\| !destFolder\)/.test(sch));
+  }
+
+  /* The page was trimmed in 2.1.14 — the diagnostics folded away. A deep link
+     into a collapsed <details> would otherwise flash where nobody can see it,
+     which is the dead-link trap of 2.1.9 in a new shape. */
+  {
+    console.log('\n── the page after the tidy-up ──');
+    const settings = fs.readFileSync(path.join(ROOT, 'js/screens/settings.js'), 'utf8');
+    check('a deep link opens the section it lands in',
+      /for \(let d = el\.closest\('details'\); d; d = d\.parentElement\.closest\('details'\)\) d\.open = true;/.test(settings));
+    check('the diagnostics are behind one summary',
+      /Advanced &amp; diagnostics/.test(settings));
+    check('the stale "enter the PHN" instruction is gone',
+      !/enter the PHN and/.test(settings));
+    check('and so is the claim that nothing is ever sent automatically',
+      !/Nothing is sent automatically/.test(settings));
   }
 
   console.log(`\n${passed} passed, ${failed} failed`);

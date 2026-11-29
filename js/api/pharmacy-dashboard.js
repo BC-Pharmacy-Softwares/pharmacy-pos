@@ -452,7 +452,7 @@ const PharmacyDashboardAPI = (() => {
      `fax_inbox_write_row` is the escape hatch for an install whose WinMail
      does NOT watch its folder: then the POS writes the row itself, over the
      SQL route, exactly as 2.1.12 did. */
-  async function pushFax({ sourcePath, faxNumber, name, note, pages, dryRun, phn } = {}) {
+  async function pushFax({ sourcePath, faxNumber, name, note, pages, dryRun, phn, force } = {}) {
     if (!sourcePath) throw new Error('No fax file chosen');
 
     // Blank folder = the feature is off, exactly like winrx_pdf_folder.
@@ -471,7 +471,7 @@ const PharmacyDashboardAPI = (() => {
         return { ok: true, dryRun: true, importedByWinRx: true, wouldCopyTo: faxFolder,
                  note: 'The file would be copied into the WinRx fax folder. WinRx lists it itself on Refresh.' };
       }
-      const copied = await window.electronAPI.copyFaxFile({ sourcePath, destFolder: faxFolder });
+      const copied = await window.electronAPI.copyFaxFile({ sourcePath, destFolder: faxFolder, force });
       if (!copied || !copied.ok) return { ...(copied || {}), ok: false };
       const out = { ok: true, importedByWinRx: true, table: 'WinRx fax inbox',
                     file: copied.file, stored: copied.stored };

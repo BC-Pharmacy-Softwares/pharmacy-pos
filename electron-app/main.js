@@ -17,7 +17,7 @@ const path       = require('path');
 const http       = require('http');
 const fs         = require('fs');
 const nodemailer = require('nodemailer');
-const { spawn }  = require('child_process');
+const { spawn, execFile } = require('child_process');
 const net        = require('net');
 const crypto     = require('crypto');
 
@@ -706,9 +706,25 @@ function registerIpcHandlers() {
   // List the faxes waiting in the pharmacy's incoming-fax folder. Read-only:
   // it never moves or deletes anything, so the fax service's own folder is
   // left exactly as it was.
+  /* The one record of which arriving faxes have already been copied into
+     WinRx's folder. The Send button below and the Windows task further down
+     BOTH read and write it, so the two can never copy the same fax twice —
+     which in WinMail would be two faxes. Keyed on name + size, not on the
+     timestamp: a fax service names each arrival uniquely, and a time compared
+     between Node and PowerShell is the part that would go wrong. */
+  const faxSentLog = () => path.join(app.getPath('userData'), 'fax-sent.log');
+  const faxKey     = (name, size) => `${name}|${size}`;
+  async function faxSentKeys() {
+    try {
+      const txt = await fs.promises.readFile(faxSentLog(), 'utf8');
+      return new Set(txt.split(/\r?\n/).filter(Boolean));
+    } catch (_) { return new Set(); }   // no log yet = nothing has gone across
+  }
+
   ipcMain.handle('list-fax-files', async (_, { folderPath, limit } = {}) => {
     if (!folderPath) return { ok: false, error: 'No folder set', files: [] };
-    const cap = Math.min(Math.max(parseInt(limit, 10) || 50, 1), 500);
+    const cap  = Math.min(Math.max(parseInt(limit, 10) || 50, 1), 500);
+    const seen = await faxSentKeys();
     try {
       const names = await fs.promises.readdir(folderPath);
       const files = [];
@@ -717,7 +733,8 @@ function registerIpcHandlers() {
         try {
           const st = await fs.promises.stat(path.join(folderPath, name));
           if (!st.isFile()) continue;
-          files.push({ name, path: path.join(folderPath, name), size: st.size, modified: st.mtimeMs });
+          files.push({ name, path: path.join(folderPath, name), size: st.size,
+                       modified: st.mtimeMs, sent: seen.has(faxKey(name, st.size)) });
         } catch (_) { /* a file that vanished mid-listing is not an error */ }
       }
       files.sort((a, b) => b.modified - a.modified);
@@ -735,14 +752,21 @@ function registerIpcHandlers() {
      SQL_ROUTES: a fax must still reach WinRx when WinRx's SQL Server is down
      (the same reasoning that keeps /save-pdf-file out of it, gotcha 17).
      The source is COPIED, never moved. */
-  ipcMain.handle('copy-fax-file', async (_, { sourcePath, destFolder } = {}) => {
+  ipcMain.handle('copy-fax-file', async (_, { sourcePath, destFolder, force } = {}) => {
     if (!sourcePath)  return { ok: false, error: 'No fax file chosen' };
     if (!destFolder)  return { ok: false, skipped: true,
       error: 'No WinRx fax folder set — nothing was sent. Settings → WinRx & McKesson → WinRx Inbound Fax.' };
+    let st;
     try {
-      const st = await fs.promises.stat(sourcePath);
+      st = await fs.promises.stat(sourcePath);
       if (!st.isFile()) return { ok: false, error: 'That is not a file' };
     } catch (e) { return { ok: false, error: `Cannot read ${sourcePath}: ${e.code || e.message}` }; }
+
+    const key = faxKey(path.basename(sourcePath), st.size);
+    if (!force && (await faxSentKeys()).has(key)) {
+      return { ok: false, already: true,
+        error: 'That fax is already in WinRx\u2019s fax folder — sending it again would list it twice in WinMail.' };
+    }
 
     const now  = new Date();
     const pad  = (n) => String(n).padStart(2, '0');
@@ -752,11 +776,96 @@ function registerIpcHandlers() {
     const dest = path.join(destFolder, name);
     try {
       await fs.promises.copyFile(sourcePath, dest);
+      // Recorded after the copy, so a failed copy never marks a fax as sent.
+      await fs.promises.appendFile(faxSentLog(), key + '\n').catch(() => {});
       return { ok: true, file: dest, stored: name, folder: destFolder };
     } catch (e) {
       return { ok: false, error: `Could not copy the fax into ${destFolder}: ${e.code || e.message}` };
     }
   });
+
+  /* FAX-SCHEDULE — copy new faxes across every few minutes, with or without
+     the POS open. Windows' own Task Scheduler does the repeating; all the POS
+     does is write the script it runs and register, query, run or delete the
+     task from Settings, so nobody has to open Task Scheduler or a command
+     prompt. The script shares fax-sent.log with the Send button above, so the
+     two never copy the same fax. The folders are written INTO the script, not
+     passed as task arguments — one level of quoting instead of three — so it
+     is rewritten whenever the schedule is switched on. No SQL, nothing moved,
+     nothing deleted: the same rules as the manual push (gotcha 17). */
+  const FAX_TASK      = 'PharmacyPOS Fax to WinRx';
+  const faxScriptPath = () => path.join(app.getPath('userData'), 'fax-to-winrx.ps1');
+  const psStr         = (v) => `'${String(v).replace(/'/g, "''")}'`;
+  const faxTaskRun    = () =>
+    `powershell -NoProfile -ExecutionPolicy Bypass -File "${faxScriptPath()}"`;
+  // The same thing as one line the owner can paste into a command prompt.
+  const faxTaskCommand = (every) =>
+    `schtasks /Create /F /SC MINUTE /MO ${every} /TN "${FAX_TASK}" ` +
+    `/TR "${faxTaskRun().replace(/"/g, '\\"')}"`;
+
+  const faxScript = (src, dst, log) => [
+    '# Written by Pharmacy POS - Settings > WinRx Inbound Fax.',
+    '# Copies new faxes into WinRx\'s fax folder. WinMail lists them itself on',
+    '# Refresh. Nothing is moved, renamed in the source, or deleted.',
+    `$Src = ${psStr(src)}`,
+    `$Dst = ${psStr(dst)}`,
+    `$Log = ${psStr(log)}`,
+    'if (-not (Test-Path -LiteralPath $Src) -or -not (Test-Path -LiteralPath $Dst)) { exit 1 }',
+    '$seen = @{}',
+    'if (Test-Path -LiteralPath $Log) { foreach ($l in Get-Content -LiteralPath $Log) { if ($l) { $seen[$l] = 1 } } }',
+    'foreach ($f in Get-ChildItem -LiteralPath $Src -File) {',
+    "  if ($f.Extension -notmatch '^\\.(pdf|tif|tiff|png|jpg|jpeg)$') { continue }",
+    "  $key = $f.Name + '|' + $f.Length",
+    '  if ($seen.ContainsKey($key)) { continue }',
+    "  $name = 'POSFAX' + (Get-Date).ToString('yyyyMMddHHmmss') + '_' + ($f.Name -replace '[^a-zA-Z0-9._\\-]', '_')",
+    '  Copy-Item -LiteralPath $f.FullName -Destination (Join-Path $Dst $name)',
+    '  Add-Content -LiteralPath $Log -Value $key',
+    '}',
+    '',
+  ].join('\r\n');
+
+  const schtasks = (args) => new Promise((resolve) =>
+    execFile('schtasks', args, { windowsHide: true }, (err, stdout, stderr) => resolve({
+      ok:    !err,
+      out:   String(stdout || ''),
+      error: err ? (String(stderr || '').trim() || err.message) : '',
+    })));
+
+  ipcMain.handle('fax-schedule', async (_, { action, srcFolder, destFolder, minutes } = {}) => {
+    const every   = Math.min(Math.max(parseInt(minutes, 10) || 5, 1), 1440);
+    const command = faxTaskCommand(every);
+    if (process.platform !== 'win32') {
+      return { ok: false, unsupported: true, command,
+               error: 'Scheduling needs Windows — Task Scheduler is what repeats the job.' };
+    }
+
+    if (action === 'status') {
+      const r = await schtasks(['/Query', '/TN', FAX_TASK, '/FO', 'LIST']);
+      return { ok: true, exists: r.ok, detail: r.out.trim(), command, script: faxScriptPath() };
+    }
+    if (action === 'remove') {
+      const r = await schtasks(['/Delete', '/TN', FAX_TASK, '/F']);
+      return { ok: r.ok, removed: r.ok, command, error: r.error };
+    }
+    if (action === 'run') {
+      const r = await schtasks(['/Run', '/TN', FAX_TASK]);
+      return { ok: r.ok, ran: r.ok, command, error: r.error };
+    }
+
+    if (!srcFolder || !destFolder) {
+      return { ok: false, command,
+               error: 'Set both fax folders first — there is nothing to copy between.' };
+    }
+    try {
+      await fs.promises.writeFile(faxScriptPath(), faxScript(srcFolder, destFolder, faxSentLog()), 'utf8');
+    } catch (e) {
+      return { ok: false, command, error: `Could not write ${faxScriptPath()}: ${e.code || e.message}` };
+    }
+    const r = await schtasks(['/Create', '/F', '/SC', 'MINUTE', '/MO', String(every),
+                              '/TN', FAX_TASK, '/TR', faxTaskRun()]);
+    return { ok: r.ok, created: r.ok, every, command, script: faxScriptPath(), error: r.error };
+  });
+  /* FAX-SCHEDULE-END */
 
   // Folder health for Settings → Save Folders: does the folder exist, and can
   // the app really write into it? Uses a real test write — on Windows,

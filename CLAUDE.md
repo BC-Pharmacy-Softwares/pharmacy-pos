@@ -48,7 +48,7 @@ is a Mac (this repo). **Claude cannot run the app** — the user tests on Window
 - **Must stay in sync with** `electron-app/package.json` `"version"` (that names the installer `.exe`).
 - Shown in-app on the **login screen** and **Settings top-right**.
 - Scheme: `MAJOR.MINOR.PATCH`. Most builds = PATCH bump.
-- **Current version: 2.1.13**
+- **Current version: 2.1.14**
 - When making a build, bump both files and note it in the Work Log below.
 
 ---
@@ -232,6 +232,12 @@ pharmacy-pos/
     like one of WinRx's: `/pushFax` writes `''` into every writable text column
     (`_faxIsWritableText`), skipping identity and computed columns. **`/saveDocument` inserts into
     `DOCUMENTS` the same partial way and has not been audited for this.**
+    **The 5-minute Windows schedule (2.1.14) is a SECOND sender, and two senders are two chances
+    to copy one fax.** The `fax-schedule` IPC registers a Task Scheduler job that runs a PowerShell
+    script the POS writes; that script and `copy-fax-file` share **one** marker file,
+    `fax-sent.log` in userData, keyed on **name + size** (never a timestamp — Node and PowerShell
+    would not agree on one). Anything that adds a third way to copy a fax must write that marker
+    too, or WinMail gets the duplicate back.
     **Do NOT add `/save-pdf-file` to `SQL_ROUTES`** — it only writes a file, and putting it behind
     `ensureSqlPool()` would stop PDFs saving exactly when WinRx is down.
 
@@ -314,7 +320,60 @@ pharmacy-pos/
 
 ## Work Log (newest first — append new entries here)
 
-### 2.1.13 — (current)
+### 2.1.14 — (current)
+**Asked: "lets make it cleaner and add option to run a command that would create a schedule inside
+windows to refresh and push faxes every 5 minutes", then "we should be able to control scheduler
+from inside the app".** ⚠ `main.js` + `preload.js` changed → **REBUILD REQUIRED.**
+
+- **Faxes can now go across on their own, and 2.1.13 is what made that possible.** While a fax
+  needed a patient the POS could not send one unattended — somebody had to say whose it was. 2.1.13
+  established that it needs no patient at all (the file is handed over and WinMail lists it), so
+  "copy anything new across" is now a complete description of the job.
+- **Windows Task Scheduler does the repeating; the POS only drives it.** New **`fax-schedule` IPC**
+  with `status` / `create` / `run` / `remove`, so **Turn on · Send waiting faxes now · Turn off** and
+  the interval box on Settings → WinRx Inbound Fax are the whole interface — the owner never opens
+  Task Scheduler. The page also prints the exact `schtasks` line under *The command this runs*, for
+  an install where the button is blocked by policy.
+- **The task runs a PowerShell script the POS writes** into userData (`fax-to-winrx.ps1`). **The
+  folders are baked INTO the script, not passed as task arguments** — `schtasks /TR` quoting nests
+  three deep and is the classic way this silently creates a task that does nothing — so the script
+  is rewritten each time the schedule is switched on. It copies, and does nothing else: no
+  `Move-Item`, no `Remove-Item`, no SQL. Deliberately **not** in `SQL_ROUTES`, same reasoning as
+  `copy-fax-file` (gotcha 17). Kept ASCII, because PowerShell 5.1 reads a BOM-less file as ANSI.
+- **ONE "already copied" list, shared by both senders — this is the part that could have gone
+  wrong.** Two independent pushers are two chances to copy the same fax, and in WinMail a second
+  copy is a second fax: exactly the duplicate 2.1.13 was spent removing. So `copy-fax-file` and the
+  scheduled script both read and write **`fax-sent.log`** in userData, keyed on **name + size** —
+  not on a timestamp, which is the field that would disagree between Node and PowerShell. The
+  waiting list now marks *✓ by the schedule* as well as the POS's own ✓, and a deliberate resend
+  still works: the confirm names which of the two sent it and passes `force` through `pushFax`.
+  `fax_pushes` is unchanged and still owns the history — the marker is only for de-duplication.
+- **The page, tidied.** Three stacked blue boxes of release history became a three-line summary;
+  the fax-table box, the write-the-row escape hatch, the "why it used to appear twice" note and the
+  read-only inspector are folded into one **Advanced & diagnostics** section. Two stale things went
+  with it: the waiting-list box still told staff to *"enter the PHN… filed against that patient in
+  the e-prescribing inbox"*, which 2.1.13 deleted, and **"Nothing is sent automatically"**, which
+  this release makes false. The history table drops its Patient and Inbox columns — with no patient
+  asked for they read "not assigned" and "WinRx fax inbox" on every row.
+- **A deep link into a collapsed `<details>` would have flashed where nobody can see it** — the
+  2.1.9 dead-link trap in a new shape, and five `SETTINGS_SEARCH` targets now live inside one.
+  `_highlight` opens every `<details>` ancestor before flashing, which fixes it for any page.
+- **Tests — `tests/fax-inbox.test.js` 221** (was 193): one shared marker in userData, read before a
+  copy and written only after one succeeds, the same key shape in JavaScript and PowerShell, the
+  list reporting it, a forced resend still possible; the script only ever copying, refusing a
+  missing folder, taking only fax-shaped files, out of `SQL_ROUTES`; all four actions present and
+  exposed, the interval clamped in `main.js` rather than trusted from the page, a non-Windows
+  machine told why, switching it on or off audited, a failed `schtasks` reporting its own error;
+  and for the tidy-up, the details-aware deep link and the absence of both stale paragraphs. All 14
+  suites green.
+- **Not run on Windows, and this is the half that needs it.** `schtasks` and the script have never
+  executed here. **First thing after installing:** Settings → WinRx Inbound Fax → **Turn on**, then
+  **Send waiting faxes now**, then Refresh in WinMail — one entry per fax, and no fax that was
+  already across appearing again. If Turn on is refused, paste the printed command into a Command
+  Prompt; if that works too the fault is the app's privileges, not the command.
+- `?v=`: `version.js`(43), `pharmacy-dashboard.js`(30), `settings.js`(78).
+
+### 2.1.13
 **Tested on the real system. The fax push was doing two things, and the second one was the bug.**
 ⚠ `main.js` + `preload.js` changed → **REBUILD REQUIRED.**
 
