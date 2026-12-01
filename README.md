@@ -4,7 +4,7 @@ A point-of-sale system for pharmacies. It rings up prescriptions and OTC product
 takes payments, keeps compliance records, tracks patient accounts, talks to WinRx and
 McKesson, and prints receipts, shelf tags, and reports — all from one Windows app.
 
-> **Version 2.1.22.** The installed version is shown on the login screen and at the
+> **Version 2.1.25.** The installed version is shown on the login screen and at the
 > top-right of Settings. Check it before reporting a problem.
 >
 > **Download the latest installer:**
@@ -26,7 +26,7 @@ McKesson, and prints receipts, shelf tags, and reports — all from one Windows 
 10. [Refunds & Voids](#10-refunds--voids)
 11. [Shift Checklists (Opening & End of Day)](#11-shift-checklists-opening--end-of-day)
 12. [McKesson — Ordering & Receiving](#12-mckesson--ordering--receiving)
-13. [Inbound Faxes → WinRx](#13-inbound-faxes--winrx)
+13. [Google Local Listings](#13-google-local-listings)
 14. [Reports & Automated Emails](#14-reports--automated-emails)
 15. [Shelf Tags & Name Tags](#15-shelf-tags--name-tags)
 16. [Backup & Data Security](#16-backup--data-security)
@@ -46,7 +46,7 @@ McKesson, and prints receipts, shelf tags, and reports — all from one Windows 
 | **Accounts** | Tracks what each patient owes vs. paid, with statements, aging, and write-offs |
 | **Compliance** | Pharmacist sign-off + counselling, BTC/controlled logging, PODSA opening & closing checklists |
 | **Inventory** | Auto-deducts stock on each sale, low-stock alerts, receive stock |
-| **WinRx** | Looks up patients & Rx, attaches the pick-up receipt PDF to the patient's documents, copies arriving faxes into WinMail's fax inbox |
+| **WinRx** | Looks up patients & Rx, attaches the pick-up receipt PDF to the patient's documents |
 | **McKesson** | Catalog sync, order upload, invoice download & auto-receive |
 | **Reports** | Sales, tax, methods, products, shifts, BTC log, accounts receivable, year-end — printable, emailed, CSV |
 | **Printing** | 80mm receipts, A5 pick-up confirmations, shelf price tags, staff name badges |
@@ -266,8 +266,7 @@ or OneDrive) or the POS isn't allowed to save there. **📂 Open** shows it in F
 | PDF Receipt | The folder WinRx opens patient documents from. Each Rx pick-up receipt is written here and attached to the patient. | `D:\WinRX\pdf` |
 | BTC / Schedule II Records | One PDF per BTC / controlled sale | `C:\Pharmacy Records\BTC` |
 | Opening & Closing Sign-offs | `OPEN_…` / `CLOSE_…` checklist PDFs | `C:\Pharmacy Records\Shift` |
-| Incoming Faxes | Where your fax service drops arriving faxes. **Read only** — the POS copies out of it and never moves, renames or deletes anything (see section 13) | `C:\Faxes\Inbox` |
-| WinRx Fax Inbox | The folder WinRx reads its faxes from. Blank means faxes are **not** pushed into WinRx | `D:\WinRX\fax` |
+| Google Local Listings Feed *(Admin)* | The two files Google reads — what goes in them is chosen under Products & Checkout → Google Local Listings (see section 13) | `C:\Pharmacy\GoogleFeed` |
 | Nightly Backup *(Admin)* | Daily database backup (schedule: Backup & Restore) | `D:\PharmacyBackups` |
 
 Each folder must already exist. PDFs are written **directly into it** — no subfolders.
@@ -674,89 +673,89 @@ switched on in Settings → Taxes, so you can see what the till will actually ch
 
 ---
 
-## 13. Inbound Faxes → WinRx
+## 13. Google Local Listings
 
-*Desktop app only.* Faxes already arrive on this PC from your fax service. This copies them
-into the folder WinRx reads, so they appear in **WinMail's Fax Inbox** without anyone dragging
-files about.
+Publishes the products you choose, and how many are on the shelf, so they can appear **free of
+charge** on Google Search and Maps — the "in stock nearby" results. Google recognises each product
+from its **barcode**, so no photographs or descriptions are needed. Nothing is published until you
+tick a category.
 
-**The POS hands over the file and nothing else.** WinMail watches its own fax folder and writes
-its own inbox entry the next time you press **Refresh** there. The POS does not write that
-entry — when it did, the same fax was listed **twice**, and the POS's copy was the blank one
-that wouldn't open.
+**You need, before anything here will work:**
 
-Your fax is **copied, never moved**: it stays in the incoming folder exactly as it arrived.
+- A **Google Business Profile** for the pharmacy that is **claimed and verified**, with a **store
+  code** set on it.
+- A **Google Merchant Center** account.
+- At least **50 identifiable products** in the store — Google's own minimum.
+- Products with a real manufacturer barcode, a selling price, and a stock figure you keep up to date.
 
-### Setting it up
-1. **Settings → Folders & Backup → Save Folders** — set **Incoming Faxes** (where your fax
-   service saves arrivals) and **WinRx Fax Inbox** (the folder WinRx reads, e.g. `D:\WinRX\fax`).
-   Leave the WinRx folder blank and nothing is ever pushed.
-2. **Settings → WinRx & McKesson → WinRx Inbound Fax** — where faxes are sent and the schedule
-   is switched on.
+### 14a. Setting it up
 
-> Not sure which folder WinRx reads? **Advanced & diagnostics → 🔍 Check WinRx fax inbox** reads
-> the entries already in WinRx and lists the folders they point at. It only reads — nothing is
-> written, and it works with a read-only SQL login.
+1. **Folders & Backup → Save Folders → Google Local Listings Feed** — pick a folder for the two
+   files the POS writes.
+2. **Products & Checkout → Google Local Listings** — enter your **Merchant Center ID** (top right in
+   Merchant Center) and your **store code**. The store code must match the Business Profile exactly
+   and **is case-sensitive**. Google can take up to 24 hours to pass a new or changed code through.
+3. Tick the **categories** you want published. The list is the categories already on your products —
+   set them on **Products** first if the list is empty.
+4. **Save**, then **Build the feed now**. It reports how many products were written, out of how many
+   it looked at, and the reason for every one it left out.
+5. Tick **Rebuild the feed automatically every day** and set a time the till is switched on. Google
+   asks for local inventory to be refreshed daily.
 
-### Sending a fax by hand
-**WinRx Inbound Fax → Faxes waiting on this PC** lists the PDFs and TIFFs sitting in your
-incoming folder, newest first. The **In WinRx** column shows ✓ with the date if it has already
-gone across, **✓ by the schedule** if Windows sent it, or *Not pushed*.
+### 14b. What is published, and what never is
 
-Press **Send to WinRx**, then press **Refresh in WinMail** — the fax is listed there, once.
-**Assign the patient in WinMail.**
+A product is sent only if it is in a ticked category **and** has all three of: a barcode
+(GTIN or UPC), a selling price, and a stock figure. Anything missing one is **left out and
+counted** — never guessed at. Google requires the availability you send to match the shelf, and a
+wrong "in stock" sends a customer across town for nothing.
 
-- **Test only** reports what would happen and writes nothing.
-- Sending a fax that has already gone asks first: a second copy is a second entry in WinMail.
+These are **never** published, whatever you tick:
 
-### Sending them automatically
-**Send new faxes automatically** registers a **Windows scheduled task**, so faxes keep going
-across even when the POS is closed. You never need to open Task Scheduler.
+| Never sent | Why |
+|------------|-----|
+| Anything behind the counter (BTC or controlled BTC) | Not a self-serve shelf product |
+| Anything flagged narcotic or controlled | Same |
+| Discontinued products | No longer stocked |
+| Prescriptions | Rx never reaches the POS product list at all — it comes from WinRx |
 
-| Button | What it does |
-|--------|--------------|
-| **Turn on** | creates (or replaces) the task at the interval you set — 5 minutes by default |
-| **Send waiting faxes now** | runs it immediately |
-| **Turn off** | deletes the task |
+**Prices never include tax**, which is what Google asks for in Canada, and are the same price the
+till charges — including a running in-house sale.
 
-Nothing appears on screen while it runs — no PowerShell window. **What the last runs did** shows
-the recent run log: what was copied, what was skipped as already sent, and what failed and why.
+> **A caution worth reading once.** Google's Healthcare & medicines rules for Canada are written
+> around accredited **online** pharmacies and say nothing about a shop counter. Start with ordinary
+> front-shop goods. Prescription opioid painkillers are prohibited outright and Google suspends an
+> account for them **without warning**.
 
-> **If a run copies nothing, read that log first.** A scheduled task does **not** inherit your
-> mapped drives, so a `Z:\…` folder can be missing for the task while working perfectly for you
-> at the PC. The task translates the drive letter back to its `\\server\share` and logs which
-> path it used — a `\\server\…` path in the log is the sign that this was the problem.
+### 14c. How the file reaches Google
 
-A fax is never sent twice, whichever way it went: the button and the schedule share one record
-of what has already gone across.
+The POS **writes** the files; it does not upload them. Two files, with the same names every run so
+an upload always replaces the last one:
 
-### Pushed into WinRx
-The table at the bottom of the page lists everything that has gone across from this PC, newest
-first — sent by hand, or copied by the schedule (shown as **Windows schedule**). WinRx's own
-entry knows the file it ended up with, not the file that arrived, so this is the only place that
-connects the two.
+| File | What it is |
+|------|-----------|
+| `pos_inventory.txt` | One row per product: store code, id, barcode, availability, price, quantity |
+| `pos_store.txt` | One row: your store code and its postal address |
 
-**Clear this log** empties the POS's own entries only. Nothing is removed from WinRx and no fax
-is un-filed — but you lose the ✓ marks, so a fax that has already gone will no longer warn you
-before it goes again.
+In Merchant Center go to **Data sources → Point of sale sources**, use **Add inventory** (and
+**Add store data** the first time), and send the files using the details on the **SFTP and Google
+Cloud Storage** tab.
 
-### Why it never asks who the fax is for
-It cannot know — a fax arrives as an image, with a name on it at best. The patient is assigned in
-**WinMail**, where the fax already is. WinRx's e-prescribing inbox (`ERX`) cannot hold a fax
-either: every one of its columns is structured prescription data and there is nowhere to put a
-file. A faxed prescription is worked the other way round — the image lands in the fax inbox and a
-person creates the ERX entry from it.
+> **Confirm this with Google before relying on it.** Google documents the Point of sale route for POS
+> **vendors** submitting on behalf of their retailers, and does not say anywhere whether a single shop
+> may submit its own data. The buttons appear in your account, which suggests it is allowed — but ask
+> Merchant Center support to confirm before this becomes part of the daily routine.
 
-### If something's wrong
+### 14d. If something is wrong
 
 | What you see | What it means |
 |--------------|---------------|
-| "No incoming fax folder set" | set **Incoming Faxes** in Save Folders |
-| "No WinRx fax folder set — nothing was sent" | set **WinRx Fax Inbox** in Save Folders |
-| Sent fine, but nothing in WinMail | wrong WinRx folder — confirm it with **Check WinRx fax inbox**, and press **Refresh** in WinMail |
-| The same fax listed twice in WinMail | **Write the fax inbox row myself** is switched on. Leave it **off** here |
-| The schedule runs but copies nothing | read **What the last runs did** — most often a mapped drive (above) |
-| **Turn on** is refused | Windows policy blocked `schtasks`. The exact command is printed under *The command this runs* — paste it into a Command Prompt |
+| "No categories are ticked" | Nothing is published. Tick at least one on the settings page. |
+| "Nothing qualified for the feed" | No product in those categories has all of a barcode, a price and a stock figure. |
+| A lot of "no barcode" | Custom products usually have none. Only catalogue items carry a manufacturer GTIN. |
+| A lot of "stock not tracked" | `qty_on_hand` is empty for those products — set stock levels on Products. |
+| A lot of "no retail price" | The product has no selling price. McKesson's **cost** is never used as one. |
+| Feed written but nothing on Google | The files still have to be uploaded to Merchant Center. Check the store code matches the Business Profile, case included. |
+| Products rejected in Merchant Center | Most often the store code, or a healthcare-policy category. Merchant Center names the reason per product. |
 
 ---
 
@@ -875,10 +874,11 @@ Keep these handy when setting up a pharmacy:
 | PDF Receipt | the folder WinRx opens patient documents from | Settings → Folders & Backup → Save Folders |
 | BTC records folder | any folder you create | Settings → Folders & Backup → Save Folders |
 | Sign-off (shift records) folder | any folder you create | Settings → Folders & Backup → Save Folders |
-| Incoming fax folder | where your fax service saves arriving faxes | Settings → Folders & Backup → Save Folders |
-| WinRx fax inbox folder | the folder WinMail lists faxes from | Settings → Folders & Backup → Save Folders |
 | Sign-off email recipients | who should receive them | Settings → Email & Reports |
 | Nightly backup folder | OneDrive / network / encrypted drive | Settings → Folders & Backup → Save Folders |
+| Google Merchant Center ID | top right in Merchant Center | Settings → Products & Checkout → Google Local Listings |
+| Google store code | your Google Business Profile | Settings → Products & Checkout → Google Local Listings |
+| Google feed folder | any folder you create | Settings → Folders & Backup → Save Folders |
 | Thermal printer | Windows installed printer | Settings → Printing → Receipt Printer |
 | Pharmacist CPBC # | the pharmacist's licence | Settings → Staff & Pharmacists |
 
@@ -984,4 +984,4 @@ Copy it from the old account to the new one.
 
 ---
 
-*Pharmacy POS — User & Setup Guide · v2.1.22*
+*Pharmacy POS — User & Setup Guide · v2.1.25*

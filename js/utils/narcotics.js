@@ -130,15 +130,22 @@ const Narcotics = (() => {
     const cadence = num(globalCountDays) > 0 ? num(globalCountDays) : DEFAULT_COUNT_DAYS;
     const today = asOf ? dateOnly(asOf) : _today();
 
+    /* Both of these used to be a query PER DRUG inside the map below, and this
+       table is rebuilt on every tab change: with 70 drugs registered and a
+       ledger full of imported WinRx fills, drawing the dashboard meant ~140
+       ledger scans and the page took tens of seconds. Same numbers, two
+       queries. The arithmetic itself is untouched and still only lives here. */
+    const latestCounts = db.narcLatestCounts();
+    const asOfBalances = asOf ? db.narcBalancesAsOf(today) : null;
+
     const out = rows.map(r => {
-      const onHand = round3(asOf ? db.narcBalanceAsOf(r.nd_id, today) : num(r.on_hand));
+      const onHand = round3(asOf ? (asOfBalances.get(r.nd_id) || 0) : num(r.on_hand));
       const lastCountDay = dateOnly(r.last_count_at);
       const sinceCount   = lastCountDay ? daysBetween(lastCountDay, today) : null;
       const due = num(r.count_every_days) > 0 ? num(r.count_every_days) : cadence;
 
       // The newest count for this drug, and whether an adjustment settled it.
-      const counts  = db.narcCounts({ ndId: r.nd_id });
-      const last    = counts[0] || null;
+      const last    = latestCounts.get(r.nd_id) || null;
       const lastVar = last ? round3(num(last.counted_qty) - num(last.expected_qty)) : 0;
       const openVar = !!(last && Math.abs(lastVar) > 1e-9 && num(last.settled_n) === 0);
 

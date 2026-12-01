@@ -27,8 +27,6 @@ const SETTINGS_NAV = [
   { icon: '🔗', group: 'WinRx & McKesson', pages: [
     { id: 'sql', label: 'WinRx Connection', desktop: true,
       about: 'Connects to the WinRx database to look up patients and prescriptions.' },
-    { id: 'fax', label: 'WinRx Inbound Fax', desktop: true,
-      about: 'Where incoming faxes land on this PC, and the WinRx folder they are copied into so they appear in WinRx\u2019s fax inbox.' },
     { id: 'mckesson', label: 'McKesson Login', admin: true,
       about: 'Your PharmaClik login and account numbers — used for orders, invoices and the catalog.' },
     { id: 'catalog', label: 'Catalog Sync',
@@ -43,6 +41,8 @@ const SETTINGS_NAV = [
       about: 'One-tap buttons on the sales screen for common items and discounts.' },
     { id: 'barcode', label: 'Barcode Scanning',
       about: 'How scanned barcodes are read, with a box to test one.' },
+    { id: 'google', label: 'Google Local Listings', admin: true, desktop: true,
+      about: 'Publish what is on your shelves to Google, so front-shop products show in Search and Maps. Opt in one category at a time \u2014 nothing is published until you do.' },
   ]},
   { icon: '🖨️', group: 'Printing', pages: [
     { id: 'printer', label: 'Receipt Printer', desktop: true,
@@ -98,6 +98,11 @@ const SETTINGS_SEARCH = [
   { t: 'Narcotic count interval',           tab: 'narcotics', sel: '#nx-days',        k: 'controlled narcotic count every days perpetual inventory cadence' },
   { t: 'Who may adjust the narcotic count', tab: 'narcotics', sel: '#nx-admin',       k: 'controlled permission reconcile discrepancy variance' },
   { t: 'Narcotic register / count book',    tab: 'narcotics', sel: '#nx-open',        k: 'controlled drugs narcotics inventory ledger binder count sheet loss theft' },
+  { t: 'Google Merchant Center ID',         tab: 'google', sel: '#gf-merchant',      k: 'google merchant center local listings maps search pointy' },
+  { t: 'Google store code',                 tab: 'google', sel: '#gf-store',         k: 'google business profile store code local listings' },
+  { t: 'What Google publishes (categories)', tab: 'google', sel: '#gf-cats',         k: 'google local listings categories opt in publish shelf' },
+  { t: 'Build the Google feed now',         tab: 'google', sel: '#gf-run',           k: 'google local inventory feed merchant center upload export' },
+  { t: 'Google feed folder',                tab: 'folders', sel: '#fd-google',       k: 'google local inventory feed file folder merchant center' },
   { t: 'Add a staff member',                tab: 'staff', sel: '#new-staff-name',      k: 'employee new user person' },
   { t: 'Staff PIN / change PIN',            tab: 'staff', sel: '#new-staff-pin',       k: 'password login code' },
   { t: 'Staff role (Admin / Manager / Cashier)', tab: 'staff', sel: '#new-staff-role', k: 'permission access' },
@@ -118,16 +123,6 @@ const SETTINGS_SEARCH = [
   { t: 'Ask to print or email a receipt',   tab: 'printer', sel: '#sel-receipt-mode',  k: 'after sale receipt print email both none prompt automatic' },
 
   { t: 'WinRx database connection',         tab: 'sql', sel: '#sql-server',            k: 'sql server patients prescriptions rx' },
-  { t: 'Incoming fax folder',              tab: 'folders', sel: '#fd-fax-in',    k: 'fax inbox folder where faxes land scan save folders' },
-  { t: 'WinRx fax folder',                 tab: 'folders', sel: '#fd-fax-winrx', k: 'winmail fax inbox push into winrx save folders' },
-  { t: 'Faxes pushed into WinRx',          tab: 'fax', sel: '#fax-history',      k: 'log history what has been sent filed winmail' },
-  { t: 'Fax inbox table',                  tab: 'fax', sel: '#fax-table',        k: 'WINMAIL_RECEIVED table override' },
-  { t: 'Who writes the fax inbox row',     tab: 'fax', sel: '#fax-write-row',     k: 'duplicate blank entry winmail imports the file itself advanced' },
-  { t: 'Clear the fax push log',           tab: 'fax', sel: '#fax-history-clear', k: 'empty history pushed into winrx reset list' },
-  { t: 'Push a fax into WinRx',            tab: 'fax', sel: '#btn-fax-list',     k: 'send fax to winrx inbox file' },
-  { t: 'Check WinRx fax inbox',            tab: 'fax', sel: '#btn-fax-inspect',  k: 'read winmail received rows columns' },
-  { t: 'Send faxes automatically',         tab: 'fax', sel: '#fax-sched-on',    k: 'schedule windows task scheduler every 5 minutes automatic background refresh push' },
-  { t: 'How often faxes are sent',         tab: 'fax', sel: '#fax-sched-mins',  k: 'interval minutes schedule automatic fax' },
   { t: 'WinRx patient document table',      tab: 'sql', sel: '#sql-doc-table',         k: 'documents pickup upload winrx table dtnum' },
   { t: 'WinRx PDF folder (patient documents)', tab: 'folders', sel: '#fd-doc-pdf',     k: 'documents pickup attach winrx pdf folder file not found save folders' },
   { t: 'McKesson username & password',      tab: 'mckesson', sel: '#mk-user',          k: 'pharmaclik login' },
@@ -628,8 +623,8 @@ class SettingsScreen {
       case 'quickactions': this._renderQuickActions(content); break;
       case 'catalog':      this._renderCatalog(content);      break;
       case 'sql':     if (window.electronAPI) this._renderSQL(content);     break;
-      case 'fax':     if (window.electronAPI) this._renderFax(content);     break;
       case 'barcode':      this._renderBarcode(content);      break;
+      case 'google':  if (window.electronAPI) this._renderGoogleFeed(content); break;
       case 'printer': if (window.electronAPI) this._renderPrinter(content); break;
       case 'folders':      this._renderFolders(content);      break;
       case 'emailreports': this._renderEmailReports(content); break;
@@ -4180,6 +4175,186 @@ class SettingsScreen {
      (was under "API Credentials") and the backup folder (was under
      "Backup"). Admin-only folders stay Admin-only: a Manager sees them
      read-only. */
+  /* Google Local Listings — publish what is on the shelf to Search and Maps.
+     This is Merchant Center's "Point of sale sources" route (the one that
+     used to be Pointy): Google identifies a product by its GTIN, so the feed
+     carries no image, title or description. The ordinary Merchant Center
+     product feed needs an image for every item and would be unusable here —
+     the McKesson catalogue is fixed-width text with no pictures in it.
+
+     Everything about WHAT is published lives in GoogleFeed (one builder,
+     gotcha 12). This page only collects the settings and shows the result. */
+  async _renderGoogleFeed(content) {
+    const c      = await Config.getAll();
+    const cats   = DB.getCategoryCounts ? DB.getCategoryCounts() : [];
+    let picked   = [];
+    try { picked = JSON.parse(c.google_feed_categories || '[]'); } catch (_) { picked = []; }
+    const esc    = s => String(s ?? '').replace(/[&<>"]/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[ch]));
+    const folder = c.google_feed_folder || '';
+
+    content.innerHTML = `
+      <div class="settings-section">
+        <h3>Google Local Listings</h3>
+        <p style="color:var(--text-muted);font-size:13px;line-height:1.6;max-width:780px;">
+          Publishes the products you choose, and how many of each are on the shelf, so they can appear
+          free of charge on Google Search and Maps. Google recognises a product from its
+          <strong>barcode</strong>, so no photographs or descriptions are needed &mdash; which is the only
+          reason this is practical with a wholesaler catalogue.
+        </p>
+
+        <div style="background:#fff3cd;color:#664d03;border-radius:var(--radius);padding:10px 14px;
+              font-size:13px;max-width:780px;line-height:1.6;margin-bottom:18px;">
+          <strong>Nothing is published until you tick a category below.</strong> Google's healthcare
+          rules for Canada are written around accredited online pharmacies and say nothing about a
+          shop counter, so start with ordinary front-shop goods. Prescription items, anything
+          behind the counter and anything flagged narcotic or controlled are
+          <strong>never</strong> sent, whatever you tick.
+        </div>
+
+        <div class="form-group">
+          <label for="gf-merchant">Merchant Center ID</label>
+          <input type="text" id="gf-merchant" value="${esc(c.google_merchant_id || '')}"
+                 placeholder="e.g. 112339909" style="max-width:260px;" />
+          <div style="font-size:12px;color:var(--text-muted);margin-top:4px;">
+            Top right of Merchant Center, beside your account name.
+          </div>
+        </div>
+
+        <div class="form-group">
+          <label for="gf-store">Store code</label>
+          <input type="text" id="gf-store" value="${esc(c.google_store_code || '')}"
+                 placeholder="e.g. 0001" style="max-width:260px;" />
+          <div style="font-size:12px;color:var(--text-muted);margin-top:4px;max-width:700px;">
+            Must match the store code on your Google Business Profile exactly &mdash;
+            <strong>it is case-sensitive</strong>. Your Business Profile has to be claimed and verified
+            first, and Google can take up to 24 hours to pass a new or changed code to Merchant Center.
+          </div>
+        </div>
+
+        <div class="form-group">
+          <label>What gets published</label>
+          <div id="gf-cats" style="border:1px solid var(--border);border-radius:var(--radius);
+                padding:10px 12px;max-width:780px;max-height:260px;overflow:auto;">
+            ${cats.length ? cats.map(x => `
+              <label style="display:flex;align-items:center;gap:8px;padding:3px 0;font-size:13px;">
+                <input type="checkbox" class="gf-cat" value="${esc(x.category)}"
+                       ${picked.includes(x.category) ? 'checked' : ''} />
+                ${esc(x.category)}
+                <span style="color:var(--text-muted);">&mdash; ${x.count} product${x.count === 1 ? '' : 's'}</span>
+              </label>`).join('') : `
+              <div style="font-size:13px;color:var(--text-muted);">
+                No product categories exist yet. Give your front-shop products a category on
+                <a href="#" data-goto="products">Products</a> first &mdash; that is how you choose what
+                Google sees.
+              </div>`}
+          </div>
+          <div style="font-size:12px;color:var(--text-muted);margin-top:6px;max-width:700px;">
+            A product is sent only if it is in a ticked category <em>and</em> has a barcode, a selling
+            price and a stock figure. Anything missing one of those is left out and counted, never
+            guessed at &mdash; Google requires the availability you send to match the shelf.
+          </div>
+        </div>
+
+        <div class="form-group">
+          <label>Feed folder</label>
+          <div style="font-size:13px;">
+            ${folder ? `<code>${esc(folder)}</code>`
+                     : '<span style="color:var(--danger);">not set &mdash; the feed cannot be written</span>'}
+            &nbsp; <a href="#" data-goto="folders" data-goto-field="#fd-google">Change in Save Folders &rarr;</a>
+          </div>
+        </div>
+
+        <div class="form-group">
+          <label style="display:flex;align-items:center;gap:8px;">
+            <input type="checkbox" id="gf-enabled" ${c.google_feed_enabled === 'true' ? 'checked' : ''} />
+            Rebuild the feed automatically every day
+          </label>
+          <div style="margin-top:8px;display:flex;align-items:center;gap:8px;">
+            <label for="gf-time" style="font-size:13px;margin:0;">at</label>
+            <input type="time" id="gf-time" value="${esc(c.google_feed_time || '05:00')}" style="max-width:130px;" />
+          </div>
+          <div style="font-size:12px;color:var(--text-muted);margin-top:4px;max-width:700px;">
+            Google asks for local inventory to be refreshed daily. Pick a time the till is on but
+            quiet &mdash; the POS has to be running.
+          </div>
+        </div>
+
+        <div id="gf-status" style="font-size:13px;min-height:18px;margin-bottom:8px;"></div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <button class="btn btn-primary" id="gf-save">Save</button>
+          <button class="btn btn-outline" id="gf-run">Build the feed now</button>
+        </div>
+        <div id="gf-result" style="font-size:13px;margin-top:12px;max-width:780px;"></div>
+
+        <div style="margin-top:24px;border:1px solid var(--border);border-radius:var(--radius);
+              padding:12px 14px;max-width:780px;">
+          <div style="font-weight:700;font-size:14px;">How the file reaches Google</div>
+          <div style="font-size:13px;color:var(--text-muted);margin-top:6px;line-height:1.7;">
+            The POS writes the files; <strong>it does not upload them yet</strong>. In Merchant Center go to
+            <strong>Data sources &rarr; Point of sale sources</strong>, use <strong>Add inventory</strong>
+            (and <strong>Add store data</strong> the first time), and send the files with the SFTP details on
+            the <strong>SFTP and Google Cloud Storage</strong> tab. The names stay the same every run, so an
+            upload always replaces the previous one.
+            <br/><br/>
+            <strong>One thing to settle before relying on this:</strong> Google documents the Point of sale
+            route for POS <em>vendors</em> acting for their retailers, and does not say whether a single shop
+            may send its own. The buttons are in your account, so ask Merchant Center support to confirm
+            before this becomes part of the routine. Google also asks for at least 50 identifiable products
+            in the store.
+          </div>
+        </div>
+      </div>`;
+
+    const statusEl = content.querySelector('#gf-status');
+    const resultEl = content.querySelector('#gf-result');
+    const chosen   = () => Array.from(content.querySelectorAll('.gf-cat:checked')).map(el => el.value);
+
+    content.querySelector('#gf-save').addEventListener('click', async () => {
+      statusEl.innerHTML = 'Saving…';
+      // One write, not six — concurrent Config.set calls race (gotcha 4).
+      await Config.setMany({
+        google_merchant_id:      content.querySelector('#gf-merchant').value.trim(),
+        google_store_code:       content.querySelector('#gf-store').value.trim(),
+        google_feed_categories:  JSON.stringify(chosen()),
+        google_feed_enabled:     content.querySelector('#gf-enabled').checked ? 'true' : 'false',
+        google_feed_time:        content.querySelector('#gf-time').value || '05:00',
+      });
+      const n = chosen().length;
+      statusEl.innerHTML = `<span style="color:var(--success);">&#10003; Saved &mdash; ` +
+        (n ? `${n} categor${n === 1 ? 'y is' : 'ies are'} published.` : 'nothing is published yet.') + '</span>';
+    });
+
+    content.querySelector('#gf-run').addEventListener('click', async () => {
+      resultEl.innerHTML = 'Building…';
+      let res;
+      try {
+        res = await GoogleFeed.runNow({
+          merchantId: content.querySelector('#gf-merchant').value.trim(),
+          storeCode:  content.querySelector('#gf-store').value.trim(),
+          categories: chosen(),
+        });
+      } catch (e) {
+        res = { ok: false, error: e.message };
+      }
+      if (!res.ok) {
+        const left = res.skipped ? Object.entries(res.skipped)
+          .map(([why, n]) => `${n} ${esc(why)}`).join(' &middot; ') : '';
+        resultEl.innerHTML =
+          `<span style="color:var(--danger);">&#9888; ${esc(res.error)}</span>` +
+          (left ? `<div style="color:var(--text-muted);margin-top:4px;">Left out: ${left}</div>` : '');
+        return;
+      }
+      const left = Object.entries(res.skipped || {})
+        .map(([why, n]) => `${n} ${esc(why)}`).join(' &middot; ');
+      resultEl.innerHTML =
+        `<span style="color:var(--success);">&#10003; ${res.rows} product${res.rows === 1 ? '' : 's'} written</span>` +
+        ` of ${res.considered} looked at.` +
+        `<div style="color:var(--text-muted);margin-top:4px;">${esc(res.inventoryPath || '')}</div>` +
+        (left ? `<div style="color:var(--text-muted);margin-top:4px;">Left out: ${left}</div>` : '') +
+        (res.storeError ? `<div style="color:#664d03;margin-top:4px;">The store file was not written: ${esc(res.storeError)}</div>` : '');
+    });
+  }
+
   async _renderFolders(content) {
     const cfg      = await Config.getAll();
     const admin    = Auth.isAdmin();
@@ -4196,21 +4371,16 @@ class SettingsScreen {
         what: 'Start-of-Day and End-of-Day checklist PDFs (<code>OPEN_…</code> / <code>CLOSE_…</code>). Who they are emailed to is set under <a href="#" data-goto="emailreports" data-goto-field="#er-signoff">Email &amp; Reports</a>.',
         ph: 'e.g. C:\\Pharmacy Records\\Shift',
         unset: 'Sign-offs are not being saved as PDFs (they are still kept in Reports → Opening & Closing Logs).' },
-      { key: 'fax_in_folder', id: 'fd-fax-in', readOnly: true,
-        title: 'Incoming Faxes',
-        what: 'Where your fax service drops arriving faxes. The POS only ever <strong>reads</strong> this one — faxes are copied out of it, never moved, renamed or deleted. Push them across on <a href="#" data-goto="fax" data-goto-field="#fax-table">WinRx &amp; McKesson → WinRx Inbound Fax</a>.',
-        ph: 'e.g. C:\\Faxes\\Inbox',
-        unset: 'The POS cannot list your waiting faxes.' },
-      { key: 'winrx_fax_folder', id: 'fd-fax-winrx',
-        title: 'WinRx Fax Inbox',
-        what: 'The folder WinRx reads its faxes from. A fax sent from the POS is copied here, and WinMail lists it itself on Refresh — the POS does not write the inbox row, so one fax is one entry.',
-        ph: 'e.g. D:\\WinRX\\fax',
-        unset: 'Faxes will NOT be pushed into WinRx.' },
       { key: 'winrx_pdf_folder', id: 'fd-doc-pdf',
         title: 'PDF Receipt',
         what: 'WinRx keeps a patient document as a file here and stores only its filename against the patient, so this must be the folder WinRx itself opens documents from — the one named in a &ldquo;File Not Found&rdquo; message. Each Rx pickup confirmation is written here and attached. Check it with <a href="#" data-goto="sql" data-goto-field="#btn-doc-check">WinRx &amp; McKesson → WinRx Connection</a>.',
         ph: 'e.g. D:\\WinRX\\pdf',
         unset: 'Pickup receipts will NOT be attached to the patient in WinRx.' },
+      { key: 'google_feed_folder', id: 'fd-google', admin: true,
+        title: 'Google Local Listings Feed',
+        what: 'Where the POS writes the two files Google reads \u2014 <code>pos_inventory.txt</code> and <code>pos_store.txt</code>. What goes in them is chosen under <a href="#" data-goto="google" data-goto-field="#gf-cats">Products &amp; Checkout &rarr; Google Local Listings</a>.',
+        ph: 'e.g. C:\\Pharmacy\\GoogleFeed',
+        unset: 'The Google feed has nowhere to be written.' },
       { key: 'auto_backup_folder', id: 'fd-backup', admin: true,
         title: 'Nightly Backup',
         what: 'A copy of the whole database, saved every night. Ideally a OneDrive, network or external-drive folder, so a copy lives off this PC. The schedule is under <a href="#" data-goto="backup" data-goto-field="#auto-backup-enabled">Backup &amp; Restore</a>.',
@@ -5098,518 +5268,6 @@ class SettingsScreen {
           : 'Pickup documents are NOT being attached — fix the item(s) above.') +
         '</div>';
     });
-  }
-
-  /* Settings → WinRx & McKesson → WinRx Inbound Fax.
-
-     Two folders, and they are not the same one:
-       fax_in_folder    — where the pharmacy's own fax service drops arriving
-                          faxes on this PC. Only ever READ.
-       winrx_fax_folder — the folder WinRx reads its fax inbox from. Blank
-                          means the whole push is off, exactly like
-                          winrx_pdf_folder in 1.4.23.
-
-     "What WinRx has now" is read-only and is the important button: it prints
-     the fax table's real columns and the folder its existing rows point at, so
-     the push copies WinRx's own conventions instead of guessing at them. */
-
-  async _renderFax(content) {
-    const esc = (v) => String(v == null ? '' : v)
-      .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
-
-    if (!window.electronAPI) {
-      content.innerHTML = `<div class="settings-section"><h3>WinRx Inbound Fax</h3>
-        <div class="alert alert-info">Faxes can only be pushed into WinRx from the
-        <strong>Pharmacy POS desktop app</strong>.</div></div>`;
-      return;
-    }
-
-    const inDir    = (await Config.get('fax_in_folder'))    || '';
-    const winrxDir = (await Config.get('winrx_fax_folder')) || '';
-    const faxTable = (await Config.get('fax_table_name'))   || '';
-    const writeRow = String(await Config.get('fax_inbox_write_row') || '') === 'true';
-
-    const every = parseInt(await Config.get('fax_schedule_minutes'), 10) || 5;
-
-    content.innerHTML = `
-      <div class="settings-section">
-        <h3>WinRx Inbound Fax</h3>
-        <p class="text-muted" style="font-size:13px;max-width:760px;">
-          A fax is <strong>copied into WinRx's fax folder</strong>, and nothing else. WinMail watches
-          that folder and lists it itself on <em>Refresh</em>, so one fax becomes
-          <strong>one entry</strong>. The arriving file is copied &mdash; never moved, renamed or
-          deleted. <strong>No patient is asked for</strong> &mdash; ERX cannot hold
-          a fax on this WinRx, so assign it in WinMail, where the fax is.
-        </p>
-
-        <div class="fd-row" style="margin-bottom:14px;">
-          <div class="fd-head"><strong>Folders</strong>
-            <a href="#" data-goto="folders" data-goto-field="#fd-fax-in"
-               style="font-size:12px;font-weight:600;">Change in Save Folders &rarr;</a></div>
-          <div style="font-size:13px;line-height:1.7;">
-            <div>Incoming faxes:
-              <code>${inDir ? esc(inDir) : '<span style="color:var(--danger);">not set</span>'}</code></div>
-            <div>WinRx fax inbox:
-              <code>${winrxDir ? esc(winrxDir) : '<span style="color:var(--danger);">not set</span>'}</code></div>
-          </div>
-          ${winrxDir && inDir ? '' : `<div class="fd-what" style="margin-top:6px;">
-            <strong>Nothing will be pushed until both folders are set.</strong></div>`}
-        </div>
-
-        <h4 style="margin:18px 0 6px;font-size:14px;">Send new faxes automatically</h4>
-        <p class="text-muted" style="font-size:13px;max-width:760px;">
-          Windows copies anything new from the incoming folder into WinRx's fax folder on a timer,
-          whether or not the POS is open, and with nothing shown on screen. Switch it on and off
-          here &mdash; you never need to open Task Scheduler. A fax the POS has already sent is skipped, and so is one this schedule has
-          already copied, so nothing goes across twice.
-        </p>
-        <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:8px;">
-          <label style="margin:0;font-size:13px;">Every</label>
-          <input type="number" id="fax-sched-mins" min="1" max="1440" value="${every}"
-                 style="width:70px;" />
-          <label style="margin:0;font-size:13px;">minutes</label>
-          <button class="btn btn-primary" id="fax-sched-on">Turn on</button>
-          <button class="btn btn-outline" id="fax-sched-run">Send waiting faxes now</button>
-          <button class="btn btn-outline" id="fax-sched-off">Turn off</button>
-        </div>
-        <div id="fax-sched-status" style="font-size:13px;min-height:18px;"></div>
-        <details id="fax-sched-runs" style="margin-top:6px;" open>
-          <summary style="cursor:pointer;font-size:12px;color:var(--text-muted);">
-            What the last runs did</summary>
-          <pre id="fax-sched-log" style="font-size:11px;white-space:pre-wrap;max-height:180px;
-               overflow:auto;background:var(--surface);padding:8px;border-radius:6px;margin:6px 0 0;"></pre>
-        </details>
-        <details style="margin-top:6px;">
-          <summary style="cursor:pointer;font-size:12px;color:var(--text-muted);">
-            The command this runs</summary>
-          <pre id="fax-sched-cmd" style="font-size:11px;white-space:pre-wrap;word-break:break-all;
-               background:var(--surface);padding:8px;border-radius:6px;margin:6px 0 0;"></pre>
-          <div class="fd-what">Run it yourself in a Command Prompt if the button is blocked. It
-            creates a Windows scheduled task; it copies files and touches no database.</div>
-        </details>
-
-        <hr style="margin:20px 0;" />
-        <h3>Faxes waiting on this PC</h3>
-        <div style="display:flex;gap:14px;align-items:center;flex-wrap:wrap;margin-bottom:10px;">
-          <button class="btn btn-outline" id="btn-fax-list">&#8635; Refresh</button>
-          <label style="display:flex;align-items:center;gap:6px;font-size:13px;margin:0;">
-            <input type="checkbox" id="fax-dry" />
-            Test only — show what would happen, write nothing
-          </label>
-        </div>
-        <div id="fax-list-out" style="font-size:12px;"></div>
-
-        <hr style="margin:20px 0;" />
-        <h3>Pushed into WinRx</h3>
-        <p class="text-muted" style="font-size:13px;">
-          Everything that has gone across from this PC, newest first &mdash; sent by hand here, or
-          copied by the schedule. WinRx's own row knows the file it ended up with, not the file it
-          came from, so this is the only record of <em>which</em> arriving fax went across. A fax
-          listed twice went twice.
-        </p>
-        <div id="fax-history" style="font-size:12px;"></div>
-        <div style="margin-top:10px;">
-          <button class="btn btn-outline" id="fax-history-clear" style="font-size:12px;">Clear this log</button>
-          <span id="fax-history-cleared" style="margin-left:8px;font-size:12px;"></span>
-          <div class="fd-what" style="margin-top:4px;max-width:760px;">
-            Empties the POS's own entries only &mdash; the schedule's runs stay in its run log, and
-            nothing is removed from WinRx. What you lose is the &#10003; marker on the waiting list
-            above, so a fax that has already gone across will no longer warn you before it goes a
-            second time.
-          </div>
-        </div>
-
-        <hr style="margin:20px 0;" />
-        <details>
-          <summary style="cursor:pointer;font-weight:600;">Advanced &amp; diagnostics</summary>
-
-          <div class="form-group" style="margin-top:12px;">
-            <label>Fax inbox table
-              <span style="font-weight:400;color:var(--text-muted);">(leave blank to detect automatically)</span></label>
-            <input type="text" id="fax-table" value="${esc(faxTable)}" placeholder="WINMAIL_RECEIVED" />
-            <small class="text-muted" id="fax-table-status"></small>
-          </div>
-          <div class="form-group">
-            <label style="display:flex;align-items:center;gap:8px;">
-              <input type="checkbox" id="fax-write-row" ${writeRow ? 'checked' : ''} />
-              Write the fax inbox row myself (advanced)
-            </label>
-            <small class="text-muted" id="fax-write-row-status"></small>
-            <div class="fd-what" style="margin-top:4px;max-width:760px;">
-              <strong>Leave this off here.</strong> WinMail on this system imports its own fax folder,
-              so a row from the POS as well means the fax is listed <strong>twice</strong>, the POS's
-              entry being the blank one. Turn it on only where a fax copied into the folder never
-              appears in WinMail at all &mdash; the POS then writes into the WinRx database.
-            </div>
-          </div>
-
-          <h4 style="margin:16px 0 6px;font-size:14px;">What WinRx has now</h4>
-          <p class="text-muted" style="font-size:13px;">
-            Reads the newest rows already in WinRx's fax inbox — its real columns, and the folders
-            those rows point at. <strong>Read-only:</strong> this writes nothing.
-          </p>
-          <button class="btn btn-outline" id="btn-fax-inspect">&#128269; Check WinRx fax inbox</button>
-          <div id="fax-inspect-out" style="margin-top:12px;font-size:12px;"></div>
-        </details>
-      </div>`;
-
-    /* ── which table ─────────────────────── */
-    const tableEl = content.querySelector('#fax-table');
-
-    tableEl.addEventListener('change', async () => {
-      const v = tableEl.value.trim();
-      await Config.set('fax_table_name', v);
-      content.querySelector('#fax-table-status').textContent =
-        v ? `✓ Saved — the inspector reads ${v}.`
-          : '✓ Saved — the table will be detected automatically.';
-      Audit.configChange(`WinRx fax table set to ${v || '(automatic)'}`);
-    });
-
-    content.querySelector('#fax-write-row').addEventListener('change', async (e) => {
-      const on = e.target.checked;
-      await Config.set('fax_inbox_write_row', on ? 'true' : 'false');
-      content.querySelector('#fax-write-row-status').innerHTML = on
-        ? '<span style="color:#842029;">✓ Saved — the POS will write the inbox row. On this system that ' +
-          'is expected to list the fax twice, the POS\'s entry blank. Send one and check WinMail.</span>'
-        : '✓ Saved — the POS copies the file and WinRx lists it itself.';
-      Audit.configChange(`Fax inbox row written by ${on ? 'the POS' : 'WinRx'}`);
-    });
-
-    /* ── the Windows schedule, switched on and off from in here ──────────
-       Windows Task Scheduler does the repeating; this just registers, runs
-       and deletes the task so nobody has to open a command prompt. The task
-       and the Send button share one "already copied" list in userData, so a
-       fax cannot go across twice. */
-    const schedEl = content.querySelector('#fax-sched-status');
-    const minsEl  = content.querySelector('#fax-sched-mins');
-    const schedMins = () => Math.min(Math.max(parseInt(minsEl.value, 10) || 5, 1), 1440);
-    const schedSay  = (html, colour) =>
-      schedEl.innerHTML = colour ? `<span style="color:${colour};">${html}</span>` : html;
-
-    const sched = async (action) => {
-      if (!window.electronAPI || !window.electronAPI.faxSchedule) {
-        schedSay('Scheduling needs the desktop app.', 'var(--text-muted)');
-        return null;
-      }
-      const r = await window.electronAPI.faxSchedule({
-        action,
-        minutes:    schedMins(),
-        srcFolder:  String(await Config.get('fax_in_folder')    || '').trim(),
-        destFolder: String(await Config.get('winrx_fax_folder') || '').trim(),
-      });
-      const cmd = content.querySelector('#fax-sched-cmd');
-      if (cmd && r && r.command) cmd.textContent = r.command;
-      return r;
-    };
-
-    /* A scheduled task that copies nothing looks exactly like one that never
-       ran, so the script writes a line per run and this is where it is read. */
-    const showRunLog = async () => {
-      const box = content.querySelector('#fax-sched-log');
-      if (!box || !window.electronAPI || !window.electronAPI.faxSchedule) return;
-      const r = await window.electronAPI.faxSchedule({ action: 'log' });
-      box.textContent = (r && r.lines && r.lines.length)
-        ? r.lines.join('\n')
-        : 'Nothing yet. The schedule writes a line every time it runs, saying what it copied ' +
-          'or why it stopped.';
-    };
-
-    const refreshSched = async () => {
-      const r = await sched('status');
-      if (!r) return;
-      if (r.unsupported) { schedSay(esc(r.error), 'var(--text-muted)'); return; }
-      if (r.exists && !r.windowless) {
-        // A task created before 2.1.16 launches PowerShell directly, which
-        // puts a console window on the till every few minutes.
-        schedSay(`&#10003; On, but it still shows a PowerShell window every ${esc(String(schedMins()))} ` +
-                 'minutes. Press <strong>Turn on</strong> once to replace it with the silent version.',
-                 '#8a6d3b');
-      } else if (r.exists) {
-        schedSay(`&#10003; On — Windows copies new faxes every ${esc(String(schedMins()))} ` +
-                 'minutes, whether or not the POS is open. Nothing appears on screen.', 'var(--success)');
-      }
-      else schedSay('Off — a fax goes across only when you press <strong>Send to WinRx</strong>.',
-                    'var(--text-muted)');
-    };
-
-    content.querySelector('#fax-sched-on').addEventListener('click', async () => {
-      schedSay('Setting up…', 'var(--text-muted)');
-      const r = await sched('create');
-      if (!r) return;
-      if (!r.ok) { schedSay(`&#9888; ${esc(r.error || 'Could not create the scheduled task')}`, 'var(--danger)'); return; }
-      await Config.set('fax_schedule_minutes', String(r.every));
-      Audit.configChange(`Fax auto-send scheduled every ${r.every} minutes`);
-      schedSay(`&#10003; On — every ${r.every} minutes. The first run is up to ${r.every} minutes ` +
-               'away; <em>Send waiting faxes now</em> goes at once.', 'var(--success)');
-    });
-
-    content.querySelector('#fax-sched-run').addEventListener('click', async () => {
-      schedSay('Running…', 'var(--text-muted)');
-      const r = await sched('run');
-      if (!r) return;
-      if (!r.ok) { schedSay(`&#9888; ${esc(r.error || 'Could not run the task — is it switched on?')}`, 'var(--danger)'); return; }
-      schedSay('&#10003; Started. Press <em>Refresh</em> in WinMail in a moment.', 'var(--success)');
-      // The copies land a second or two later, and so does the run's log line.
-      setTimeout(() => { renderList(); showRunLog(); }, 3000);
-    });
-
-    content.querySelector('#fax-sched-off').addEventListener('click', async () => {
-      const r = await sched('remove');
-      if (!r) return;
-      if (!r.ok) { schedSay(`&#9888; ${esc(r.error || 'Could not remove the task')}`, 'var(--danger)'); return; }
-      Audit.configChange('Fax auto-send schedule removed');
-      schedSay('Off — nothing is sent until you press Send to WinRx.', 'var(--text-muted)');
-    });
-
-    /* ── read-only inspector ───────────────────────────────────── */
-    const runInspect = async () => {
-      const out = content.querySelector('#fax-inspect-out');
-      out.innerHTML = '<span class="text-muted">Reading WinRx…</span>';
-      let data;
-      try {
-        data = await PharmacyDashboardAPI.getFaxInbox({ limit: 5, table: tableEl.value.trim() });
-      } catch (e) {
-        out.innerHTML = `<div style="color:var(--danger);">✗ ${esc(e.message)}</div>`;
-        return;
-      }
-
-      /* "Use this" writes the folder setting itself. The folder inputs moved to
-         Save Folders in 2.1.9 and this handler kept pointing at the box that
-         went with them, so the button threw instead of doing anything. */
-      const folderKey = 'winrx_fax_folder';
-      const folders = (data.folders || []).map(f => `
-        <div style="display:flex;gap:8px;align-items:center;margin-top:4px;">
-          <code>${esc(f.folder)}</code>
-          <span class="text-muted">(${f.count} row${f.count === 1 ? '' : 's'})</span>
-          <button class="btn btn-outline" data-use-folder="${esc(f.folder)}" style="padding:2px 8px;font-size:11px;">Use this</button>
-        </div>`).join('');
-
-      const cells = (data.columns || []).map(c => `<th style="text-align:left;padding:3px 6px;white-space:nowrap;">
-          ${esc(c.col)}<br /><span class="text-muted" style="font-weight:400;">${esc(c.type)}</span></th>`).join('');
-      const body  = (data.rows || []).map(r => `<tr>${(data.columns || [])
-          .map(c => `<td style="padding:3px 6px;max-width:220px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;"
-                      title="${esc(r[c.as])}">${esc(r[c.as])}</td>`).join('')}</tr>`).join('');
-
-      out.innerHTML = `
-        <div>Fax table: <code>${esc(data.table)}</code>
-          ${data.orderedBy ? `<span class="text-muted">· newest first by ${esc(data.orderedBy)}</span>` : ''}
-          ${(data.candidates || []).length > 1
-            ? `<span class="text-muted">· others: ${esc(data.candidates.filter(t => t !== data.table).join(', '))}</span>` : ''}
-        </div>
-        ${folders ? `<div style="margin-top:8px;"><strong>Folders these rows point at</strong>${folders}</div>`
-                  : '<div style="margin-top:8px;" class="text-muted">No folder path found in these rows — the filename column may hold a bare name.</div>'}
-        <div style="margin-top:10px;overflow-x:auto;">
-          ${(data.rows || []).length
-            ? `<table style="border-collapse:collapse;"><thead><tr>${cells}</tr></thead><tbody>${body}</tbody></table>`
-            : '<span class="text-muted">The table is there but has no rows yet.</span>'}
-        </div>`;
-
-      out.querySelectorAll('[data-use-folder]').forEach(btn => {
-        btn.addEventListener('click', async () => {
-          const folder = btn.getAttribute('data-use-folder');
-          await Config.set(folderKey, folder);
-          Audit.configChange(`WinRx fax folder set to ${folder}`);
-          btn.textContent = '✓ Saved';
-          btn.disabled = true;
-        });
-      });
-    };
-    content.querySelector('#btn-fax-inspect').addEventListener('click', () => runInspect());
-
-    /* ── waiting faxes + push ────────────────────────────────────────────── */
-    const renderList = async () => {
-      const out = content.querySelector('#fax-list-out');
-      const dir = String(await Config.get('fax_in_folder') || '').trim();
-      if (!dir) {
-        out.innerHTML = '<span class="text-muted">No incoming fax folder set &mdash; ' +
-          '<a href="#" data-goto="folders" data-goto-field="#fd-fax-in">set one in Save Folders</a>.</span>';
-        return;
-      }
-      out.innerHTML = '<span class="text-muted">Looking…</span>';
-      const res = await window.electronAPI.listFaxFiles({ folderPath: dir, limit: 50 });
-      if (!res?.ok) {
-        out.innerHTML = `<div style="color:var(--danger);">✗ ${esc(res?.error || 'Could not read that folder')}</div>`;
-        return;
-      }
-      if (!res.files.length) {
-        out.innerHTML = '<span class="text-muted">No PDF or TIFF faxes in that folder.</span>';
-        return;
-      }
-      // What has already gone across, so the same fax is not filed twice.
-      let pushed = {};
-      try { pushed = (DB.getFaxPushIndex && DB.getFaxPushIndex()) || {}; } catch (_) {}
-      const when = (iso) => { const d = new Date(iso); return isNaN(d) ? String(iso || '') : d.toLocaleString(); };
-
-      out.innerHTML = `
-        <div class="text-muted" style="margin-bottom:6px;">
-          ${res.files.length} of ${res.total} file${res.total === 1 ? '' : 's'}, newest first.
-          Each fax is copied into WinRx's fax folder; <strong>press Refresh in WinMail</strong> and it
-          is listed there, once. Assign the patient in WinMail.
-        </div>
-        <table style="border-collapse:collapse;width:100%;">
-          <thead><tr>
-            <th style="text-align:left;padding:4px 6px;">File</th>
-            <th style="text-align:right;padding:4px 6px;">Size</th>
-            <th style="text-align:left;padding:4px 6px;">Arrived</th>
-            <th style="text-align:left;padding:4px 6px;">In WinRx</th>
-            <th></th>
-          </tr></thead>
-          <tbody>${res.files.map((f, i) => `
-            <tr>
-              <td style="padding:4px 6px;max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;"
-                  title="${esc(f.path)}">${esc(f.name)}</td>
-              <td style="padding:4px 6px;text-align:right;white-space:nowrap;">${Math.max(1, Math.round(f.size / 1024))} KB</td>
-              <td style="padding:4px 6px;white-space:nowrap;">${esc(new Date(f.modified).toLocaleString())}</td>
-              <td style="padding:4px 6px;white-space:nowrap;" data-sent="${i}">${
-                pushed[f.name]
-                  ? `<span style="color:var(--success);">&#10003; ${esc(when(pushed[f.name].last.pushed_at))}` +
-                    `${pushed[f.name].count > 1 ? ` <strong>(&times;${pushed[f.name].count})</strong>` : ''}</span>`
-                  : f.sent
-                    ? '<span style="color:var(--success);">&#10003; by the schedule</span>'
-                    : '<span class="text-muted">Not pushed</span>'
-              }</td>
-              <td style="padding:4px 6px;white-space:nowrap;">
-                <button class="btn btn-primary" data-push="${i}" style="padding:3px 10px;font-size:11px;">Send to WinRx</button>
-                <span data-result="${i}" style="margin-left:8px;"></span>
-              </td>
-            </tr>`).join('')}</tbody>
-        </table>`;
-
-      out.querySelectorAll('[data-push]').forEach(btn => {
-        btn.addEventListener('click', async () => {
-          const i      = btn.getAttribute('data-push');
-          const file   = res.files[Number(i)];
-          const resEl  = out.querySelector(`[data-result="${i}"]`);
-          const dry    = content.querySelector('#fax-dry').checked;
-          // Already across — by hand or by the schedule? A second copy means a
-          // second entry in WinMail, so it is asked for, not assumed.
-          const gone = pushed[file.name] || file.sent;
-          if (gone && !dry) {
-            const was = pushed[file.name]
-              ? `was already sent to WinRx on ${when(pushed[file.name].last.pushed_at)}`
-              : 'has already been copied into WinRx\u2019s fax folder by the schedule';
-            if (!confirm(`${file.name} ${was}.\n\n` +
-                         'Sending it again puts a second copy in the fax folder, which WinMail ' +
-                         'will list as a second fax.\n\nSend it again?')) return;
-          }
-          btn.disabled = true;
-          resEl.style.color = '';
-          resEl.textContent = dry ? 'Checking…' : 'Sending…';
-          try {
-            const r = await PharmacyDashboardAPI.pushFax({
-              sourcePath: file.path, name: file.name, dryRun: dry, force: !!gone,
-            });
-            if (r.ok && r.dryRun) {
-              resEl.style.color = 'var(--text-muted)';
-              resEl.textContent = r.importedByWinRx
-                ? `Would copy into ${r.wouldCopyTo} and leave the listing to WinRx`
-                : `Would copy to ${r.wouldCopyTo} and store "${r.wouldStore}" in ${r.table}`;
-            } else if (r.ok) {
-              resEl.style.color = 'var(--success)';
-              resEl.textContent = r.importedByWinRx
-                ? '✓ Sent — press Refresh in WinMail to see it'
-                : `✓ Filed in ${r.table}`;
-              Audit.configChange(`Fax ${file.name} sent to WinRx (${r.table})`);
-              const sent = out.querySelector(`[data-sent="${i}"]`);
-              if (sent) sent.innerHTML =
-                `<span style="color:var(--success);">&#10003; just now</span>`;
-              try { pushed = (DB.getFaxPushIndex && DB.getFaxPushIndex()) || pushed; } catch (_) {}
-              renderHistory();
-            } else {
-              resEl.style.color = 'var(--danger)';
-              resEl.textContent = `✗ ${r.error || 'Not filed'}`;
-            }
-          } catch (e) {
-            resEl.style.color = 'var(--danger)';
-            resEl.textContent = `✗ ${e.message}`;
-          } finally {
-            btn.disabled = false;
-          }
-        });
-      });
-    };
-    content.querySelector('#btn-fax-list').addEventListener('click', renderList);
-
-    /* Clearing the log loses the "already pushed" warning, so it asks first. */
-    content.querySelector('#fax-history-clear').addEventListener('click', () => {
-      let n = 0;
-      try { n = (DB.getFaxPushes && DB.getFaxPushes({ limit: 1000 }).length) || 0; } catch (_) {}
-      if (!n) {
-        content.querySelector('#fax-history-cleared').textContent = 'Nothing to clear.';
-        return;
-      }
-      if (!confirm(`Clear all ${n} entries from this log?\n\nNothing is removed from WinRx — only ` +
-                   'the POS\'s own record of which arriving fax went where. Faxes already sent will ' +
-                   'stop being marked as pushed.')) return;
-      try {
-        const gone = DB.clearFaxPushes();
-        const who  = (this._staffRow() || {}).name || 'Unknown';
-        try { DB.logEvent(who, 'FAX_LOG_CLEARED', `Cleared ${gone} fax push record(s)`); } catch (_) {}
-        Audit.configChange(`Fax push log cleared (${gone} entries)`);
-        content.querySelector('#fax-history-cleared').innerHTML =
-          `<span style="color:var(--success);">✓ Cleared ${gone} entr${gone === 1 ? 'y' : 'ies'}.</span>`;
-        renderHistory();
-      } catch (e) {
-        content.querySelector('#fax-history-cleared').innerHTML =
-          `<span style="color:var(--danger);">Could not clear the log: ${esc(e.message)}</span>`;
-      }
-    });
-
-    /* Everything this POS has filed. Local, because WinRx cannot answer it:
-       its row names the file we wrote, not the one that arrived. */
-    /* The Windows task runs OUTSIDE the app, so it cannot write to the POS's
-       database — it records what it copied in its own run log. Without this
-       the history said "nothing has been pushed" while the waiting list said
-       the fax had gone, which is worse than having no history at all. */
-    const scheduledPushes = async () => {
-      if (!window.electronAPI || !window.electronAPI.faxSchedule) return [];
-      const r = await window.electronAPI.faxSchedule({ action: 'log' });
-      return (r && r.lines ? r.lines : []).reduce((out, line) => {
-        const m = line.match(/^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})\s+copied (.+?) -> (.+)$/);
-        if (m) out.push({ pushed_at: m[1].replace(' ', 'T'), source_name: m[2],
-                          stored_name: m[3], staff_name: 'Windows schedule' });
-        return out;
-      }, []);
-    };
-
-    const renderHistory = async () => {
-      const box = content.querySelector('#fax-history');
-      if (!box) return;
-      let rows = [];
-      try { rows = (DB.getFaxPushes && DB.getFaxPushes({ limit: 100 })) || []; } catch (_) {}
-      try { rows = rows.concat(await scheduledPushes()); } catch (_) {}
-      // Newest first across both sources.
-      rows.sort((a, b) => new Date(b.pushed_at) - new Date(a.pushed_at));
-      if (!rows.length) {
-        box.innerHTML = '<span class="text-muted">Nothing has been pushed into WinRx from this POS yet.</span>';
-        return;
-      }
-      const when = (iso) => { const d = new Date(iso); return isNaN(d) ? String(iso || '') : d.toLocaleString(); };
-      box.innerHTML = `
-        <table style="border-collapse:collapse;width:100%;">
-          <thead><tr>
-            <th style="text-align:left;padding:4px 6px;">When</th>
-            <th style="text-align:left;padding:4px 6px;">Fax that arrived</th>
-            <th style="text-align:left;padding:4px 6px;">Filed in WinRx as</th>
-            <th style="text-align:left;padding:4px 6px;">By</th>
-          </tr></thead>
-          <tbody>${rows.map(r => `
-            <tr>
-              <td style="padding:4px 6px;white-space:nowrap;">${esc(when(r.pushed_at))}</td>
-              <td style="padding:4px 6px;max-width:220px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;"
-                  title="${esc(r.source_path || r.source_name)}">${esc(r.source_name)}</td>
-              <td style="padding:4px 6px;max-width:240px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;"
-                  title="${esc(r.stored_name || '')}">${esc(r.stored_name || '—')}</td>
-              <td style="padding:4px 6px;white-space:nowrap;">${esc(r.staff_name || '—')}</td>
-            </tr>`).join('')}</tbody>
-        </table>`;
-    };
-
-    renderList();           // show what is waiting without being asked
-    renderHistory();
-    refreshSched();         // and say whether Windows is already doing it
-    showRunLog();
-
   }
 
   _renderBackup(content) {

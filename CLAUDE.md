@@ -48,7 +48,7 @@ is a Mac (this repo). **Claude cannot run the app** — the user tests on Window
 - **Must stay in sync with** `electron-app/package.json` `"version"` (that names the installer `.exe`).
 - Shown in-app on the **login screen** and **Settings top-right**.
 - Scheme: `MAJOR.MINOR.PATCH`. Most builds = PATCH bump.
-- **Current version: 2.1.22**
+- **Current version: 2.1.25**
 - When making a build, bump both files and note it in the Work Log below.
 
 ---
@@ -190,55 +190,33 @@ pharmacy-pos/
     behind `ensureSqlPool()` (reconnect on demand, single-flight, 5 s cool-down); a new route that calls
     `sqlPool.request()` MUST be added to `SQL_ROUTES` — `tests/sql-pool.test.js` fails if it is not.
 
-17. **WinRx keeps inbound FAXES the same way it keeps documents — a file plus a row that names it —
-    and WinMail WRITES THAT ROW ITSELF. The POS must only hand over the file.** Observed on the real
-    system (2.1.13): the POS copied a fax into WinRx's fax folder **and** inserted a
-    `WINMAIL_RECEIVED` row; WinMail watches that folder and wrote its own row on the next Refresh,
-    so **one fax appeared twice** — and the POS's row displayed blank while WinMail's opened the PDF.
-    So the push is now the `copy-fax-file` IPC: copy the file in, write nothing, let WinMail list it.
-    No SQL, and deliberately **not** in `SQL_ROUTES`, so a fax still gets across when WinRx's SQL
-    Server is down — the same reason `/save-pdf-file` is kept out of it. The source is **copied,
-    never moved**. Config `fax_inbox_write_row` restores row-writing for an install whose WinMail
-    does not watch its folder, and `/pushFax` exists only for that. **On THIS install the hatch is
-    known-broken** — our row rendered blank beside WinMail's working one — so it is a fallback for
-    somewhere else, not a fix to try here. The owner was offered its deletion and kept it.
+17. **Writing into one of WinRx's OWN tables: NEVER leave a text column NULL.** WinRx's screens
+    are VB/WinForms and read columns with `Conversions.ToString()`, which throws
+    `InvalidCastException: 'DBNull' to 'String'` on the first null — killing the whole screen before
+    it paints, not just that row. 2.1.10's fax writer filled only the columns it mapped and left
+    `SRFAXID`, `SRFAXFILENAME` and `FAXNUM` null; **one POS row took WinMail's Fax Inbox tab down on
+    load** (`DisplayInbox`, `frmMain.cs:1473`). WinRx's own writers always populate them, so they
+    never null-check. Any row we insert must look structurally like one of WinRx's: `/saveDocument`
+    writes `''` into every writable text column, through the one rule `_isWritableText`
+    (`_tableColumns` supplies the identity/computed flags), skipping identity and computed columns.
+    **Any new INSERT into a WinRx table must do the same, or it is a screen waiting to die.**
+    **`/saveDocument` is now the ONLY thing this POS writes into WinRx.** The inbound-fax feature was
+    **deleted in 2.1.24** — the pharmacy runs a standalone application for faxes — so `copy-fax-file`,
+    `fax-schedule`, `list-fax-files`, `/getFaxInbox`, `/pushFax`, the Settings page, the `fax_pushes`
+    table and `tests/fax-inbox.test.js` are all gone. Don't rebuild it from this file; `git log` has
+    the history if it is ever wanted back. What that feature proved and is still worth knowing:
+    WinRx stores an inbound fax the way it stores a document (a file in a folder plus a row naming
+    it), **WinMail writes that row itself** from watching its fax folder, so a POS row as well meant
+    one fax listed twice with the POS's entry blank.
     **`ERX` IS NOT A FAX TRAY AND CANNOT BE MADE ONE.** Read off this pharmacy's database on
     2026-11-29: its ~80 columns are a structured prescription (`XDRUG`, `XDIN`, `XSIG`, `XDOSE`,
     `XROUTE`, `XFREQ`, `XQTY`, `XREFILLS`, `XDRSURNAME`, `XPHN`, `XSTATUS`, `XASSIGNEDUSER`) with
     **no filename, path, image or blob column anywhere**, and **`XFAX` is the sender's fax NUMBER**,
-    not a file. The full list is in `docs/data-mapping-reference.md` §1. 2.1.12 routed faxes with a
-    PHN there and refused when it found no file column; 2.1.13 deleted that code — a writer that can
-    only refuse is a dead end. **A faxed prescription is worked the other way round:** the image
-    lands in the fax inbox and a human creates the ERX entry from it. Re-check after a WinRx upgrade
-    with `/schema-search`; do not rebuild a writer on a guess.
-    A fax therefore needs **no patient**: the POS cannot know whose an arriving file is, and it is
-    assigned in WinMail where the fax already is.
-    Everything below is about `/pushFax`, the escape hatch. Those column notes are the owner's, not
-    the vendor's, so nothing in `main.js` assumes a column name — the fax table and its columns are
-    resolved from `INFORMATION_SCHEMA`, and **whether the filename column holds a bare name or a full
-    path is read off the newest existing row** (`_faxNameShape`), never guessed. Two traps: the table
-    has BOTH `FILENAME` (the file) and `NAME` (the sender) — swapping them files the fax under a
-    person's name; and `EntryDate` is **varchar(20)**, so ordering by it sorts text and writing a
-    `Date` into it is a conversion error (`_faxDateValue` branches on the real column type).
+    not a file. The full list is in `docs/data-mapping-reference.md` §1. Re-check after a WinRx
+    upgrade with `/schema-search`; do not build a writer for it on a guess.
     **This install connects as an ADMIN login (`oatwin`), not the read-only `pos_user` of
     `SQL-SETUP.md`, so no GRANT is needed here** — and that also means a POS bug can write anywhere
     in WinRx, which is how 2.1.10 managed to take WinMail down.
-    **NEVER leave a text column NULL in a WinRx table.** WinRx's own screens are VB/WinForms and read
-    columns with `Conversions.ToString()`, which throws `InvalidCastException: 'DBNull' to 'String'`
-    on the first null — killing the whole screen before it paints, not just that row. 2.1.10 filled
-    only the columns it mapped and left `SRFAXID`, `SRFAXFILENAME` and `FAXNUM` null; **one POS row
-    took WinMail's Fax Inbox tab down on load** (`DisplayInbox`, `frmMain.cs:1473`). WinRx's own
-    writer always populates them, so it never null-checks. Any row we insert must look structurally
-    like one of WinRx's: **both writers** — `/pushFax` and, since 2.1.15, `/saveDocument` — write
-    `''` into every writable text column, through the one shared rule `_isWritableText`
-    (`_tableColumns` supplies the identity/computed flags), skipping identity and computed columns.
-    Any new INSERT into a WinRx table must do the same, or it is a screen waiting to die.
-    **The 5-minute Windows schedule (2.1.14) is a SECOND sender, and two senders are two chances
-    to copy one fax.** The `fax-schedule` IPC registers a Task Scheduler job that runs a PowerShell
-    script the POS writes; that script and `copy-fax-file` share **one** marker file,
-    `fax-sent.log` in userData, keyed on **name + size** (never a timestamp — Node and PowerShell
-    would not agree on one). Anything that adds a third way to copy a fax must write that marker
-    too, or WinMail gets the duplicate back.
     **Do NOT add `/save-pdf-file` to `SQL_ROUTES`** — it only writes a file, and putting it behind
     `ensureSqlPool()` would stop PDFs saving exactly when WinRx is down.
 
@@ -279,6 +257,76 @@ pharmacy-pos/
     Also: a reversed fill is booked as the dispense **and** a reversal, both dated. AR filters
     reversals out (no money is owed); inventory must not, so the two must never share a query.
 
+
+20. **Google Local Listings: the feed is OPT-IN per category, and "can a single shop send its own
+    data?" is STILL UNCONFIRMED.** Two different Google routes get confused, and only one is usable
+    here. The **ordinary Merchant Center product feed** requires `image_link` for every item — *"If
+    you have no image of the item, you cannot submit the item"* — and the McKesson catalogue is
+    fixed-width text with no pictures, so that route is closed. The **Point of sale sources** route
+    (Merchant Center → Data sources → Point of sale sources; this is what Pointy became) needs no
+    image, title or description at all: Google identifies the product from its **GTIN**. Its
+    inventory feed wants exactly `target_customer_id`, `store_code`, `id`, `gtin`, `availability`,
+    `price`, `timestamp`, with `quantity` optional — all of which the POS already holds.
+    **But every Google page frames that route as a POS *vendor* submitting for its retailers**
+    ("Authorize your POS/inventory data provider", "You can only use providers that are listed
+    here"), and none describes a merchant submitting its own. The buttons are live in this
+    pharmacy's account, so it may be allowed — **ask Merchant Center support before treating this as
+    working.** Google also wants 50+ identifiable products and a claimed, verified Business Profile
+    whose **case-sensitive** store code matches the feed.
+    Three rules `js/utils/google-feed.js` exists to hold, and a test fails on each:
+    **(a) Nothing is published unless somebody ticked its category.** An opt-OUT list would publish
+    a new McKesson category the day it appeared in the catalogue. Google's Healthcare & medicines
+    policy writes Canada's OTC *and* prescription rules around accredited **online** pharmacies and
+    says nothing about a shop counter; prescription opioid painkillers are suspended *"upon
+    detection and without prior warning"*. Behind-the-counter, narcotic and controlled rows are
+    refused on top of the opt-in, never instead of it.
+    **(b) A price is `DB.effectivePrice` and never `regular_unit_price`** — that is McKesson's COST
+    (gotcha 13), and 1.4.17 already printed cost as a public shelf price once. Google wants the
+    price **excluding tax** for Canada, which is how the POS stores it, so nothing is added.
+    **(c) An unknown is left out and counted, never sent as a fact.** No GTIN, no price, or an
+    untracked `qty_on_hand` means the row is skipped with a reason on screen. Google requires
+    availability to match the shelf, and a wrong "in stock" sends a customer across town.
+    The timestamp is **local with a UTC offset, never `toISOString()`** — that is the 1.4.7 bug
+    (every evening sign-off filed under the next day) waiting to happen again.
+    **The POS writes the files; it does not upload them.** Delivery is SFTP or Google Cloud Storage
+    from Merchant Center's own tab, which would need a Node dependency and an IPC in `main.js`.
+
+
+21. **EVERY SAVE REWRITES THE WHOLE DATABASE, so NOTHING may save per row.**
+    `_db.export()` copies the entire SQLite file — a pharmacy with the McKesson catalogue
+    and a year of audit rows is comfortably over 10 MB — and it is then AES-encrypted and
+    written to IndexedDB as one blob. Until 2.1.25 `_persist()` did exactly that on every
+    `run()`, i.e. **once per INSERT**, synchronously on the UI thread, and fired the
+    encrypt + write off **unawaited** so the copies piled up behind each other. A loop of
+    inserts was therefore quadratic in bytes: the register's "Add the ticked drugs" over a
+    ticked narcotic list **hung the app for over half an hour and left it unable to take a
+    scan or a keypress**. Measured off this tree at 13.4 MB: 500 drugs queued **6.5 GB** of
+    IndexedDB writes and held ~13 GB of buffers; node reproducing it was **killed by the OS**.
+    Now a write only marks the database dirty; one coalescing saver exports **once** shortly
+    after the burst, and **the next save cannot start until the last has finished writing**
+    (which means waiting for the IndexedDB transaction to COMPLETE, not just for `put()` to
+    be queued — that unawaited `put()` is what let them overlap). So:
+    **(a)** anything that writes more than a handful of rows gets a bulk function doing one
+    `_inTransaction()` + one `_persist()` — `addNarcoticEntries`, `saveNarcoticDrugs`,
+    `upsertProducts`, `narcResetBook` are the pattern. A `for` loop around a `run()`-based
+    helper is the bug, every time.
+    **(b)** `DB.flush()` awaits the data actually being on disk, for a caller that must not
+    lose the write it just made. The window going away asks for one too (`beforeunload` /
+    `pagehide` / `visibilitychange`). Durability is unchanged in kind — the old code never
+    awaited its write either — but the coalescing window is ~250 ms, so a caller that cares
+    should await `flush()`.
+    **(c)** a FAILED write backs off (`SAVE_RETRY_MS`) and never retries from a waiting
+    `flush()`. An immediate retry on a broken store would spin the renderer, which is the
+    exact fault this saver exists to stop.
+    Also in the same family, and the reason the register page crawled with 70 drugs
+    registered: **`Narcotics.balances()` was running a query PER DRUG** (`narcCounts` for the
+    newest count, `narcBalanceAsOf` for an as-of figure), each with correlated sub-queries
+    over the whole ledger, on a table rebuilt at every tab change. Batched into
+    `narcLatestCounts()` / `narcBalancesAsOf()` — one query each, same figures, and the
+    arithmetic still lives only in `balances()` (gotcha 19). `narcotic_ledger` gained the
+    `count_id` and `(entry_type, nd_id)` indexes those need.
+    Tests: `node tests/db-save.test.js`.
+
 ---
 
 ## What's Been Built (feature state)
@@ -300,6 +348,11 @@ pharmacy-pos/
 - Opening & Closing (SOD/EOD) log viewer in Reports, stale-open-shift warning (1.4.6+)
 - AR reconciliation rebuilt (1.4.9): charges to AR stay owing, copays credited to the Rx's owner, no fill cap,
   one calculation everywhere; releases published automatically from a git tag
+- Google Local Listings (2.1.23): opt-in-per-category local inventory feed for Merchant Center's
+  Point of sale sources, written daily; publishes nothing until a category is ticked
+- **Removed in 2.1.24: inbound faxes → WinRx.** The pharmacy runs a standalone application for
+  faxes, so the Settings page, both folders, the Windows schedule and everything that wrote into
+  WinRx's fax inbox are deleted. `/saveDocument` is the only thing the POS writes into WinRx now.
 - Docs: README.md (user guide), SQL-SETUP.md
 
 **Known limits (by design):**
@@ -321,7 +374,225 @@ pharmacy-pos/
 
 ## Work Log (newest first — append new entries here)
 
-### 2.1.22 — (current)
+### 2.1.25 — (current)
+**Reported: "it stops responding. I tried adding Narcotic list of meds, Drug register, system
+hung for more than half an hour, then we are not able to scan or type anything. might be
+chromium backbone is issue, i am not sure."** It was not Chromium. ⚠ No `main.js`/`preload.js`
+change, but **rebuild** so `resources/app/` keeps up.
+
+- **ROOT CAUSE — the app rewrote and re-encrypted its ENTIRE database once per inserted row.**
+  `_persist()` ran on every `run()`: `_db.export()` (a synchronous copy of the whole SQLite
+  file, on the UI thread) then an AES-GCM encrypt and an IndexedDB write of that whole blob,
+  **fired off unawaited**. The register's *Add the ticked drugs* is a plain loop over
+  `DB.saveNarcoticDrug()`, so ticking a narcotic list did that per drug — and because the
+  writes were never awaited, every copy piled up behind the last instead of replacing it.
+  Reproduced off this tree against a realistic 13.4 MB database (25k catalogue products, 40k
+  imported ledger rows, 60k audit rows): **70 drugs → 0.9 GB queued and ~1.8 GB of buffers
+  held; 500 drugs → 6.5 GB, and node was killed by the OS (exit 137).** In the renderer that
+  is a GC-thrashing main thread with an IndexedDB queue behind it — half an hour of nothing,
+  and then no scan and no keypress, exactly as described. **Nothing was wrong with the
+  narcotic logic; it was the one screen that happened to write hundreds of rows in a loop.**
+- **FIX — one coalescing saver (`js/db.js`).** A write now only marks the database dirty. A
+  single saver runs 250 ms after the burst stops, exports **once**, and **the next save cannot
+  begin until the last has finished** — which meant making `_saveToIDB` wait for the
+  IndexedDB transaction's `oncomplete` instead of returning as soon as `put()` was queued.
+  That unawaited `put()` was what allowed the overlap. 500 inserts now cost **one** save:
+  **6.5 GB → 13.4 MB, 15 ms.** This fixes the whole app, not the register — `reports.js` has
+  three `DB.run` loops over order lines with the same shape.
+- **`DB.flush()`** awaits the data really being on disk, and the window going away
+  (`beforeunload` / `pagehide` / `visibilitychange`) asks for a save. Durability is unchanged
+  in kind — the old code never awaited its write either, so a kill straight after a sale
+  always risked it — but the window is now ~250 ms longer, and `flush()` is there for a
+  caller that must be sure. **Nothing awaits it yet**; the sale path is the obvious candidate
+  and was deliberately left alone rather than reworked in a bug fix.
+- **A failing write backs off instead of spinning.** My first version retried straight from a
+  waiting `flush()`, which on a broken IndexedDB (quota, corrupt store) would have been a
+  tight loop — a wedged renderer, i.e. the very fault being fixed. Caught by writing the
+  test, not by running it. It now wakes the waiters, keeps the data dirty and retries after
+  `SAVE_RETRY_MS`.
+- **`DB.saveNarcoticDrugs(list)` — bulk register add**, one transaction and one save, the same
+  pattern `addNarcoticEntries` has had since 2.1.3. It **reports what it could not add**
+  (`{ added, failed }`) rather than a bare count that swallows a refused row, and the
+  normalisation is shared with the single save through `_narcDrugRow` so the two cannot
+  drift. The single-drug modal still uses `saveNarcoticDrug`, which is right.
+- **The register page also crawled, for a second reason: `Narcotics.balances()` ran a query
+  PER DRUG.** `narcCounts({ndId})` for the newest count and `narcBalanceAsOf` for an as-of
+  figure — each with correlated sub-queries over the whole ledger, with no index on
+  `count_id`, on a table rebuilt at every tab change. With the owner's 70 registered drugs
+  and a ledger full of imported WinRx fills that is ~140 full ledger scans to draw one page.
+  Batched into **`narcLatestCounts()`** and **`narcBalancesAsOf()`** — one query each, and
+  `narcotic_ledger` gained `idx_narc_led_countid` and `idx_narc_led_type`. The figures are
+  identical: all 182 of `narcotics.test.js`'s assertions pass unchanged against the batched
+  form, which is the proof. **No balance arithmetic moved** — `balances()` is still the only
+  place it lives (gotcha 19).
+- **The suggestion table is capped at 150 rows.** The McKesson catalogue can offer hundreds of
+  candidates and every row carries a `<select>`; building a thousand drop-downs is slow and
+  nobody reads them. It now states the **real** total ("412 candidates not yet in the
+  register — showing the first 150… press the button again for the remaining 262"), because a
+  silently truncated list is this project's recurring fault (1.4.10, 1.4.13, 1.4.16, 1.4.18).
+  Added drugs drop out of the suggestions, so pressing the button again brings the next page
+  and there is no paging state to keep. *Tick all* says how many it will tick.
+- **Tests — `node tests/db-save.test.js` (73 assertions)**, the real saver lifted out of
+  `db.js` by text and run against a fake IndexedDB whose transactions complete **on command**,
+  which is how an overlap can be caught at all: 500 writes → one export and one write, no two
+  saves concurrent, a write landing mid-save causing exactly one more, `flush()` resolving
+  only once everything is down, encryption applied, and the broken-store backoff. Plus the
+  real `saveNarcoticDrugs` adding 500 drugs to a real SQLite database in one save and matching
+  the single save byte for byte, `balances()` proved to ask a fixed number of queries for 500+
+  drugs, both indexes, and the screen's wiring. All **15 suites green**.
+- **Two of my own assertions were wrong rather than the code** — again. One searched the raw
+  source for `DB.saveNarcoticDrug(`, which appears in the *comment* saying never to loop over
+  it (the 2.1.23 trap, so the checks now strip comments first and keep a positive assertion so
+  the stripper cannot silently empty them); the other expected `flush()` to resolve while a
+  held transaction was still outstanding, when waiting for everything is the contract. Fifth
+  time in this project (1.4.16, 1.4.19, 2.1.19, 2.1.23) — **check a new test's expectation
+  before the implementation.**
+- **One stale comment corrected:** `run()` still said "Capture rowid BEFORE `_persist()` calls
+  `export()`". `_persist()` no longer exports at all; the rowid is captured because the saver
+  may now export at any time between the write and the caller reading the id.
+- **Nothing here has run on Windows.** The measurements are off this tree in node with the real
+  sql.js; the renderer's IndexedDB behaviour is reasoned from the API, not observed. **First
+  thing on the till:** Settings → Narcotic Inventory → Drug register → a suggestion button →
+  *Tick all* → *Add the ticked drugs*. It should finish in about a second and say how many went
+  in. Then open the Narcotic Inventory dashboard, which is the page that was slow for a second
+  reason.
+- **This tree still holds 2.1.23 and 2.1.24 uncommitted** (last tag is `v2.1.22`), so three
+  releases are stacked here. Each tag must name its own commit (gotcha 18, and the 1.4.20
+  lesson: an untagged release did not happen).
+- `?v=`: `version.js`(54), `db.js`(43), `narcotics.js`(3 util / 5 screen).
+
+### 2.1.24
+**Asked: "completely remove the WinRx Fax settings, not needed anymore — 'Inbound Fax' is not
+needed, standalone application made."** Done, in full. ⚠ `main.js` + `preload.js` changed →
+**REBUILD REQUIRED.**
+
+- **Deleted, not hidden.** The whole feature is out of the tree: the Settings page
+  (`_renderFax`, ~512 lines), its `SETTINGS_NAV` entry and ten `SETTINGS_SEARCH` entries, the
+  `case 'fax'` in `_renderTab`, both Save Folders rows (`#fd-fax-in`, `#fd-fax-winrx`), the
+  `SettingsHealth` check and its `SettingsLink` MAP row, `PharmacyDashboardAPI.getFaxInbox` /
+  `pushFax` / `_recordFaxPush` and their exports, the `fax_pushes` table with `addFaxPush` /
+  `getFaxPushes` / `getFaxPushIndex` / `clearFaxPushes`, three IPC handlers
+  (`list-fax-files`, `copy-fax-file`, `fax-schedule`) and their `preload.js` bridges, the
+  `FAX-INBOX` / `FAX-PUSH` / `FAX-SCHEDULE` regions of `main.js` including the PowerShell and VBS
+  writers and the `fax-sent.log` marker, both routes out of `SQL_ROUTES`, and
+  `tests/fax-inbox.test.js` (239 assertions). `main.js` 2888 → 2220 lines, `settings.js`
+  6108 → 5573, `db.js` 1756 → 1698.
+- **THE ONE THING THAT HAD TO SURVIVE, and the reason this was not a blind delete:
+  `_tableColumns` / `_isWritableText` are SHARED.** 2.1.15 lifted them out of the fax writer so
+  `/saveDocument` could use the same rule, and they were still sitting inside the `FAX-INBOX`
+  region — deleting the region wholesale would have taken the only thing standing between a POS
+  document row and `InvalidCastException: 'DBNull' to 'String'` killing a WinRx screen on load
+  (gotcha 17, and what 2.1.10 actually did to WinMail). Both were kept, moved out of the dead
+  region, and their comments rewritten to name their one remaining caller.
+  `tests/winrx-schema.test.js` lifts `_isWritableText` out of `main.js` by text, between two
+  anchors — the second anchor was `/* Returns { table, cols, candidates }`, a deleted fax
+  function — so the cut anchor moved with it. Those 122 assertions still pass against the real
+  rule rather than a copy, which is the whole point of lifting it.
+- **`fax_pushes` is no longer CREATEd, and is NOT dropped.** An install that has the table keeps
+  it, with its rows: it is the owner's record of which arriving fax went across, nothing queries
+  it any more, and a `DROP TABLE` to tidy up would destroy a record to no benefit. New installs
+  simply never get it. The five `fax_*` Config keys are left in the encrypted store for the same
+  reason — unread, harmless, and cheaper than a migration.
+- **A stale deep link lands somewhere sensible.** `render(params)` already falls back to Overview
+  when `_settingsPage(tab)` finds nothing, so an old `{ tab: 'fax' }` link opens Settings rather
+  than throwing — no alias needed in `SETTINGS_TAB_ALIASES`.
+- **What was deliberately KEPT, because it is not this feature.** The pharmacy's own fax NUMBER
+  (Business Details `#ph-fax`, `pharmacy_fax` from WinRx's store record, the README contact row);
+  the EOD checklist item *"Receipt printer / fax online"*, which is about the physical machine;
+  and `docs/data-mapping-reference.md` / `docs/winrx-schema.md`, which record what WinRx's tables
+  actually hold — the ERX finding in particular is there so nobody rebuilds a writer for it.
+- **Documentation taken down in the same release, not nineteen later.** README **§13 "Inbound
+  Faxes → WinRx"** — written only last release, in 2.1.22 — is deleted and §§14–20 renumber to
+  13–19; TOC, anchors and every in-prose "see section N" checked (they point at 6, 11, 13 and
+  the two Reports rows at 9 and 11, and only the Google one at 14 moved). Both Save Folders rows
+  and both cheat-sheet rows are gone, and the §1 integrations line no longer claims the POS
+  copies faxes into WinMail. `docs/website-pharmacy-pos-page.md` loses its feature card, its
+  integration row, its privacy bullet and its limitation, and the "nothing is written back" note
+  now names one writer instead of two.
+- **Gotcha 17 rewritten.** It was mostly a fax document; it is now about writing into any WinRx
+  table, keeps the never-write-NULL rule, the ERX finding, the admin-login correction and the
+  `/save-pdf-file` warning, and says plainly that the fax feature was deleted here and should not
+  be rebuilt from the notes that are left.
+- **Verified:** `node --check` on all five edited JS files, and the whole suite — 14 suites,
+  all green (fax-inbox's 239 went with the feature). Nothing here has run on Windows; the risk
+  is a dangling reference, and a grep for all eleven removed symbols across `js/`, `index.html`
+  and `electron-app/` comes back empty.
+- `?v=`: `version.js`(53), `db.js`(42), `pharmacy-dashboard.js`(33), `settings-health.js`(11),
+  `settings.js`(86).
+
+### 2.1.23
+**Asked, after tracing what happened to Pointy: "can we add an option in POS?" and "how would it
+communicate with google merchant center?"** No `main.js`/`preload.js` change, but rebuild so
+`resources/app/` keeps up.
+
+- **Pointy is not gone, it was absorbed.** Google bought it in 2020; its help pages now say *"This
+  service was called Pointy before, and it's now fully integrated into Google. The Pointy app is now
+  the Local Inventory app."* The Pointy box is the *product reader*. We cannot build "a Local
+  Inventory app" — that is Google's, shipped to listed partners (Shopify, Epicor, Locally,
+  TakuLabs, dbaPlatform…). What this release builds is the **data provider** half.
+- **The route decision is the whole design, and gotcha 20 records it.** The ordinary Merchant Center
+  product feed needs an image for every product and is therefore closed to a wholesaler catalogue
+  that has none. The **Point of sale sources** route needs no image, title or description — Google
+  matches on GTIN — and its seven required fields are all things the POS already holds. One open
+  question remains and it is not a coding one: **Google documents that route for POS vendors acting
+  for retailers and never says a single shop may submit its own data.** The page says so plainly,
+  rather than implying it works.
+- **New `js/utils/google-feed.js` — THE one place a feed row is built** (the gotcha 12 / 19 habit).
+  It reuses `DB.effectivePrice`, so the price Google is told can never drift from the price the till
+  charges; the test asserts that function is called exactly once in the file and that
+  `regular_unit_price` appears nowhere in the code.
+- **Opt-in per category, empty by default.** Settings → Products & Checkout → **Google Local
+  Listings** (Admin, desktop) ticks categories from `DB.getCategoryCounts()`. An opt-out list would
+  have published a new McKesson category the day it landed in the catalogue — with Google's
+  healthcare rules written around accredited *online* pharmacies, that is not a default anyone
+  should inherit. BTC, narcotic, controlled and discontinued rows are refused **on top of** the
+  opt-in, through `WebcatParser.isNarcotic` rather than a second copy of the letter test (gotcha 13).
+- **Nothing unknown is published as a fact.** A product reaches the file only with a barcode, a
+  price and a stock figure; anything missing one is skipped **and counted by reason**, printed on
+  the page ("3 no barcode · 11 stock not tracked"). `qty_on_hand` of `null` is *unknown*, which is
+  deliberately not `out_of_stock` — Google requires availability to match the shelf, and a wrong
+  "in stock" sends a customer across town.
+- **The timestamp is local with a UTC offset, built from local parts.** `toISOString()` would stamp
+  an evening run with tomorrow's date — exactly the bug that filed every post-5 PM closing sign-off
+  under the next day until 1.4.7. A test pins the format, the local date, and the absence of `Z`.
+- **Wired the house way** (gotcha 11): `SETTINGS_NAV` + five `SETTINGS_SEARCH` entries + the
+  `_renderTab` switch; the folder is a **Save Folders** row (`#fd-google`), not an input on the
+  feature page, with the page showing it read-only and linking across; `SettingsHealth` reports a
+  half-configured feed but says **nothing at all** until the pharmacy starts setting it up, the same
+  rule as the fax check; `'Settings → Google Local Listings'` added to `SettingsLink`'s `MAP`.
+  `Config.setMany` for the five keys, not five racing writes (gotcha 4).
+- **Daily rebuild** rides on `scheduler.js`'s existing 60 s check with a `google_last_feed` guard,
+  the same shape as the nightly backup. A failed run is deliberately **not** marked done, so it
+  retries tomorrow instead of silently skipping a day.
+- **The POS writes the files; it does not upload them.** `pos_inventory.txt` and `pos_store.txt`,
+  stable names so an upload always replaces the last. Delivery is SFTP or Google Cloud Storage from
+  Merchant Center's own tab — a Node dependency plus an IPC in `main.js`, so it is deliberately not
+  in this release. The page says this on screen rather than leaving the owner to discover it.
+- **Tests — `node tests/google-feed.test.js` (105 assertions)**, the real `DB.effectivePrice` and the
+  real `WebcatParser.isNarcotic` lifted out and injected, so the feed is proved to use *those* rules
+  and not copies. Covers every required column, the price order and that cost is never one, the four
+  exclusions, all the availability thresholds including unknown, the barcode fallbacks and the
+  all-zero UPC, id collision across the two tables, the timestamp, the opt-in refusals, paging past
+  250 rows, tab and newline injection into a TSV, and the wiring in all five files. All 15 suites
+  green.
+- **Two of my own assertions were wrong, not the code** — they searched the raw source for
+  `toISOString` and `regular_unit_price`, which appear in the *comments* saying never to use them.
+  Fourth time in this project that a new test's expectation needed checking before the
+  implementation (1.4.16, 1.4.19, 2.1.19). The checks now strip comments first, and a positive
+  assertion on the same stripped text stops the stripper itself silently emptying them.
+- **README §14 written in the same release**, not nineteen later: what it publishes, what it never
+  publishes, both prerequisites, how the file reaches Google, the unconfirmed-provider caution, and
+  a six-row fault table. §§14–19 renumbered to 15–20 — the four in-prose "see section N" references
+  point at 6, 9, 11 and 13, so none of them moved. Save Folders and the cheat-sheet gained rows.
+- **Nothing here has run on Windows, and no file has ever been accepted by Google.** The feed's
+  shape comes from Google's published specs, not from an upload that worked. **First things on the
+  till:** tick one small category, press *Build the feed now*, open `pos_inventory.txt` in Notepad
+  and check a row against the spec; then ask Merchant Center support whether a single shop may use
+  Point of sale sources for itself before relying on any of it.
+- `?v=`: `version.js`(52), `settings-health.js`(10), `settings.js`(85), `scheduler.js`(4);
+  new `google-feed.js`(1).
+
+### 2.1.22
 **Asked, after a walk-through of how the inbound fax flow is built: write the README section it
 never had, and drop the two dead columns from *Pushed into WinRx*.**
 No `main.js`/`preload.js` change, but rebuild so `resources/app/` keeps up.

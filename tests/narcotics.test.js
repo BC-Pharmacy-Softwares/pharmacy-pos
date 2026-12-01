@@ -103,7 +103,8 @@ const section = t => console.log(`\n── ${t}`);
       findNarcoticDrugByDin, findNarcoticDrugByProduct, addNarcoticEntry, addNarcoticEntries,
       narcEntryExists, narcExistingRefs, narcLedger, narcEntry, voidNarcoticEntry,
       narcBalanceRows, narcBalanceAsOf, narcCounts, narcCatalogueCandidates,
-      narcResetBook, normDin: _normDin, NARC_IN, NARC_OUT };`
+      narcResetBook, saveNarcoticDrugs, narcLatestCounts, narcBalancesAsOf,
+      normDin: _normDin, NARC_IN, NARC_OUT };`
   )(db, all, get, run, () => lastRowid, () => {}, () => NOW,
     (fn) => { db.run('BEGIN'); try { const o = fn(); db.run('COMMIT'); return o; }
               catch (e) { try { db.run('ROLLBACK'); } catch (_) {} throw e; } });

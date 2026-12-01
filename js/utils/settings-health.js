@@ -21,6 +21,7 @@ const SettingsHealth = (() => {
     { key: 'btc_records_folder',   field: '#fd-btc',    name: 'BTC records folder' },
     { key: 'auto_backup_folder',   field: '#fd-backup', name: 'Nightly backup folder' },
     { key: 'winrx_pdf_folder',     field: '#fd-doc-pdf', name: 'PDF Receipt folder' },
+    { key: 'google_feed_folder',   field: '#fd-google', name: 'Google feed folder' },
   ];
 
   /* Ask the desktop app whether a folder exists and can be written to.
@@ -96,12 +97,6 @@ const SettingsHealth = (() => {
     if (!c.btc_records_folder)   add('folders', 'warn',  'BTC sale records are not being saved as PDFs.', '#fd-btc');
     if (!c.winrx_pdf_folder)     add('folders', 'setup', 'PDF Receipt folder is not set — receipts are not attached to the patient in WinRx.', '#fd-doc-pdf');
 
-    // Faxes: only worth mentioning once the pharmacy has pointed the POS at
-    // its incoming folder. 'setup', not 'warn' — pushing faxes is optional and
-    // a badge that is always lit gets ignored.
-    if (c.fax_in_folder && !c.winrx_fax_folder)
-      add('folders', 'setup', 'Incoming faxes are listed but not pushed into WinRx — no WinRx fax folder set.', '#fd-fax-winrx');
-
     /* Narcotic count book (2.1.3). An empty register is 'setup' — a pharmacy
        not using the feature must not light the POS badge for ever (gotcha 11).
        Once drugs ARE registered, each of these is the book quietly disagreeing
@@ -137,6 +132,24 @@ const SettingsHealth = (() => {
       }
     } catch (_) { /* a check must never break the Settings page */ }
 
+    /* Google Local Listings. Reported only once the pharmacy has started
+       setting it up. A shop that never touches
+       this must not carry a badge for it for ever (gotcha 11). Each of these
+       is the feature switched on and silently publishing nothing, which is
+       exactly what 'warn' is for. */
+    if (c.google_merchant_id || c.google_feed_enabled === 'true') {
+      let gCats = [];
+      try { gCats = JSON.parse(c.google_feed_categories || '[]'); } catch (_) {}
+      if (!c.google_merchant_id)
+        add('google', 'warn', 'Google Local Listings has no Merchant Center ID — nothing can be published.', '#gf-merchant');
+      if (!c.google_store_code)
+        add('google', 'warn', 'Google Local Listings has no store code — Google cannot tell which shop the stock is in.', '#gf-store');
+      if (!gCats.length)
+        add('google', 'warn', 'No product categories are ticked for Google — the feed would be empty.', '#gf-cats');
+      if (c.google_feed_enabled === 'true' && !c.google_feed_folder)
+        add('folders', 'warn', 'The daily Google feed is on but has no folder to write to.', '#fd-google');
+    }
+
     if (c.auto_backup_enabled !== 'true') add('backup', 'warn', 'Nightly backup is off.', '#auto-backup-enabled');
     else if (!c.auto_backup_folder)       add('folders', 'warn', 'Nightly backup is on but has no folder to save to.', '#fd-backup');
 
@@ -169,11 +182,11 @@ const SettingsLink = (() => {
     ['Settings → Folders & Backup → Save Folders',               'folders',      ''],
     ['Settings → WinRx & McKesson → McKesson Login',             'mckesson',     '#mk-user'],
     ['Settings → WinRx & McKesson → WinRx Connection',           'sql',          '#sql-server'],
-    ['Settings → WinRx & McKesson → WinRx Inbound Fax',           'fax',          '#fax-table'],
     ['Settings → Folders & Backup',                              'folders',      ''],
     ['Settings → Email & Reports',                               'emailreports', '#er-service'],
     ['Settings → Card Terminal',                                 'clover',       '#term-type'],
     ['Settings → Narcotic Inventory',                            'narcotics',    '#nx-open'],
+    ['Settings → Google Local Listings',                         'google',       '#gf-merchant'],
   ];
   const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
   const canOpen = () => typeof Auth !== 'undefined' && Auth.isManager();   // cashiers can't open Settings

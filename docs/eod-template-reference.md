@@ -1,7 +1,7 @@
 # End of Day Sign-Off — Regulatory Reference (BC / PODSA)
 
 > Source of truth for the EOD checklist in `js/utils/checklists.js`.
-> Provided by the pharmacy owner (Pill4Me). Mirrors the required PODSA sections.
+> Provided by the pharmacy owner. Mirrors the required PODSA sections.
 > **Do not drop fields without confirming with the pharmacist** — these are compliance items.
 
 ## Header

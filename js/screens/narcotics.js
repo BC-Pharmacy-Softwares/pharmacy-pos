@@ -913,16 +913,29 @@ class NarcoticsScreen {
     });
   }
 
-  _drawSuggestions(box, list, note) {
-    if (!list.length) {
+  _drawSuggestions(box, all, note) {
+    if (!all.length) {
       box.innerHTML = `<div style="background:var(--surface2);border:1px solid var(--border);
         border-radius:var(--radius);padding:12px 14px;font-size:13px;color:var(--text-muted);">
         Nothing to suggest — everything found is already in the register.</div>`;
       return;
     }
+    /* The McKesson catalogue can offer hundreds of candidates at once, and each
+       row carries a <select>. Draw a page of them: a table of a thousand
+       drop-downs is slow to build and nobody reads it anyway. Added drugs drop
+       out of the suggestions, so pressing the button again brings the next
+       page — no paging state to keep. */
+    const CAP  = 150;
+    const list = all.slice(0, CAP);
+    const more = all.length - list.length;
     box.innerHTML = `
       <div style="background:var(--surface2);border:1px solid var(--border);border-radius:var(--radius);padding:14px;">
         <div style="font-size:12px;color:var(--text-muted);margin-bottom:10px;line-height:1.55;">${note}</div>
+        <div style="font-size:12px;margin-bottom:8px;">
+          <strong>${all.length} candidate${all.length === 1 ? '' : 's'}</strong> not yet in the register${
+            more > 0 ? ` — showing the first ${list.length}. Add the ones you want, then press the
+              suggestion button again for the remaining ${more}.` : '.'}
+        </div>
         <div style="max-height:320px;overflow:auto;">
         <table class="table" style="width:100%;font-size:12px;">
           <thead><tr><th style="width:28px;"></th><th>Drug</th><th>DIN</th><th>Why</th>
@@ -942,7 +955,7 @@ class NarcoticsScreen {
         </div>
         <div style="margin-top:10px;display:flex;gap:8px;align-items:center;">
           <button class="btn btn-sm btn-primary" id="nr-sug-add">Add the ticked drugs</button>
-          <button class="btn btn-sm btn-outline" id="nr-sug-all">Tick all</button>
+          <button class="btn btn-sm btn-outline" id="nr-sug-all">Tick all ${list.length} shown</button>
           <span id="nr-sug-status" style="font-size:12px;"></span>
         </div>
       </div>`;
@@ -950,29 +963,51 @@ class NarcoticsScreen {
     box.querySelector('#nr-sug-all').addEventListener('click', () =>
       box.querySelectorAll('[data-sug]').forEach(cb => { cb.checked = true; }));
 
-    box.querySelector('#nr-sug-add').addEventListener('click', () => {
-      let n = 0;
-      box.querySelectorAll('[data-sug]:checked').forEach(cb => {
+    const addBtn = box.querySelector('#nr-sug-add');
+    addBtn.addEventListener('click', () => {
+      const status = box.querySelector('#nr-sug-status');
+      /* ONE call, so the database is written once however many are ticked.
+         A loop of DB.saveNarcoticDrug() rewrote and re-encrypted the whole
+         database per drug — ticking a full narcotic list is what hung the app
+         for half an hour and left it unable to take a scan (see _persist()
+         in db.js). */
+      const picked = [...box.querySelectorAll('[data-sug]:checked')].map(cb => {
         const i = parseInt(cb.dataset.sug, 10);
         const s = list[i];
-        const cls = box.querySelector(`[data-sugclass="${i}"]`).value;
-        try {
-          DB.saveNarcoticDrug({
-            din: s.din, drug_name: s.drug_name, form: s.form || null,
-            pack_size: s.pack_size || null, drug_class: cls,
-            product_id: s.product_id || null,
-            custom_product_id: s.custom_product_id || null,
-            mckesson_item_no: s.mckesson_item_no || null,
-            source: s.source || 'manual',
-            notes: s.why ? `Added from a suggestion — ${s.why}` : null,
-          });
-          n++;
-        } catch (e) { console.warn('register add failed:', e.message); }
+        return {
+          din: s.din, drug_name: s.drug_name, form: s.form || null,
+          pack_size: s.pack_size || null,
+          drug_class: box.querySelector(`[data-sugclass="${i}"]`).value,
+          product_id: s.product_id || null,
+          custom_product_id: s.custom_product_id || null,
+          mckesson_item_no: s.mckesson_item_no || null,
+          source: s.source || 'manual',
+          notes: s.why ? `Added from a suggestion — ${s.why}` : null,
+        };
       });
-      Audit.log('NARC_REGISTER', `Added ${n} drug(s) to the narcotic register`);
-      box.querySelector('#nr-sug-status').innerHTML =
-        `<span style="color:var(--success);">✓ Added ${n}.</span>`;
-      setTimeout(() => this._renderTab(), 500);
+      if (!picked.length) {
+        status.innerHTML = '<span style="color:var(--text-muted);">Tick the drugs to add first.</span>';
+        return;
+      }
+      addBtn.disabled = true;
+      status.innerHTML = `<span style="color:var(--text-muted);">Adding ${picked.length}…</span>`;
+      let res;
+      try {
+        res = DB.saveNarcoticDrugs(picked);
+      } catch (e) {
+        addBtn.disabled = false;
+        status.innerHTML = `<span style="color:var(--danger);">Nothing was added — ${_narcEsc(e.message)}</span>`;
+        return;
+      }
+      Audit.log('NARC_REGISTER', `Added ${res.added} drug(s) to the narcotic register`);
+      // Say what did NOT go in as well as what did; a count on its own hides a
+      // row the database refused.
+      status.innerHTML = `<span style="color:var(--success);">✓ Added ${res.added}.</span>` +
+        (res.failed.length
+          ? ` <span style="color:var(--danger);">${res.failed.length} could not be added
+              (${_narcEsc(res.failed[0].reason)}).</span>`
+          : '');
+      setTimeout(() => this._renderTab(), 600);
     });
   }
 

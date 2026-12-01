@@ -10,6 +10,7 @@ const DB = (() => {
   let _db      = null;
   let _SQL     = null;
   let _lastRowid = 0;
+  let _unloadHooked = false;
 
   /* ---- Persistence via IndexedDB ---- */
   function _openIDB() {
@@ -75,23 +76,111 @@ const DB = (() => {
   }
 
   async function _saveToIDB(data) {
-    try {
-      // Encrypt at rest when the config key is available (it always is after
-      // app startup unlock). Fall back to plaintext only if not yet unlocked.
-      let toStore = data;
-      if (Config.isUnlocked()) {
-        toStore = await Config.encryptBytes(data);
-      }
-      const idb   = await _openIDB();
-      const tx    = idb.transaction(DB_IDB_STORE, 'readwrite');
-      const store = tx.objectStore(DB_IDB_STORE);
-      store.put(toStore, DB_IDB_KEY);
-    } catch(e) { console.error('IDB save error', e); }
+    // Encrypt at rest when the config key is available (it always is after
+    // app startup unlock). Fall back to plaintext only if not yet unlocked.
+    let toStore = data;
+    if (Config.isUnlocked()) {
+      toStore = await Config.encryptBytes(data);
+    }
+    const idb   = await _openIDB();
+    // WAIT for the transaction to finish. Returning as soon as put() is queued
+    // let the next save start while this one was still writing, which is how
+    // a run of writes came to hold a dozen copies of the whole database at
+    // once. One save completes before the next begins.
+    return new Promise((resolve, reject) => {
+      const tx = idb.transaction(DB_IDB_STORE, 'readwrite');
+      tx.oncomplete = () => resolve();
+      tx.onerror    = () => reject(tx.error);
+      tx.onabort    = () => reject(tx.error || new Error('IDB transaction aborted'));
+      tx.objectStore(DB_IDB_STORE).put(toStore, DB_IDB_KEY);
+    });
   }
 
+  /* ---- Saving: ONE save at a time, coalescing a burst of writes ----------
+     THE WHOLE DATABASE IS REWRITTEN BY EVERY SAVE. _db.export() copies the
+     entire SQLite file (a pharmacy with the McKesson catalogue and a year of
+     audit rows is well over 10 MB), then it is AES-encrypted and written to
+     IndexedDB as one blob.
+
+     So a save must never be done per INSERT. Until 2.1.25 _persist() did
+     exactly that, synchronously, and fired the encrypt + write off unawaited:
+     adding a few hundred drugs to the narcotic register in one loop exported
+     the database a few hundred times on the UI thread and queued a few
+     hundred whole-database writes behind each other. That is gigabytes of
+     buffers held at once — the renderer spent half an hour thrashing and then
+     answered nothing, no scan and no keypress. Reproduced off this tree: 70
+     writes against a 13.5 MB database queued 0.9 GB and held ~1.8 GB; at 500
+     writes the process was killed by the OS.
+
+     Now a write only marks the database dirty. A single saver runs shortly
+     after the burst stops, exports ONCE, and the next save cannot start until
+     this one has finished writing. A loop of 500 inserts costs one save.
+
+     Durability is unchanged in kind — the old code never awaited its write
+     either, so a kill straight after a sale always risked it. The window is
+     now a fraction of a second longer, and flush() closes it where a caller
+     wants to be sure.                                                        */
+  const SAVE_COALESCE_MS = 250;
+  const SAVE_RETRY_MS    = 3000;   // after a failed write, don't hammer it
+  let _saveTimer    = null;   // burst still arriving
+  let _saveInFlight = false;  // an export/encrypt/write is running right now
+  let _dirty        = false;  // writes have happened since that save started
+  let _saveWaiters  = [];     // flush() callers
+
   function _persist() {
-    const data = _db.export();
-    _saveToIDB(data); // fire-and-forget (async encrypt + write)
+    _dirty = true;
+    if (_saveTimer || _saveInFlight) return;  // already covered
+    _saveTimer = setTimeout(_runSave, SAVE_COALESCE_MS);
+  }
+
+  async function _runSave() {
+    _saveTimer = null;
+    if (_saveInFlight) return;                 // the running save will re-run
+    if (!_dirty || !_db) { _wake(); return; }
+    _saveInFlight = true;
+    _dirty = false;
+    let failed = false;
+    try {
+      await _saveToIDB(_db.export());         // one export per save
+    } catch (e) {
+      console.error('DB save failed; it will be retried', e);
+      _dirty = true;                          // don't lose it silently
+      failed = true;
+    }
+    _saveInFlight = false;
+
+    if (failed) {
+      /* Back off, and release flush() rather than retrying from it. A broken
+         IndexedDB (quota, a corrupt store) would otherwise be retried in a
+         tight loop by a waiting flush() — a spinning renderer, which is the
+         fault this whole saver exists to stop. */
+      _wake();
+      _saveTimer = setTimeout(_runSave, SAVE_RETRY_MS);
+      return;
+    }
+    if (_dirty) {
+      // More writes landed while we were saving. Go again — straight away if
+      // somebody is waiting on flush(), otherwise let the burst settle.
+      if (_saveWaiters.length) _runSave();
+      else _saveTimer = setTimeout(_runSave, SAVE_COALESCE_MS);
+    } else {
+      _wake();
+    }
+  }
+
+  function _wake() {
+    const w = _saveWaiters;
+    _saveWaiters = [];
+    w.forEach(fn => { try { fn(); } catch(_) {} });
+  }
+
+  /* Await the database being on disk. For a caller that must not lose the
+     write it just made (a completed sale, a signed narcotic entry) or before
+     the window goes away. */
+  function flush() {
+    if (!_dirty && !_saveInFlight) return Promise.resolve();
+    if (_saveTimer) { clearTimeout(_saveTimer); _saveTimer = null; }
+    return new Promise(resolve => { _saveWaiters.push(resolve); _runSave(); });
   }
 
   /* ---- Schema ---- */
@@ -395,22 +484,6 @@ const DB = (() => {
        is SUM(qty) over non-voided entries and is computed in exactly ONE place,
        Narcotics.balances() — same rule as AR (gotcha 12), which went wrong
        precisely because two places calculated it.                            */
-    /* Faxes this POS has pushed into WinRx's fax inbox. The POS is the only
-       record of WHICH arriving fax was filed and for whom: WinRx's own row
-       knows the file it ended up with, not the file it came from, so without
-       this a second pickup of the same fax looks identical to the first. */
-    _db.run(`CREATE TABLE IF NOT EXISTS fax_pushes (
-      push_id       INTEGER PRIMARY KEY AUTOINCREMENT,
-      source_name   TEXT NOT NULL,       -- the file as it arrived, e.g. fax_00123.pdf
-      source_path   TEXT,
-      stored_name   TEXT,                -- what was written into WinRx's fax folder
-      winrx_table   TEXT,
-      phn           TEXT,
-      patient_label TEXT,
-      staff_name    TEXT,
-      pushed_at     DATETIME NOT NULL
-    )`);
-    _db.run('CREATE INDEX IF NOT EXISTS idx_fax_pushes_src ON fax_pushes(source_name)');
 
     _db.run(`CREATE TABLE IF NOT EXISTS narcotic_drugs (
       nd_id            INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -467,22 +540,42 @@ const DB = (() => {
     _db.run(`CREATE INDEX IF NOT EXISTS idx_narc_led_date ON narcotic_ledger(entry_date)`);
     _db.run(`CREATE INDEX IF NOT EXISTS idx_narc_led_dedup ON narcotic_ledger(source, source_ref, entry_type)`);
     _db.run(`CREATE INDEX IF NOT EXISTS idx_narc_drugs_din ON narcotic_drugs(din)`);
+    // narcCounts() and narcLatestCounts() look a count's settling adjustment up
+    // by count_id, and pick the newest count per drug. Without these two the
+    // ledger was scanned end to end for each, once per drug.
+    _db.run(`CREATE INDEX IF NOT EXISTS idx_narc_led_countid ON narcotic_ledger(count_id)`);
+    _db.run(`CREATE INDEX IF NOT EXISTS idx_narc_led_type ON narcotic_ledger(entry_type, nd_id)`);
     [
       "ALTER TABLE narcotic_drugs ADD COLUMN count_every_days INTEGER",
       "ALTER TABLE narcotic_drugs ADD COLUMN custom_product_id INTEGER",
     ].forEach(sql => { try { _db.run(sql); } catch(_) {} });
 
     _persist();
+
+    /* The saver coalesces a burst, so a close could land inside the window.
+       Best effort — beforeunload cannot await a promise, but asking for the
+       save here means it is already running by the time the window goes. */
+    if (!_unloadHooked && typeof window !== 'undefined') {
+      _unloadHooked = true;
+      const save = () => { try { flush(); } catch(_) {} };
+      window.addEventListener('beforeunload', save);
+      window.addEventListener('pagehide', save);
+      document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'hidden') save();
+      });
+    }
     return _db;
   }
 
   /* ---- Helpers ---- */
   function run(sql, params = []) {
     _db.run(sql, params);
-    // Capture rowid BEFORE _persist() calls export(), which resets last_insert_rowid()
+    // Capture the rowid straight away: export() resets last_insert_rowid(), and
+    // the saver exports on its own schedule now, so it could land between this
+    // write and the caller reading the id.
     const res = _db.exec('SELECT last_insert_rowid()');
     _lastRowid = res[0]?.values[0]?.[0] || 0;
-    _persist();
+    _persist();   // marks dirty; the coalescing saver does the rest
   }
 
   function all(sql, params = []) {
@@ -695,47 +788,6 @@ const DB = (() => {
     return d || null;
   }
 
-  /* ── Faxes pushed into WinRx ──────────────────────────────────────────── */
-  function addFaxPush(rec = {}) {
-    run(`INSERT INTO fax_pushes
-           (source_name, source_path, stored_name, winrx_table, phn, patient_label, staff_name, pushed_at)
-         VALUES (?,?,?,?,?,?,?,?)`,
-      [String(rec.source_name || ''), rec.source_path || null, rec.stored_name || null,
-       rec.winrx_table || null, rec.phn || null, rec.patient_label || null,
-       rec.staff_name || null, rec.pushed_at || localISOStr()]);
-    return lastInsertId();
-  }
-
-  /* Newest first. One row per push, so a fax pushed twice shows twice —
-     that is the point: it is how a double-filing is noticed. */
-  /* Clear the local "pushed into WinRx" log. This is the POS's own convenience
-     record of which ARRIVING file went where — WinRx keeps its own row either
-     way, and no regulatory record lives here — so it can be emptied. What is
-     lost is the ✓/×2 "already pushed" marker on the waiting list, which is the
-     only thing stopping the same fax being filed twice by accident, so the
-     caller confirms first. Returns how many rows went. */
-  function clearFaxPushes() {
-    const n = (get('SELECT COUNT(*) AS n FROM fax_pushes') || {}).n || 0;
-    run('DELETE FROM fax_pushes');
-    return n;
-  }
-
-  function getFaxPushes({ limit = 200 } = {}) {
-    const n = Math.min(Math.max(parseInt(limit, 10) || 200, 1), 1000);
-    return all(`SELECT * FROM fax_pushes ORDER BY push_id DESC LIMIT ${n}`);
-  }
-
-  /* source_name → { count, last } for marking up a folder listing. */
-  function getFaxPushIndex() {
-    const out = {};
-    for (const r of all('SELECT * FROM fax_pushes ORDER BY push_id ASC')) {
-      const k = String(r.source_name || '');
-      if (!out[k]) out[k] = { count: 0, last: null };
-      out[k].count++;
-      out[k].last = r;
-    }
-    return out;
-  }
 
   function narcDrugs({ activeOnly = true, search = '', drugClass = '' } = {}) {
     const where = [], params = [];
@@ -786,7 +838,7 @@ const DB = (() => {
 
   /* The register is metadata, so it IS editable — unlike the ledger. Editing a
      drug's name or pack size never changes a recorded movement. */
-  function saveNarcoticDrug(d) {
+  function _narcDrugRow(d) {
     const v = {
       din: _normDin(d.din), drug_name: d.drug_name, strength: d.strength || null,
       form: d.form || null,
@@ -800,6 +852,11 @@ const DB = (() => {
       source: d.source || 'manual', notes: d.notes || null,
     };
     if (!v.drug_name) throw new Error('A drug name is required.');
+    return v;
+  }
+
+  function saveNarcoticDrug(d) {
+    const v = _narcDrugRow(d);
     if (d.nd_id) {
       run(`UPDATE narcotic_drugs SET ${NARC_DRUG_COLS.map(c => c + '=?').join(',')},
            updated_at=? WHERE nd_id=?`,
@@ -810,6 +867,32 @@ const DB = (() => {
          VALUES(${NARC_DRUG_COLS.map(() => '?').join(',')})`,
       NARC_DRUG_COLS.map(c => v[c]));
     return lastInsertId();
+  }
+
+  /* Add many register drugs at once — the register's "Add the ticked drugs".
+     One transaction and ONE save, for the reason written above _persist():
+     a loop of saveNarcoticDrug() used to rewrite the whole database per drug,
+     which is what wedged the app when a whole narcotic list was ticked.
+     Returns what went in and what did not, so the screen can say so rather
+     than reporting a count that quietly swallowed failures. */
+  function saveNarcoticDrugs(list) {
+    const rows = [], failed = [];
+    (list || []).forEach((d, i) => {
+      try { rows.push(_narcDrugRow(d)); }
+      catch (e) { failed.push({ index: i, drug_name: d && d.drug_name, reason: e.message }); }
+    });
+    if (!rows.length) { return { added: 0, failed }; }
+    let added = 0;
+    _inTransaction(() => {
+      const sql = `INSERT INTO narcotic_drugs(${NARC_DRUG_COLS.join(',')})
+                   VALUES(${NARC_DRUG_COLS.map(() => '?').join(',')})`;
+      for (const v of rows) {
+        try { _db.run(sql, NARC_DRUG_COLS.map(c => v[c])); added++; }
+        catch (e) { failed.push({ drug_name: v.drug_name, reason: e.message }); }
+      }
+    });
+    _persist();
+    return { added, failed };
   }
 
   function setNarcoticDrugActive(ndId, active) {
@@ -985,6 +1068,34 @@ const DB = (() => {
       FROM narcotic_ledger l JOIN narcotic_drugs d ON d.nd_id = l.nd_id
       WHERE ${where.join(' AND ')}
       ORDER BY l.entry_date DESC, l.entry_id DESC`, params);
+  }
+
+  /* The newest count per drug, for EVERY drug, in one query. balances() used to
+     call narcCounts() once per registered drug: 70 drugs meant 70 queries, each
+     running two correlated sub-queries over the whole ledger, and the dashboard
+     is re-rendered on every tab change. Same figures, one pass. */
+  function narcLatestCounts() {
+    const rows = all(`SELECT l.nd_id, l.entry_id, l.entry_date, l.counted_qty, l.expected_qty,
+        (SELECT COUNT(*) FROM narcotic_ledger a
+           WHERE a.count_id = l.entry_id AND a.voided = 0) AS settled_n
+      FROM narcotic_ledger l
+      WHERE l.entry_type = 'count' AND l.voided = 0
+        AND l.entry_id = (SELECT a.entry_id FROM narcotic_ledger a
+                          WHERE a.nd_id = l.nd_id AND a.entry_type = 'count' AND a.voided = 0
+                          ORDER BY a.entry_date DESC, a.entry_id DESC LIMIT 1)`);
+    const m = new Map();
+    rows.forEach(r => m.set(r.nd_id, r));
+    return m;
+  }
+
+  /* Book balance for every drug as it stood at the end of a day — the batched
+     form of narcBalanceAsOf, for the same reason as narcLatestCounts. */
+  function narcBalancesAsOf(asOf) {
+    const rows = all(`SELECT nd_id, COALESCE(SUM(qty),0) AS bal FROM narcotic_ledger
+      WHERE voided = 0 AND date(entry_date) <= date(?) GROUP BY nd_id`, [asOf]);
+    const m = new Map();
+    rows.forEach(r => m.set(r.nd_id, parseFloat(r.bal) || 0));
+    return m;
   }
 
   /* Catalogue + custom products that LOOK like a narcotic, for the register's
@@ -1719,17 +1830,18 @@ const DB = (() => {
   }
 
   return {
-    init, run, all, get, lastInsertId,
+    init, run, all, get, lastInsertId, flush,
     getStaffByPin, getAllStaff, getStaff, createStaff, updateStaff, updateStaffPin, deactivateStaff, reactivateStaff, hasAnyStaff,
     upsertPatient, getPatient, getPatientByPhn, searchPatients,
     createTransaction, updateTransactionStatus, getTransaction,
     getTransactionsForPatient, getTransactionsForDate, reverseTransaction, saveRphSignoff,
     addBtcLog, getBtcLog, getBtcLogAll, addBtcReceived, createRefundTransaction,
     // Narcotic & controlled inventory (2.1.3)
-    narcDrugs, narcDrug, saveNarcoticDrug, setNarcoticDrugActive,
+    narcDrugs, narcDrug, saveNarcoticDrug, saveNarcoticDrugs, setNarcoticDrugActive,
     findNarcoticDrugByDin, findNarcoticDrugByProduct,
     addNarcoticEntry, addNarcoticEntries, narcEntryExists, narcExistingRefs,
     narcLedger, narcEntry, voidNarcoticEntry, narcBalanceRows, narcBalanceAsOf, narcCounts,
+    narcLatestCounts, narcBalancesAsOf,
     narcCatalogueCandidates, narcResetBook,
     normDin: _normDin, NARC_IN, NARC_OUT,
     addShiftChecklist, getShiftChecklists, getShiftChecklistsAll, getShiftChecklist, setShiftChecklistPdf,
@@ -1747,7 +1859,6 @@ const DB = (() => {
     getArPosData, getTxnPaymentMix, getPatientsForAR, getArEntriesAll, addArEntry, getArEntries,
     getArManualPaid, getArEntryByReference, getArEntry, updateArEntry, deleteArEntry, getArWriteOffs,
     setPatientArAccount, getPatientByArAccount, getNextArAccountNo,
-    addFaxPush, getFaxPushes, getFaxPushIndex, clearFaxPushes,
     logEvent,
     openShift, closeShift, getActiveShift, getShiftHistory, getStaleShifts,
     recordCashMovement, getCashMovements, getShiftSummary,

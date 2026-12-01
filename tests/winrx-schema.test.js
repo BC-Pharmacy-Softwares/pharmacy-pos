@@ -411,8 +411,9 @@ console.log('\nmain.js wiring');
    WinRx's own screens are VB/WinForms and read columns with
    Conversions.ToString(), which throws 'DBNull' to 'String' on the first null
    and kills the screen before it paints. One partial POS row took WinMail's
-   Fax Inbox tab down in 2.1.10. /pushFax was fixed in 2.1.11; /saveDocument
-   inserts the same shape of partial row into DOCUMENTS and was not. */
+   Fax Inbox tab down in 2.1.10. The fax writer that did it was fixed in
+   2.1.11 and deleted in 2.1.24; /saveDocument inserts the same shape of
+   partial row into DOCUMENTS and keeps the rule. */
 console.log('\na document row leaves no text column NULL');
 {
   const route = mainSrc.slice(mainSrc.indexOf("expressApp.post('/saveDocument'"),
@@ -438,9 +439,9 @@ console.log('\na document row leaves no text column NULL');
 
   // The rule itself, run against a document table rather than the fax one.
   const type = (name) => Object.assign((n) => `${name}(${n})`, { toString: () => name });
-  // The rule is shared with /pushFax — lifted from where it really lives.
+  // Lifted from where it really lives, so this tests main.js's rule, not a copy.
   const m = new Function('sqlPool', 'sql',
-    cut('  /* A column an empty string', '  /* Returns { table, cols, candidates }') +
+    cut('  /* A column an empty string', '  /* /save-pdf-file — write a base64 PDF') +
     '\nreturn { _isWritableText };'
   )(null, { VarChar: type('varchar') });
 

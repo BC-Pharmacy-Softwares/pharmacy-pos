@@ -5,7 +5,7 @@
 > the POS schema in `js/db.js`. **Documentation only — describes data, changes no code.**
 >
 > Two separate databases:
-> 1. **WinRx** — SQL Server `PILL4ME-PCY\SQLEXPRESS`, database **`winrxdata`** (the dispensing
+> 1. **WinRx** — SQL Server `<SERVER-PC>\SQLEXPRESS`, database **`winrxdata`** (the dispensing
 >    system; source of truth for prescriptions, fills, billing). Read-only from the app.
 > 2. **POS** — local SQLite (sql.js) persisted in IndexedDB, AES-encrypted at rest. Source of
 >    truth for **payments collected, AR adjustments, OTC sales, BTC log, checklists**.
@@ -62,8 +62,9 @@
 
 #### ERX — the real column list, read off this pharmacy's database (2026-11-29, v2.1.13)
 
-Read with Settings → WinRx & McKesson → WinRx Inbound Fax → *Check e-prescribing
-inbox (ERX)*. This is **this install's** actual schema, not third-party notes:
+Read off the live database with the `/schema-search?q=erx` route. (The Settings page
+that first printed this was deleted with the inbound-fax feature in 2.1.24.) This is
+**this install's** actual schema, not third-party notes:
 
 ```
 XNUM, XBR, XID, XSUPPLY, XPERIOD, XREFILLS, XQTY, XDRUG, XSIG, XDIN, XDEA,
