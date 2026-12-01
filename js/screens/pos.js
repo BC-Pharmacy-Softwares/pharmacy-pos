@@ -1271,6 +1271,18 @@ class POSScreen {
           });
         } catch (e) { console.warn('narcotic refund entry failed:', e.message); }
 
+        /* Money has left the till, so get the record down before the paperwork
+           — the same reason the sale path awaits this. Never throws, and false
+           means "being retried", not "lost", so the refund still completes and
+           still prints; the till is told. */
+        const refundOnDisk = await DB.flush();
+        if (!refundOnDisk) {
+          console.error(`refund #${refundTxnId} is recorded but not yet written to disk`);
+          this._setStatus('error',
+            `⚠ Refund #${refundTxnId} is recorded but could NOT be saved to disk yet — it is ` +
+            `being retried. Do not close the app until this clears.`);
+        }
+
         // ── Step 3: Print refund receipt ────────────────────────────────
         const refundTxn   = DB.getTransaction(refundTxnId);
         const refundedItems = DB.getItemsForTransaction(refundTxnId);
@@ -2578,12 +2590,31 @@ class POSScreen {
       this._saveBtcPdf(txnId).catch(e => console.warn('BTC PDF save failed:', e.message));
     }
 
+    /* The sale is now complete in memory. WAIT FOR IT TO BE ON DISK before
+       handing back, because everything after this point is paperwork: the
+       receipt prompt, the RPh sign-off, the BTC PDF. The saver coalesces a
+       burst by design (see _persist() in db.js), so without this the window
+       between taking the customer's money and the record being saved is a
+       couple of hundred milliseconds of somebody else's choosing. One sale is
+       one save, so the cost is a single write.
+
+       flush() never throws and never loses the write — false means the store
+       refused it and it is being retried, not that the sale is gone. So the
+       sale is still returned and still printed; the till is told instead. */
+    const onDisk = await DB.flush();
+    if (!onDisk) {
+      console.error(`sale #${txnId} is recorded but not yet written to disk`);
+      this._setStatus('error',
+        `⚠ Sale #${txnId} is recorded but could NOT be saved to disk yet — it is being ` +
+        `retried. Do not close the app until this clears.`);
+    }
+
     const txn      = DB.getTransaction(txnId);
     const items    = DB.getItemsForTransaction(txnId);
     const payments = DB.getPaymentsForTransaction(txnId);
     // Printing is decided by _offerPostSaleReceipt (Settings → Receipt Printer),
     // which every completion path calls. Don't print here as well.
-    return { txnId, txn, items, payments };
+    return { txnId, txn, items, payments, onDisk };
   }
 
   /* _saveTransaction (one payment, one method) was removed in 2.1.4. Nothing had

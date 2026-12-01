@@ -154,7 +154,7 @@ const DB = (() => {
          IndexedDB (quota, a corrupt store) would otherwise be retried in a
          tight loop by a waiting flush() — a spinning renderer, which is the
          fault this whole saver exists to stop. */
-      _wake();
+      _wake(false);
       _saveTimer = setTimeout(_runSave, SAVE_RETRY_MS);
       return;
     }
@@ -164,21 +164,29 @@ const DB = (() => {
       if (_saveWaiters.length) _runSave();
       else _saveTimer = setTimeout(_runSave, SAVE_COALESCE_MS);
     } else {
-      _wake();
+      _wake(true);
     }
   }
 
-  function _wake() {
+  function _wake(ok) {
     const w = _saveWaiters;
     _saveWaiters = [];
-    w.forEach(fn => { try { fn(); } catch(_) {} });
+    w.forEach(fn => { try { fn(ok); } catch(_) {} });
   }
 
-  /* Await the database being on disk. For a caller that must not lose the
-     write it just made (a completed sale, a signed narcotic entry) or before
-     the window goes away. */
+  /* Await the database being on disk, and SAY WHETHER IT GOT THERE: resolves
+     true once written, false if the last attempt failed (the data stays dirty
+     and is retried, so false means "not down yet", not "lost").
+
+     It never rejects. A caller is a money path — a completed sale, a refund —
+     and a throw there would turn a recorded sale into an error on the screen,
+     which is worse than the thing being guarded against. The boolean is what
+     the till reports.
+
+     For anyone who must not lose the write just made, and for the window
+     going away. */
   function flush() {
-    if (!_dirty && !_saveInFlight) return Promise.resolve();
+    if (!_dirty && !_saveInFlight) return Promise.resolve(true);
     if (_saveTimer) { clearTimeout(_saveTimer); _saveTimer = null; }
     return new Promise(resolve => { _saveWaiters.push(resolve); _runSave(); });
   }

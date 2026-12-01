@@ -162,11 +162,11 @@ const noComments = src => src
     const { api } = makeSaver(idb);
     api._persist();
     eq('not written yet', idb.writes.length, 0);
-    await api.flush();
+    eq('flush() says the data got there', await api.flush(), true);
     eq('written once flush resolves', idb.writes.length, 1);
     eq('and nothing is left dirty', api.dirty(), false);
-    await api.flush();
-    eq('flush with nothing to do resolves and writes nothing more', idb.writes.length, 1);
+    eq('flush with nothing to do resolves true', await api.flush(), true);
+    eq('and wrote nothing more', idb.writes.length, 1);
   }
   {
     const idb = makeIDB();
@@ -184,10 +184,14 @@ const noComments = src => src
     idb.fail = true;
     const { api, stats } = makeSaver(idb);
     api._persist();
-    let resolved = false;
-    const done = api.flush().then(() => { resolved = true; });
+    let resolved = false, said = null;
+    const done = api.flush().then(ok => { resolved = true; said = ok; },
+                                 () => { resolved = true; said = 'REJECTED'; });
     await Promise.race([done, new Promise(r => setTimeout(r, 300))]);
     check('flush() resolved rather than hanging on a broken store', resolved);
+    eq('and it reports FALSE rather than claiming the data is down', said, false);
+    check('it never rejects — a throw on a money path would be worse than the fault',
+      said !== 'REJECTED');
     const after = stats.exports;
     check('it tried once, it did not retry in a loop', after <= 2);
     eq('the write is still marked dirty, so it is not lost', api.dirty(), true);
@@ -401,6 +405,50 @@ const noComments = src => src
       /\$\{all\.length\} candidate/.test(draw));
     check('with how many are left to come', /remaining \$\{more\}/.test(draw));
   }
+
+  /* ── The money paths wait for the record ─────────────────────────────────── */
+  section('A completed sale and a refund wait for the record to be on disk');
+  {
+    const pos = fs.readFileSync(path.join(ROOT, 'js/screens/pos.js'), 'utf8');
+
+    const saveFrom = pos.indexOf('  async _saveTransactionMulti(paymentLines, totals) {');
+    const saveTo   = pos.indexOf("  /* _saveTransaction (one payment, one method) was removed in 2.1.4.");
+    check('the sale path was found', saveFrom > 0 && saveTo > saveFrom);
+    const sale = pos.slice(saveFrom, saveTo);
+    const saleCode = noComments(sale);
+    check('the stripper left the sale path behind', /DB\.createTransaction\(/.test(saleCode));
+    check('the sale awaits the flush', /await DB\.flush\(\)/.test(saleCode));
+    check('it waits AFTER the payments are written, not before',
+      saleCode.indexOf('DB.addPayment(') < saleCode.indexOf('await DB.flush()'));
+    check('and before the record is read back for the receipt',
+      saleCode.indexOf('await DB.flush()') < saleCode.indexOf('DB.getTransaction(txnId)'));
+    check('a refused write is reported to the till', /_setStatus\('error'/.test(saleCode));
+    check('but the sale is still returned, not thrown away',
+      /return \{ txnId, txn, items, payments, onDisk \}/.test(saleCode));
+    check('the sale path never throws on a failed save', !/throw/.test(saleCode));
+
+    const refFrom = pos.indexOf('        const refundTxnId = DB.createRefundTransaction(');
+    const refTo   = pos.indexOf('        // ── Step 3: Print refund receipt');
+    check('the refund path was found', refFrom > 0 && refTo > refFrom);
+    const refund = noComments(pos.slice(refFrom, refTo));
+    check('the refund waits for its record too', /await DB\.flush\(\)/.test(refund));
+    check('after the narcotic entry, before the receipt',
+      refund.indexOf('Narcotics.recordRefund') < refund.indexOf('await DB.flush()'));
+    check('and it reports a refused write', /_setStatus\('error'/.test(refund));
+
+    // The caller must be able to await it — an added await inside an async
+    // function is only safe if every call site handles the promise.
+    const calls = [...pos.matchAll(/_saveTransactionMulti\(/g)].length;
+    check('every _saveTransactionMulti call site handles a promise',
+      calls >= 3 &&
+      /this\._saveTransactionMulti\(\[\{ method: 'NO_CHARGE', amount: 0 \}\], totals\)\.then\(/.test(pos) &&
+      [...pos.matchAll(/await this\._saveTransactionMulti\(/g)].length === calls - 2);
+  }
+
+  section('flush() is documented as non-throwing, because its callers are money paths');
+  check('db.js says so where flush is defined',
+    /never rejects/i.test(src.slice(src.indexOf('  function flush()') - 1200,
+                                    src.indexOf('  function flush()'))));
 
   console.log(`\n${passed} passed, ${failed} failed`);
   process.exit(failed ? 1 : 0);

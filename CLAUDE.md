@@ -48,7 +48,7 @@ is a Mac (this repo). **Claude cannot run the app** — the user tests on Window
 - **Must stay in sync with** `electron-app/package.json` `"version"` (that names the installer `.exe`).
 - Shown in-app on the **login screen** and **Settings top-right**.
 - Scheme: `MAJOR.MINOR.PATCH`. Most builds = PATCH bump.
-- **Current version: 2.1.25**
+- **Current version: 2.1.26**
 - When making a build, bump both files and note it in the Work Log below.
 
 ---
@@ -310,11 +310,15 @@ pharmacy-pos/
     `_inTransaction()` + one `_persist()` — `addNarcoticEntries`, `saveNarcoticDrugs`,
     `upsertProducts`, `narcResetBook` are the pattern. A `for` loop around a `run()`-based
     helper is the bug, every time.
-    **(b)** `DB.flush()` awaits the data actually being on disk, for a caller that must not
-    lose the write it just made. The window going away asks for one too (`beforeunload` /
-    `pagehide` / `visibilitychange`). Durability is unchanged in kind — the old code never
-    awaited its write either — but the coalescing window is ~250 ms, so a caller that cares
-    should await `flush()`.
+    **(b)** `DB.flush()` awaits the data actually being on disk and **resolves true/false**
+    saying whether it got there (false = the store refused it and it is being retried, never
+    "lost"). It **never rejects**: its callers are money paths, and a throw there would turn a
+    recorded sale into an error on screen, which is worse than the fault being guarded
+    against. **A completed sale and a completed refund both await it** (2.1.26) after the
+    record is written and before any paperwork, and report a refused write to the till rather
+    than failing the sale. The window going away asks for a save too (`beforeunload` /
+    `pagehide` / `visibilitychange`). Anything else that must not lose the write it just made
+    — a signed narcotic entry, a shift close — should await it the same way.
     **(c)** a FAILED write backs off (`SAVE_RETRY_MS`) and never retries from a waiting
     `flush()`. An immediate retry on a broken store would spin the renderer, which is the
     exact fault this saver exists to stop.
@@ -374,7 +378,45 @@ pharmacy-pos/
 
 ## Work Log (newest first — append new entries here)
 
-### 2.1.25 — (current)
+### 2.1.26 — (current)
+**Asked, as the follow-up 2.1.25 flagged: wire `await DB.flush()` into the sale completion
+path.** Done, for refunds as well. No `main.js`/`preload.js` change, but **rebuild** so
+`resources/app/` keeps up.
+
+- **Why it needed doing.** 2.1.25's saver coalesces a burst of writes by design, so between
+  taking the customer's money and the record reaching disk there sat ~250 ms of the saver's
+  choosing. That was no worse than before (the old code never awaited its write either), but
+  it is a window nobody chose, on the one record a pharmacy cannot reconstruct.
+- **`flush()` had to be made useful first — it resolved even when the save had FAILED**, so
+  awaiting it told a caller nothing. It now resolves **true** once the data is down and
+  **false** if the last attempt was refused (the data stays dirty and is retried, so false
+  means *not yet*, never *lost*). It still **never rejects**, deliberately: the callers are
+  money paths, and a throw there would turn a recorded sale into an error on the screen —
+  worse than the thing being guarded against. The boolean is what the till reports.
+- **`_saveTransactionMulti` awaits it** after the transaction, items, stock deduction,
+  payments, audit row and BTC/narcotic entries are all written, and **before** the record is
+  read back for the receipt — so everything downstream (receipt prompt, RPh sign-off, BTC PDF)
+  happens with the sale already saved. It is one save, so the cost is a single write. The sale
+  is still returned and still printed if the write was refused; `onDisk` rides on the returned
+  object and the status bar says *"Sale #N is recorded but could NOT be saved to disk yet — it
+  is being retried. Do not close the app until this clears."*
+- **The refund does the same**, after `Narcotics.recordRefund` and before the receipt. Money
+  leaving the till is the same class of record, and making the sale durable while leaving the
+  refund to chance would have been an odd place to stop.
+- **All three `_saveTransactionMulti` call sites already handled a promise** (two `await`, one
+  `.then`) — checked before adding the await, and a test now pins it, because an added `await`
+  inside an async function is only safe if every caller does.
+- **Tests — `tests/db-save.test.js` 91** (was 73): flush reports true on success and false on a
+  refused write, never rejects, and resolves true when there is nothing to do; the sale awaits
+  it after the payments and before the read-back, reports to the till, never throws and still
+  returns the sale; the refund awaits it after the narcotic entry and before the receipt; and
+  every call site handles a promise. All 15 suites green — **971 assertions**.
+- **Not run on Windows.** The failure branch in particular has never been seen on a till: it
+  needs IndexedDB to actually refuse a write (a full disk, a corrupt store), which is not
+  something this Mac can stage.
+- `?v=`: `version.js`(55), `db.js`(44), `pos.js`(97).
+
+### 2.1.25
 **Reported: "it stops responding. I tried adding Narcotic list of meds, Drug register, system
 hung for more than half an hour, then we are not able to scan or type anything. might be
 chromium backbone is issue, i am not sure."** It was not Chromium. ⚠ No `main.js`/`preload.js`
