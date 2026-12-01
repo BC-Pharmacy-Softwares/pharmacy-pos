@@ -24,6 +24,21 @@ const SettingsHealth = (() => {
     { key: 'google_feed_folder',   field: '#fd-google', name: 'Google feed folder' },
   ];
 
+  /* How old a WinRx dispense import may be before it is reported. The count
+     cadence defaults to 30 days, but a PERPETUAL inventory is meant to be
+     current: a week of dispenses missing from the book is a week of balances
+     that read high, and it is the figure a pharmacist compares a physical
+     count against. Deliberately not a setting — a knob to turn this warning
+     off is a knob to hide an incomplete narcotic record. */
+  const NARC_SYNC_STALE_DAYS = 7;
+
+  /* Today, from LOCAL parts. Never toISOString() — that is the 1.4.7 bug that
+     filed every evening sign-off under the next day. */
+  function _today() {
+    const d = new Date(), p = n => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+  }
+
   /* Ask the desktop app whether a folder exists and can be written to.
      Cached ~60 s so clicking around Settings doesn't hit the disk each time.
      Returns null when it can't tell (browser, or a build without the IPC). */
@@ -128,6 +143,39 @@ const SettingsHealth = (() => {
           if (overdue > 0)
             add('narcotics', 'warn',
               `${overdue} narcotic count${overdue === 1 ? ' is' : 's are'} overdue.`, '#nx-days');
+
+          /* THE PERPETUAL IS ONLY AS CURRENT AS THE LAST WinRx IMPORT, and that
+             import is a button somebody has to press. `narc_last_sync` was
+             written from 2.1.3 but nothing except the sync page ever read it, so
+             a pharmacy that never pressed Import saw a book that looked complete
+             while every balance read HIGH — and there is no second source to
+             notice it: a prescription that is 100% covered never reaches the
+             till at all, so the POS has no record of it either. Dispensing is
+             the one side of the perpetual the POS cannot observe for itself.
+             Silently showing less than the truth is this project's recurring
+             fault (1.4.10, 1.4.13, 1.4.16, 1.4.18), and on a narcotic count book
+             it is a regulatory problem rather than a cosmetic one. */
+          const withDin  = registered.filter(d => d.din);
+          const lastSync = String(c.narc_last_sync || '').slice(0, 10);
+          if (!withDin.length) {
+            /* A register of hand-entered or behind-the-counter drugs with no
+               DINs is a legitimate setup that WinRx cannot contribute to, so
+               this is 'setup', not 'warn' — a badge that is always lit gets
+               ignored (gotcha 11). */
+            add('narcotics', 'setup',
+              'No registered narcotic has a DIN, so WinRx fills cannot be matched — the book ' +
+              'shows only what is entered by hand.', '#nx-open');
+          } else if (!lastSync) {
+            add('narcotics', 'warn',
+              'WinRx dispenses have never been imported, so nothing dispensed has come off the ' +
+              'narcotic book — every balance reads high.', '#nx-open');
+          } else {
+            const since = Narcotics.daysBetween(lastSync, _today());
+            if (since != null && since > NARC_SYNC_STALE_DAYS)
+              add('narcotics', 'warn',
+                `WinRx dispenses were last imported ${since} days ago — anything dispensed since ` +
+                'then is still sitting on the narcotic book.', '#nx-open');
+          }
         }
       }
     } catch (_) { /* a check must never break the Settings page */ }
@@ -171,7 +219,7 @@ const SettingsHealth = (() => {
     try { return !emailProblem(await Config.getAll()); } catch (_) { return false; }
   }
 
-  return { check, checkFolder, canEmail, emailProblem, FOLDERS };
+  return { check, checkFolder, canEmail, emailProblem, FOLDERS, NARC_SYNC_STALE_DAYS };
 })();
 
 

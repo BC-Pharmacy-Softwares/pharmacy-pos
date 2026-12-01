@@ -140,6 +140,38 @@ class NarcoticsScreen {
     } catch (_) { el.innerHTML = ''; }
   }
 
+  /* Is the perpetual actually current? Dispensing is the one side of the book
+     the POS cannot see for itself: WinRx is the authority on what left the
+     shelf, and importing it is a button somebody has to press. A prescription
+     that is 100% covered never reaches the till either, so there is no second
+     record to notice a gap — the book simply reads high and looks complete.
+     This is the figure a pharmacist compares a physical count against, so the
+     page says so before it shows a single balance.
+
+     Same rule as SettingsHealth's check, and the threshold lives there so the
+     two cannot disagree. */
+  async _syncStaleness(rows) {
+    try {
+      const withDin = (rows || []).filter(r => r.din);
+      if (!withDin.length) return null;      // nothing WinRx could contribute
+      const last = String(await Config.get('narc_last_sync') || '').slice(0, 10);
+      if (!last) {
+        return { level: 'bad', html:
+          '<strong>WinRx dispenses have never been imported.</strong> Nothing dispensed has come ' +
+          'off this book, so every balance below reads high — do not compare a physical count ' +
+          'against these figures yet.' };
+      }
+      const since = Narcotics.daysBetween(last, _narcToday());
+      const limit = (typeof SettingsHealth !== 'undefined' && SettingsHealth.NARC_SYNC_STALE_DAYS) || 7;
+      if (since != null && since > limit) {
+        return { level: 'warn', html:
+          `<strong>WinRx dispenses were last imported ${since} days ago.</strong> Anything ` +
+          'dispensed since then is still sitting on this book, so the balances read high.' };
+      }
+      return null;
+    } catch (_) { return null; }   // never break the page over a warning
+  }
+
   async _balances() {
     const days = parseInt(await Config.get('narc_count_days'), 10);
     return Narcotics.balances({ globalCountDays: days > 0 ? days : null });
@@ -159,6 +191,7 @@ class NarcoticsScreen {
   /* ── On Hand ───────────────────────────────────────────────────────────── */
   async _renderDashboard(c) {
     const { rows, summary, cadence } = await this._balances();
+    const syncWarn = await this._syncStaleness(rows);
 
     if (!rows.length) {
       c.innerHTML = `
@@ -192,6 +225,15 @@ class NarcoticsScreen {
           ${tile('Unresolved discrepancies', summary.open_variances, summary.open_variances > 0)}
           ${tile('Negative balances', summary.negative, summary.negative > 0)}
         </div>
+
+        ${syncWarn ? `
+          <div style="background:${syncWarn.level === 'bad' ? '#f8d7da' : '#fff3cd'};
+                color:${syncWarn.level === 'bad' ? '#842029' : '#664d03'};
+                border-radius:var(--radius);padding:10px 14px;margin-bottom:12px;font-size:13px;">
+            ${syncWarn.html}
+            <button class="btn btn-sm btn-outline" id="narc-open-sync" style="margin-left:8px;">
+              Import dispenses</button>
+          </div>` : ''}
 
         ${summary.negative ? `
           <div style="background:#f8d7da;color:#842029;border-radius:var(--radius);padding:10px 14px;
@@ -270,6 +312,7 @@ class NarcoticsScreen {
     };
     draw();
 
+    c.querySelector('#narc-open-sync')?.addEventListener('click', () => this._go('sync'));
     c.querySelector('#narc-filter').addEventListener('input', e => draw(e.target.value));
     c.querySelector('#narc-count-go').addEventListener('click', () => this._go('count'));
     const varBtn = c.querySelector('#narc-open-var');

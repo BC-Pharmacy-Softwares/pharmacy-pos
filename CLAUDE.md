@@ -48,7 +48,7 @@ is a Mac (this repo). **Claude cannot run the app** — the user tests on Window
 - **Must stay in sync with** `electron-app/package.json` `"version"` (that names the installer `.exe`).
 - Shown in-app on the **login screen** and **Settings top-right**.
 - Scheme: `MAJOR.MINOR.PATCH`. Most builds = PATCH bump.
-- **Current version: 2.1.26**
+- **Current version: 2.1.27**
 - When making a build, bump both files and note it in the Work Log below.
 
 ---
@@ -256,6 +256,21 @@ pharmacy-pos/
     always returns zero and quietly implies the register is complete. Caught by a test, not by review.
     Also: a reversed fill is booked as the dispense **and** a reversal, both dated. AR filters
     reversals out (no money is owed); inventory must not, so the two must never share a query.
+    **(d) DISPENSING IS THE ONE SIDE OF THE BOOK THE POS CANNOT SEE FOR ITSELF, and the import
+    is a button somebody presses.** WinRx is the authority on what left the shelf; the POS
+    computes the perpetual from imported movements plus receipts (WinRx has no on-hand column
+    anyone has found). So if nobody presses *Import dispenses*, **every balance silently reads
+    HIGH and the register looks complete** — and there is no second record to catch it, because
+    **a prescription that is 100% covered never reaches the till at all** (owner, 2.1.27:
+    "if something is 100% covered, it does not go through POS"). `/getNarcoticDispenses` is
+    deliberately free of any money condition — no `TXNS` join, no `RECOPAY` filter — so a
+    $0-copay fill imports like any other, and nothing in the till posts an Rx dispense
+    (`_pendingBtcLog` only ever carries scanned behind-the-counter *products*), so there is no
+    double-count either. `narc_last_sync` was written from 2.1.3 but **only the sync page read
+    it**, so nothing warned; 2.1.27 reports a never-run or >7-day-old import as a **`warn`** in
+    `SettingsHealth` and as a banner above the balances on the dashboard. A register whose
+    drugs have **no DIN** is `setup`, not `warn` — hand-entered and BTC-only registers are a
+    legitimate setup WinRx cannot contribute to, and a badge that is always lit gets ignored.
 
 
 20. **Google Local Listings: the feed is OPT-IN per category, and "can a single shop send its own
@@ -378,7 +393,75 @@ pharmacy-pos/
 
 ## Work Log (newest first — append new entries here)
 
-### 2.1.26 — (current)
+### 2.1.27 — (current)
+**Owner, in three messages: "narcotic might not have any POS sale history, as if something is
+100% covered, it does not go through POS" · "technically, we need to see perpetual from WINRX
+then have what counts is present stock is, and if Physical stock matches the present stock" ·
+then, asked which to do first, "Stale warning".** No `main.js`/`preload.js` change, but
+**rebuild** so `resources/app/` keeps up.
+
+- **The owner's first point checked out, and the code already did the right thing.**
+  `/getNarcoticDispenses` reads `REFILL ⋈ RX` filtered **only** by DIN and date — no `TXNS`
+  join, no `RECOPAY` condition, no money filter anywhere — so a fully-covered fill that never
+  touched the till imports exactly like any other. And there is no double-count: an Rx line
+  never reaches `_pendingBtcLog`, which is populated only from the behind-the-counter
+  **product** counselling modal, so an Rx narcotic enters the ledger once, from WinRx. Worth
+  recording because it is the sort of thing that looks like a bug from the outside.
+- **THE REAL GAP THAT POINT EXPOSES, and what this release fixes.** The perpetual is only as
+  current as the last WinRx import, and that import is a button. `narc_last_sync` has been
+  written since 2.1.3 but **only the sync page ever read it** — `SettingsHealth` never did. So
+  a pharmacy that never pressed *Import dispenses* saw a register that looked complete while
+  **every balance read high**, with nothing lit anywhere. For a 100%-covered drug there is no
+  till record either, so there was no second source to notice. That is this project's
+  recurring fault (1.4.10, 1.4.13, 1.4.16, 1.4.18) landing on a regulatory record.
+- **Reported in two places, because they answer different questions.**
+  `SettingsHealth` gains: never imported → **`warn`** ("nothing dispensed has come off the
+  narcotic book — every balance reads high"); last import older than
+  **`NARC_SYNC_STALE_DAYS` = 7** → `warn`, naming the day count. And the **dashboard** — the
+  page where a pharmacist actually reads "present stock" before comparing a physical count —
+  now carries a banner **above the tiles and the balances**, red for never-imported and amber
+  for stale, with an **Import dispenses** button that jumps to the sync tab. A warning that
+  only appears in Settings is no use to the person holding the count sheet.
+- **A DIN-less register is `setup`, not `warn`.** A register of hand-entered or
+  behind-the-counter drugs is a legitimate setup WinRx cannot contribute to; warning it for
+  ever is the "a badge that's always lit gets ignored" trap (gotcha 11).
+- **Seven days is deliberately not a setting.** A knob to turn this warning off is a knob to
+  hide an incomplete narcotic record. It is a named constant, exported from `SettingsHealth`
+  and read by the dashboard, so the two cannot drift apart.
+- **The parse was the thing most likely to fail silently.** `_narcNow()` stores
+  `"YYYY-MM-DD HH:MM"` — a space, not a `T` — and a check that could not read that would
+  report nothing and look healthy. `Narcotics.daysBetween` parses it from the date string
+  (never `new Date()`, never `toISOString()` — the 1.4.7 timezone bug), and a test pins that
+  exact stored shape rather than a convenient one.
+- **Tests — `tests/narcotics.test.js` 210** (was 182): the real health block lifted out of
+  `settings-health.js` by text and run against the real DB and the real engine. The lift
+  carries the closing brace of the `if (DB.narcDrugs)` it sits inside, so one is dropped and
+  the result is then **asserted to compile** — a moved anchor now says so instead of crashing
+  the suite. Covers never-imported, an import today, exactly at the threshold, 30 days old,
+  the stored timestamp shape, junk in the setting, the DIN-less register being `setup`, the
+  link target existing, and the dashboard's banner being computed, rendered before the
+  balances it undermines, offering the fix, and sharing the threshold. All 15 suites green —
+  **999 assertions**.
+- **One test of mine was wrong, not the code**: it assumed the register still held the drugs
+  from earlier sections, but the `narcResetBook` section above had emptied it, so the block
+  took its "register is empty" branch and reported nothing. It now re-seeds a DIN-carrying
+  drug and asserts it is there before testing. Sixth time in this project.
+- **Not run on Windows.** **First thing on the till:** open Settings → Narcotic Inventory. With
+  the register already holding ~70 drugs and (per the owner's screenshot) no opening receipts,
+  expect the never-imported or stale banner immediately — that is it working, and the balances
+  below it should not be trusted until the import has run.
+- **Still open, and the owner has asked for it:** an **OAT part-fill log with in-pharmacy dose
+  witnessing and signatures**. Not started — it needs the shape agreed first, and one fact
+  nobody has: whether WinRx records each part fill as its own `REFILL` row and whether
+  `REFILL.SIGNINGS` (third-party notes, unconfirmed) is a witnessing field. `/schema-search`
+  exists in `SQL_ROUTES` but has **no UI and no caller**, and the local API binds
+  `listen(0, …)` — a random port — so there is currently **no way to run it**. The witnessing
+  record itself is the pharmacy's own and needs nothing from WinRx (`signature-pad.js` has
+  existed since 1.3.0), so that half is not blocked. Read gotcha 17 before writing anything
+  into WinRx: `/saveDocument` is the only writer, and the ERX episode is what guessing costs.
+- `?v=`: `version.js`(56), `settings-health.js`(12), `narcotics.js`(6 screen).
+
+### 2.1.26
 **Asked, as the follow-up 2.1.25 flagged: wire `await DB.flush()` into the sale completion
 path.** Done, for refunds as well. No `main.js`/`preload.js` change, but **rebuild** so
 `resources/app/` keeps up.

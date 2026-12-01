@@ -663,6 +663,113 @@ const section = t => console.log(`\n── ${t}`);
       .includes('narcBalanceRows'));
   })());
 
+  /* ── The perpetual is only as current as the last WinRx import ──────────────
+     Dispensing is the ONE side of this book the POS cannot observe for itself:
+     WinRx is the authority on what left the shelf, and importing it is a button
+     somebody presses. A prescription that is 100% covered never reaches the till
+     at all, so there is no second record to notice a gap — the book just reads
+     high and looks complete. narc_last_sync was written from 2.1.3 but nothing
+     except the sync page ever read it, so nothing warned. These assertions run
+     the REAL check out of settings-health.js. */
+  section('An un-imported or stale WinRx sync is reported');
+  {
+    const shSrc = fs.readFileSync(path.join(ROOT, 'js/utils/settings-health.js'), 'utf8');
+    const hFrom = shSrc.indexOf('        const registered = DB.narcDrugs({ activeOnly: true });');
+    const hTo   = shSrc.indexOf('    } catch (_) { /* a check must never break the Settings page */ }');
+    check('the narcotic health block was found', hFrom > 0 && hTo > hFrom);
+    check('and it is the block, not half the file', hTo - hFrom < 5000);
+
+    const limit = (() => {
+      const m = /const NARC_SYNC_STALE_DAYS = (\d+);/.exec(shSrc);
+      return m ? parseInt(m[1], 10) : null;
+    })();
+    eq('the staleness threshold is read from the source, not guessed', typeof limit, 'number');
+
+    /* The slice sits inside `if (DB.narcDrugs) {`, so it carries that block's
+       closing brace. Drop exactly one, and then PROVE the result compiles —
+       otherwise a moved anchor crashes the suite instead of saying what broke. */
+    const block = shSrc.slice(hFrom, hTo).replace(/\s*\}\s*$/, '');
+    let compiled = null, compileErr = null;
+    try {
+      compiled = new Function('DB', 'Narcotics', 'c', 'add', '_today',
+                              'NARC_SYNC_STALE_DAYS', block);
+    } catch (e) { compileErr = e.message; }
+    check('the lifted block compiles on its own' + (compileErr ? ` — ${compileErr}` : ''),
+      !!compiled);
+    if (!compiled) { console.log('  (skipping the rest of this section)'); }
+
+    const runCheck = (cfg, dbOverride) => {
+      const found = [];
+      const add = (tab, level, msg, field) => found.push({ tab, level, msg, field });
+      compiled(dbOverride || DB, Narcotics, cfg, add, () => '2026-12-01', limit);
+      return found;
+    };
+    const sync = rows => rows.filter(r => /import/i.test(r.msg) || /DIN/.test(r.msg));
+
+    /* The reset section above emptied the register, and an empty register is
+       reported as 'setup' long before these checks — so put one DIN-carrying
+       drug back and run against the REAL database. */
+    DB.saveNarcoticDrug({ din: '02244703', drug_name: 'Hydromorphone',
+                          strength: '2 mg', drug_class: 'narcotic' });
+    eq('a DIN-carrying drug is registered for this section',
+       DB.narcDrugs({ activeOnly: true }).filter(d => d.din).length, 1);
+
+    let got = sync(runCheck({}));
+    eq('never imported is reported once', got.length, 1);
+    eq('as a warn — the book is silently wrong, not merely unconfigured',
+       got[0].level, 'warn');
+    check('and it says the balances read high', /reads high/.test(got[0].msg));
+    check('it says dispenses have never been imported',
+      /never been imported/i.test(got[0].msg));
+    check('it links somewhere that exists',
+      got[0].field === '#nx-open' &&
+      fs.readFileSync(path.join(ROOT, 'js/screens/settings.js'), 'utf8').includes('nx-open'));
+
+    got = sync(runCheck({ narc_last_sync: '2026-12-01 09:30' }));
+    eq('an import today is not reported', got.length, 0);
+    got = sync(runCheck({ narc_last_sync: `2026-11-${String(30 - limit + 1).padStart(2, '0')} 09:30` }));
+    eq('an import exactly at the threshold is not reported', got.length, 0);
+
+    got = sync(runCheck({ narc_last_sync: '2026-11-01 09:30' }));
+    eq('a 30-day-old import IS reported', got.length, 1);
+    eq('as a warn', got[0].level, 'warn');
+    check('and it names how many days', /30 days ago/.test(got[0].msg));
+
+    // A timestamp is stored as "YYYY-MM-DD HH:MM" (a space, not a T) by
+    // _narcNow(). If the check could not parse that it would report nothing and
+    // look healthy — the exact failure mode being guarded against.
+    check('the stored "YYYY-MM-DD HH:MM" shape is parsed, not silently ignored',
+      sync(runCheck({ narc_last_sync: '2026-10-01 17:45' })).length === 1);
+    eq('junk in the setting does not crash the check',
+       sync(runCheck({ narc_last_sync: 'not a date' })).length >= 0, true);
+
+    /* A register of hand-entered / behind-the-counter drugs with no DIN is a
+       legitimate setup WinRx cannot contribute to, so it must NOT light the POS
+       badge for ever — gotcha 11, "a badge that's always lit gets ignored". */
+    const noDin = { narcDrugs: () => [{ nd_id: 99, drug_name: 'Hand-entered only', din: null }] };
+    got = sync(runCheck({}, noDin));
+    eq('a DIN-less register says so once', got.length, 1);
+    eq("but as 'setup', never a warn", got[0].level, 'setup');
+    check('and it does not claim an import is overdue', !/imported/i.test(got[0].msg));
+
+    /* The dashboard must say it too: that is the page where a pharmacist reads
+       "present stock" before comparing a physical count against it. */
+    const scr = fs.readFileSync(path.join(ROOT, 'js/screens/narcotics.js'), 'utf8');
+    check('the dashboard computes staleness', /_syncStaleness\(rows\)/.test(scr));
+    check('and renders a banner for it', /syncWarn \? `/.test(scr));
+    check('the banner appears BEFORE the balances it undermines',
+      scr.indexOf('syncWarn ? `') < scr.indexOf("tile('Drugs in register'") ||
+      scr.indexOf('syncWarn ? `') < scr.indexOf("id=\"narc-filter\""));
+    check('it offers the fix rather than just the complaint',
+      /narc-open-sync/.test(scr) && /this\._go\('sync'\)/.test(scr));
+    check('never-imported is the louder of the two', /level: 'bad'/.test(scr));
+    check('the threshold comes from SettingsHealth, so the two cannot disagree',
+      /SettingsHealth\.NARC_SYNC_STALE_DAYS/.test(scr));
+    check('and it is exported for that', /NARC_SYNC_STALE_DAYS/.test(
+      shSrc.slice(shSrc.indexOf('  return { check, checkFolder'))));
+    check('a warning never breaks the page', /catch \(_\) \{ return null; \}/.test(scr));
+  }
+
   console.log(`\n${passed} passed, ${failed} failed`);
   process.exit(failed ? 1 : 0);
 })().catch(e => { console.error(e); process.exit(1); });
