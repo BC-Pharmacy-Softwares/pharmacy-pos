@@ -18,6 +18,7 @@ import javax.net.ssl.X509TrustManager;
 final class InventoryConnection {
     private final URL endpoint;
     private final SSLContext tls;
+    final String tillId;
     String session;
 
     InventoryConnection(JSONObject pairing) throws Exception {
@@ -29,6 +30,7 @@ final class InventoryConnection {
             throw new IllegalArgumentException("Invalid POS pairing code.");
         }
         endpoint = new URL("https", host, port, "/");
+        tillId = fingerprint.toUpperCase(java.util.Locale.ROOT);
         tls = SSLContext.getInstance("TLS");
         tls.init(null, new TrustManager[]{new X509TrustManager() {
             @Override public void checkClientTrusted(X509Certificate[] chain, String authType)
@@ -82,7 +84,8 @@ final class InventoryConnection {
                 byte[] buffer = new byte[2048];
                 int count;
                 while ((count = stream.read(buffer)) != -1) {
-                    if (bytes.size() + count > 16384) throw new java.io.IOException("POS response is too large.");
+                    int limit = path.startsWith("product") ? 300000 : 16384;
+                    if (bytes.size() + count > limit) throw new java.io.IOException("POS response is too large.");
                     bytes.write(buffer, 0, count);
                 }
                 JSONObject result = new JSONObject(bytes.toString("UTF-8"));

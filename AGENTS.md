@@ -37,7 +37,7 @@ is a Mac (this repo). **Codex cannot run the app** — the user tests on Windows
 - **Must stay in sync with** `electron-app/package.json` `"version"` (that names the installer `.exe`).
 - Shown in-app on the **login screen** and **Settings top-right**.
 - Scheme: `MAJOR.MINOR.PATCH`. Most builds = PATCH bump.
-- **Current source version: 2.1.31**
+- **Current source version: 2.1.33**
 - When making a build, bump both files and note it in the Work Log below.
 
 ---
@@ -164,6 +164,14 @@ pharmacy-pos/
 ---
 
 ## Work Log (newest first — append new entries here)
+
+### 2026-12-03 — PDA order receiving (POS 2.1.33, Android 0.1.3)
+- Added a batch receiving draft with repeated unit scans, quantity review and a single confirmation. POS commits all lines together, audits each increase and deduplicates receipt retries. The PDA retains an unconfirmed receipt for the same till. Case conversion is manual.
+
+
+### 2026-12-03 — PDA retail product editor (POS 2.1.32, Android 0.1.2)
+- Added retail product details, editing, creation for unused barcodes, and one optional product photo stored in POS database exports. Existing stock-count and controlled-product checks apply. Photos can be used by a future catalog integration.
+
 
 ### 2026-12-03 — PharmAid POS PDA branding and pairing diagnostics (POS 2.1.31, Android 0.1.1)
 - Applied the desktop app icon and the PharmAid POS PDA name to the Android pilot. The phone connects directly to the till's LAN address and distinguishes invalid QR, certificate, and network errors. Certificate pinning remains enabled. Pairing still needs verification on the staff network.

@@ -1,16 +1,19 @@
 package ca.pharmacypos.handheld;
 
 import android.os.Bundle;
+import android.graphics.BitmapFactory;
 import android.text.InputType;
 import android.view.View;
 import android.view.inputmethod.EditorInfo;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.LinearLayout;
+import android.widget.ImageView;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import androidx.activity.ComponentActivity;
 import androidx.activity.result.ActivityResultLauncher;
+import androidx.activity.result.contract.ActivityResultContracts;
 import com.journeyapps.barcodescanner.ScanContract;
 import com.journeyapps.barcodescanner.ScanOptions;
 
@@ -21,22 +24,37 @@ import java.net.SocketTimeoutException;
 import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.function.Consumer;
 import javax.net.ssl.SSLException;
 
 public final class MainActivity extends ComponentActivity {
     private final ExecutorService network = Executors.newSingleThreadExecutor();
     private InventoryConnection pos;
     private JSONObject product;
+    private JSONObject productPage;
+    private ProductEditor editor;
+    private ReceiveOrder receiving;
     private JSONObject pending;
     private String lookedUpBarcode;
     private TextView status, details;
+    private ImageView photo;
     private EditText barcode, quantity;
-    private Button pair, scan, lookup, save;
-    private boolean pairingScan, busy;
+    private Button pair, scan, lookup, save, edit, receive;
+    private boolean pairingScan, receivingScan, busy;
+
+    private final ActivityResultLauncher<String> photoPicker = registerForActivityResult(
+            new ActivityResultContracts.GetContent(), uri -> {
+                if (uri != null && editor != null) editor.selectPhoto(uri);
+            });
 
     private final ActivityResultLauncher<ScanOptions> scanner = registerForActivityResult(
             new ScanContract(), result -> {
                 String value = result.getContents();
+                if (receivingScan) {
+                    receivingScan = false;
+                    if (value != null && receiving != null) receiving.scan(value, true);
+                    return;
+                }
                 if (value == null) return;
                 if (pairingScan) pair(value);
                 else {
@@ -65,6 +83,7 @@ public final class MainActivity extends ComponentActivity {
         status.setText("Pair with the Windows POS to start.");
         panel.addView(status);
         pair = button(panel, "Scan POS pairing QR", () -> startScan(true));
+        receive = button(panel, "Receive Order", this::openReceiving);
         barcode = input(panel, "Product barcode");
         barcode.setImeOptions(EditorInfo.IME_ACTION_SEARCH);
         barcode.setOnEditorActionListener((view, action, event) -> {
@@ -81,6 +100,12 @@ public final class MainActivity extends ComponentActivity {
         details = new TextView(this);
         details.setTextSize(18);
         panel.addView(details);
+        photo = new ImageView(this);
+        photo.setAdjustViewBounds(true);
+        photo.setMaxHeight((int) (180 * getResources().getDisplayMetrics().density));
+        photo.setContentDescription("Product photo");
+        panel.addView(photo);
+        edit = button(panel, "Edit product", this::editProduct);
         quantity = input(panel, "Counted quantity");
         save = button(panel, "Save shelf count", this::save);
         refresh();
@@ -121,6 +146,10 @@ public final class MainActivity extends ComponentActivity {
         barcode.setEnabled(ready && pending == null);
         quantity.setEnabled(ready && product != null && pending == null);
         save.setEnabled(ready && product != null);
+        receive.setEnabled(ready && pending == null);
+        edit.setEnabled(ready && pending == null);
+        edit.setVisibility(productPage == null ? View.GONE : View.VISIBLE);
+        edit.setText(product == null ? "Add product" : "Edit product");
         save.setText(pending == null ? "Save shelf count" : "Retry same count");
     }
 
@@ -132,6 +161,42 @@ public final class MainActivity extends ComponentActivity {
         options.setPrompt(isPairing ? "Scan the pairing QR on the POS" : "Scan a UPC or EAN");
         options.setBeepEnabled(true);
         scanner.launch(options);
+    }
+
+    private void openReceiving() {
+        if (pos == null || busy) return;
+        receiving = new ReceiveOrder(this, pos.tillId, () -> {
+            receivingScan = true;
+            ScanOptions options = new ScanOptions();
+            options.setDesiredBarcodeFormats(ScanOptions.PRODUCT_CODE_TYPES);
+            options.setPrompt("Scan the next retail unit · Back to review the order");
+            scanner.launch(options);
+        }, this::receiveRequest);
+        receiving.show();
+    }
+
+    private void receiveRequest(String path, JSONObject body, Consumer<JSONObject> success,
+                                Consumer<Exception> failure) {
+        final InventoryConnection connection = pos;
+        execute(() -> {
+            JSONObject response = connection.request(path, body);
+            return () -> {
+                status.setText("Connected to the POS.");
+                success.accept(response);
+            };
+        }, error -> {
+            if (error instanceof InventoryConnection.ResponseException &&
+                    (((InventoryConnection.ResponseException) error).status == 401 ||
+                     ((InventoryConnection.ResponseException) error).status == 403)) {
+                pos = null;
+                clearProduct();
+                receiving.close();
+                status.setText("Pair with the same till and administrator to resume the receiving draft.");
+            } else {
+                status.setText("Connected to the POS.");
+            }
+            failure.accept(error);
+        });
     }
 
     private void pair(String value) {
@@ -167,17 +232,55 @@ public final class MainActivity extends ComponentActivity {
         }
         clearProduct();
         execute(() -> {
-            JSONObject item = pos.request("lookup", new JSONObject().put("barcode", code));
+            JSONObject item = pos.request("product", new JSONObject().put("barcode", code));
             return () -> {
-                product = item;
-                lookedUpBarcode = code;
+                showProduct(item, code);
+            };
+        });
+    }
+
+    private void showProduct(JSONObject item, String code) {
+        clearProduct();
+        lookedUpBarcode = code;
+        switch (item.optString("availability")) {
+            case "missing":
+                productPage = item;
+                status.setText("Barcode " + code + " is new. Choose Add product to create it.");
+                return;
+            case "available":
+                productPage = product = item;
                 String stock = item.isNull("quantity") ? "Untracked" : item.optString("quantity");
                 details.setText(String.format(java.util.Locale.CANADA, "%s\nOn hand: %s    Price: $%.2f",
                         item.optString("description"), stock, item.optDouble("price", 0)));
-                status.setText("Enter the quantity physically counted.");
-                quantity.requestFocus();
-            };
+                if (!item.isNull("photo")) {
+                    byte[] jpeg = android.util.Base64.decode(item.optString("photo"), android.util.Base64.DEFAULT);
+                    photo.setImageBitmap(BitmapFactory.decodeByteArray(jpeg, 0, jpeg.length));
+                    photo.setVisibility(View.VISIBLE);
+                }
+                status.setText("Edit the product or enter the quantity physically counted.");
+                return;
+            default:
+                status.setText("This barcode is unavailable for handheld editing. Check it on the POS.");
+        }
+    }
+
+    private void editProduct() {
+        if (busy || pos == null || productPage == null || !lookedUpBarcode.equals(barcode.getText().toString().trim())) {
+            status.setText("Look up the barcode to edit it.");
+            return;
+        }
+        final String code = lookedUpBarcode;
+        editor = new ProductEditor(this, code, productPage, () -> photoPicker.launch("image/*"), request -> {
+            editor = null;
+            execute(() -> {
+                JSONObject updated = pos.request("product-save", request);
+                return () -> {
+                    showProduct(updated, code);
+                    status.setText("Product saved to the POS.");
+                };
+            });
         });
+        editor.show();
     }
 
     private void save() {
@@ -226,11 +329,18 @@ public final class MainActivity extends ComponentActivity {
 
     private void clearProduct() {
         product = null;
+        productPage = null;
         details.setText("");
         quantity.setText("");
+        photo.setImageDrawable(null);
+        photo.setVisibility(View.GONE);
     }
 
     private void execute(NetworkAction action) {
+        execute(action, null);
+    }
+
+    private void execute(NetworkAction action, Consumer<Exception> failure) {
         if (busy) return;
         busy = true;
         refresh();
@@ -241,6 +351,10 @@ public final class MainActivity extends ComponentActivity {
                 update = action.run();
             } catch (InventoryConnection.ResponseException error) {
                 update = () -> {
+                    if (failure != null) {
+                        failure.accept(error);
+                        return;
+                    }
                     if (error.status == 401 || error.status == 403) {
                         pending = null;
                         pos = null;
@@ -251,16 +365,11 @@ public final class MainActivity extends ComponentActivity {
                     }
                     status.setText(error.getMessage());
                 };
-            } catch (SSLException error) {
-                update = () -> status.setText("Could not verify the POS certificate. Check the phone’s date and time, then scan a fresh pairing QR.");
-            } catch (SocketTimeoutException | SocketException error) {
-                update = () -> status.setText("Cannot reach the POS. Use staff Wi-Fi, select the till’s staff-network address, and check Windows Firewall for TCP port 38443.");
-            } catch (SecurityException error) {
-                update = () -> status.setText("Network access was blocked on this phone. Check the device’s network restrictions.");
-            } catch (IllegalArgumentException | org.json.JSONException error) {
-                update = () -> status.setText("Invalid QR or POS response. Scan a fresh pairing QR from the Windows POS.");
             } catch (Exception error) {
-                update = () -> status.setText("Could not communicate with the POS. Check that the POS is open and try again.");
+                update = () -> {
+                    if (failure != null) failure.accept(error);
+                    else status.setText(connectionError(error));
+                };
             }
             Runnable result = update;
             runOnUiThread(() -> {
@@ -270,6 +379,18 @@ public final class MainActivity extends ComponentActivity {
                 refresh();
             });
         });
+    }
+
+    static String connectionError(Exception error) {
+        if (error instanceof SSLException) return "Could not verify the POS certificate. Check the phone’s date and time, then scan a fresh pairing QR.";
+        if (error instanceof SocketTimeoutException || error instanceof SocketException) {
+            return "Cannot reach the POS. Use staff Wi-Fi and check Windows Firewall for TCP port 38443.";
+        }
+        if (error instanceof SecurityException) return "Network access was blocked on this phone.";
+        if (error instanceof IllegalArgumentException || error instanceof org.json.JSONException) {
+            return "Invalid QR or POS response. Check that both the PDA and Windows POS are up to date.";
+        }
+        return "Could not communicate with the POS. Check that the POS is open and try again.";
     }
 
     private interface NetworkAction {

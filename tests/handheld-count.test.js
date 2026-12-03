@@ -27,9 +27,23 @@ test('handheld uses live stock, protects controlled items, and saves a count onc
     assert.equal(item.quantity, 8);
     assert.equal(item.price, 12);
     assert.equal(DB.getHandheldProduct('12345678').source, 'custom');
+    const staff = { staff_id: 1, name: 'Pilot Admin' };
+    const page = DB.getHandheldProductPage('012345678905');
+    const edit = { barcode: '012345678905', source: page.source, id: page.id,
+      expected: page.fields, expectedPhoto: null, photo: '/9j/2Q==' };
+    const saved = DB.saveHandheldProductPage(edit, staff, { ...page.fields, brand: 'PharmAid' });
+    assert.equal(saved.fields.brand, 'PharmAid');
+    assert.equal(saved.photo, edit.photo);
+    assert.equal(saved.quantity, 8);
+    assert.equal(DB.saveHandheldProductPage(edit, staff, page.fields), null);
+    const newProduct = { barcode: '98765432', id: null };
+    assert.equal(DB.getHandheldProductPage(newProduct.barcode).availability, 'missing');
+    const added = DB.saveHandheldProductPage(newProduct, staff, { ...page.fields, description: 'New shelf item' });
+    assert.equal(added.source, 'custom');
+    assert.equal(DB.saveHandheldProductPage({ ...newProduct, barcode: '098765432' }, staff, page.fields), null);
+    assert.equal(DB.getHandheldProductPage(newProduct.barcode).fields.description, 'New shelf item');
     const count = { requestId: 'example-id', barcode: '012345678905', id: item.id,
       source: item.source, expected: item.quantity, quantity: 6 };
-    const staff = { staff_id: 1, name: 'Pilot Admin' };
 
     DB.adjustStock(item.source, item.id, -1);
     assert.equal(DB.recordHandheldCount(count, staff), 'conflict');
@@ -46,8 +60,30 @@ test('handheld uses live stock, protects controlled items, and saves a count onc
 
     DB.run("UPDATE products SET narcotic_indicator='C'");
     assert.equal(DB.getHandheldProduct(count.barcode), null);
+    assert.equal(DB.getHandheldProductPage(count.barcode).availability, 'unavailable');
+    assert.equal(DB.saveHandheldProductPage({ barcode: count.barcode, id: null }, staff, page.fields), null);
     DB.run("INSERT INTO narcotic_drugs (drug_name, custom_product_id) VALUES ('Registered',1)");
     assert.equal(DB.getHandheldProduct('12345678'), null);
+    const first = DB.getHandheldProduct(newProduct.barcode);
+    const otherBarcode = '23456789';
+    const other = DB.saveHandheldProductPage({ barcode: otherBarcode, id: null }, staff,
+      { ...page.fields, description: 'Another shelf item' });
+    const receipt = { requestId: 'receipt-1', lines: [
+      { barcode: newProduct.barcode, id: first.id, source: first.source, quantity: 2 },
+      { barcode: otherBarcode, id: other.id, source: other.source, quantity: 4 },
+    ] };
+    const invalid = { ...receipt, lines: [...receipt.lines, {
+      barcode: count.barcode, id: item.id, source: item.source, quantity: 3,
+    }] };
+    assert.equal(DB.recordHandheldReceipt(invalid, staff), 'changed');
+    assert.equal(DB.getHandheldProduct(newProduct.barcode).quantity, null);
+    assert.equal(DB.recordHandheldReceipt(receipt, staff), 'ok');
+    DB.adjustStock(other.source, other.id, -1);
+    assert.equal(DB.recordHandheldReceipt(receipt, staff), 'ok');
+    assert.equal(DB.recordHandheldReceipt({ ...receipt, lines: receipt.lines.slice(0, 1) }, staff), 'conflict');
+    assert.equal(DB.getHandheldProduct(newProduct.barcode).quantity, 2);
+    assert.equal(DB.getHandheldProduct(otherBarcode).quantity, 3);
+    assert.equal(DB.get("SELECT count(*) AS total FROM audit_log WHERE event_type='HANDHELD_RECEIVE'").total, 2);
   } finally {
     sql.close();
   }

@@ -41,14 +41,16 @@ function createHandheld(directory, requestInventory) {
       res.end(JSON.stringify(body));
     };
     const fail = (status, error) => reply(status, { error });
-    if (req.method !== 'POST' || !['/pair', '/lookup', '/count'].includes(req.url)) {
+    if (req.method !== 'POST' ||
+        !['/pair', '/lookup', '/count', '/product', '/product-save', '/receive-order'].includes(req.url)) {
       return fail(404, 'Unknown inventory operation.');
     }
     try {
       let raw = '';
+      const limit = req.url === '/product-save' ? 580000 : req.url === '/receive-order' ? 24576 : 4096;
       for await (const chunk of req) {
         raw += chunk.toString();
-        if (raw.length > 4096) {
+        if (raw.length > limit) {
           req.destroy();
           return;
         }
@@ -67,6 +69,15 @@ function createHandheld(directory, requestInventory) {
       const auth = req.headers.authorization || '';
       const session = auth.startsWith('Bearer ') && sessions.get(digest(auth.slice(7)));
       if (!session || session.expires < Date.now()) return fail(401, 'Session ended. Pair again at the POS.');
+      if (req.url === '/product-save' && body.photo != null) {
+        if (typeof body.photo !== 'string' || body.photo.length > 280000 ||
+            !/^[A-Za-z0-9+/]+={0,2}$/.test(body.photo)) return fail(400, 'Invalid product photo.');
+        const jpeg = Buffer.from(body.photo, 'base64');
+        if (jpeg.length < 4 || jpeg[0] !== 255 || jpeg[1] !== 216 ||
+            jpeg.at(-2) !== 255 || jpeg.at(-1) !== 217 || jpeg.toString('base64') !== body.photo) {
+          return fail(400, 'Product photo must be a JPEG.');
+        }
+      }
       const result = await requestInventory(req.url.slice(1), body, session.staffId);
       reply(result.status, result.body);
     } catch (error) {

@@ -79,12 +79,60 @@
     const reply = (status, error) => ({ status, body: { error } });
     const staff = DB.getStaff(staffId);
     if (!staff?.active || staff.role !== 'ADMIN') return reply(403, 'An active Administrator must pair this device.');
+    if (action === 'receive-order') {
+      if (typeof body.requestId !== 'string' || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(body.requestId) ||
+          !Array.isArray(body.lines) || body.lines.length < 1 || body.lines.length > 100 ||
+          body.lines.some(line => !line || typeof line.barcode !== 'string' || !/^\d{8,14}$/.test(line.barcode) ||
+            !Number.isSafeInteger(line.id) || line.id < 1 || !['catalog', 'custom'].includes(line.source) ||
+            !Number.isSafeInteger(line.quantity) || line.quantity < 1 || line.quantity > 999999)) {
+        return reply(400, 'Check the receiving quantities and product lines.');
+      }
+      const result = DB.recordHandheldReceipt(body, staff);
+      if (result === 'changed') return reply(422, 'A receiving line changed or is unavailable. Review the products and scan it again.');
+      if (result !== 'ok') return reply(409, 'This receipt does not match the original submission. Use the original till and administrator.');
+      if (!(await DB.flush())) return reply(503, 'Save could not be confirmed. Retry the same receipt.');
+      return { status: 200, body: { saved: true } };
+    }
     if (typeof body.barcode !== 'string' || !/^\d{8,14}$/.test(body.barcode)) {
       return reply(400, 'Scan a retail UPC or EAN barcode.');
     }
     if (action === 'lookup') {
       const product = DB.getHandheldProduct(body.barcode);
       return product ? { status: 200, body: product } : reply(404, 'Barcode unavailable for handheld inventory.');
+    }
+    if (action === 'product') return { status: 200, body: DB.getHandheldProductPage(body.barcode) };
+    if (action === 'product-save') {
+      const input = body.fields;
+      if (!input || typeof input !== 'object' || Array.isArray(input)) return reply(400, 'Enter product details.');
+      const fields = {};
+      for (const key of ['description', 'sku', 'category', 'brand', 'location', 'notes', 'tags', 'sale_start', 'sale_end']) {
+        if (typeof input[key] !== 'string' || input[key].length > (key === 'notes' ? 1000 : 160)) {
+          return reply(400, 'Check the product text fields and try again.');
+        }
+        fields[key] = input[key].trim();
+      }
+      for (const key of ['price', 'unit_cost', 'qty_threshold', 'sale_price']) {
+        const value = input[key];
+        if (!(key !== 'price' && value === null) && (!Number.isFinite(value) || value < 0 || value > 999999)) {
+          return reply(400, 'Enter valid prices and stock thresholds.');
+        }
+        fields[key] = value;
+      }
+      for (const key of ['gst_applicable', 'pst_applicable']) {
+        if (typeof input[key] !== 'boolean') return reply(400, 'Choose the tax settings.');
+        fields[key] = input[key];
+      }
+      const validDate = value => !value || (/^\d{4}-\d{2}-\d{2}$/.test(value) &&
+        Number.isFinite(Date.parse(value)) && new Date(value).toISOString().slice(0, 10) === value);
+      if (!fields.description || /\bBTC\b/i.test(fields.location) || /CTRL/i.test(fields.notes) ||
+          !validDate(fields.sale_start) || !validDate(fields.sale_end) ||
+          (fields.sale_start && fields.sale_end && fields.sale_start > fields.sale_end)) {
+        return reply(400, 'Check the description and sale dates. Restricted products must be managed in the POS.');
+      }
+      const product = DB.saveHandheldProductPage(body, staff, fields);
+      if (!product) return reply(409, 'Product changed or already exists. Look up the barcode again.');
+      if (!(await DB.flush())) return reply(503, 'Save could not be confirmed. Look up the product before trying again.');
+      return { status: 200, body: product };
     }
     if (action !== 'count' || typeof body.requestId !== 'string' ||
         !/^[0-9a-f-]{36}$/.test(body.requestId) || !Number.isSafeInteger(body.id) ||

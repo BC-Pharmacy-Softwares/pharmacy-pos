@@ -1,7 +1,7 @@
 # PharmAid POS PDA
 
-The Android pilot shows the existing product description, retail price, and on-hand
-quantity. Staff can enter a physical count and confirm it. It supports the phone
+The Android pilot shows the product description, retail price, on-hand
+quantity and photo. Staff can enter a physical count and confirm it. It supports the phone
 camera and scanners that enter the barcode followed by Enter.
 
 ## Build the APK
@@ -49,5 +49,22 @@ inbound TCP 38443 on the staff network profile for the POS.
 Stock must still match the lookup quantity when the POS receives a count. If
 stock changed, scan again and verify the count. If the app offers **Retry same
 count**, it reuses the same request ID so a lost reply cannot apply the count twice.
-The pilot includes front-shop counts and product lookup. Receiving, individual
-handheld staff login, and offline count entry are future work.
+Choose **Edit product** after a lookup to change retail details or choose a product
+photo from the phone. An unused barcode offers **Add product** and creates a custom
+retail product. Use a separate shelf count to set on-hand quantity. Photos are stored
+with the POS database and included in database exports. Editing requires the updated
+Windows POS and remains limited to eligible front-shop products.
+
+## Receive an order
+
+Open **Receive Order**, then **Start scanning**. Each scan adds one unit to the
+draft and opens the camera for the next scan. For a box containing several POS
+retail units, scan the retail unit barcode and set the total unit quantity
+explicitly. Case barcode conversion is unavailable. Go back from the camera to
+review the draft, where tapping a line lets you change its quantity or remove it.
+Choose **Review & confirm → Confirm & post** to add all quantities to POS stock
+together. Unknown and restricted items must be resolved before they can be
+included. If confirmation is lost, use **Retry same receipt** on the original
+till with the same administrator. The POS applies a receipt only once.
+
+Individual handheld staff login and offline count entry are future work.

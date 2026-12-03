@@ -283,6 +283,17 @@ const DB = (() => {
       created_by        TEXT,
       created_at        DATETIME DEFAULT (datetime('now'))
     );
+    CREATE TABLE IF NOT EXISTS handheld_receipts (
+      request_id TEXT PRIMARY KEY,
+      request_body TEXT NOT NULL,
+      staff_id INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS product_photos (
+      source TEXT NOT NULL CHECK(source IN ('catalog', 'custom')),
+      product_id INTEGER NOT NULL,
+      jpeg TEXT NOT NULL,
+      PRIMARY KEY(source, product_id)
+    );
     CREATE TABLE IF NOT EXISTS audit_log (
       log_id         INTEGER PRIMARY KEY AUTOINCREMENT,
       event_time     DATETIME NOT NULL,
@@ -1252,6 +1263,7 @@ const DB = (() => {
     return all('SELECT * FROM custom_products ORDER BY description');
   }
   function deleteCustomProduct(id) {
+    run("DELETE FROM product_photos WHERE source='custom' AND product_id=?", [id]);
     run('DELETE FROM custom_products WHERE custom_product_id=?', [id]);
   }
 
@@ -1592,6 +1604,93 @@ const DB = (() => {
       price: effectivePrice(product).price };
   }
 
+  function getHandheldProductPage(barcode) {
+    const item = getHandheldProduct(barcode);
+    if (!item) {
+      const canonical = barcode.replace(/^0+/, '');
+      const exists = get(`SELECT 1 FROM products WHERE LTRIM(upc_unit,'0')=? OR LTRIM(gtin_unit,'0')=?
+        UNION ALL SELECT 1 FROM custom_products WHERE LTRIM(upc,'0')=? LIMIT 1`, Array(3).fill(canonical));
+      return { availability: exists ? 'unavailable' : 'missing' };
+    }
+    const row = item.source === 'catalog' ? get('SELECT * FROM products WHERE product_id=?', [item.id])
+      : get('SELECT * FROM custom_products WHERE custom_product_id=?', [item.id]);
+    const fields = {
+      description: row.description, price: effectivePrice(row).regular,
+      unit_cost: row.unit_cost ?? null, qty_threshold: row.qty_threshold ?? null,
+      gst_applicable: Boolean(row.gst_applicable), pst_applicable: Boolean(row.pst_applicable),
+      sku: row.sku || '', category: row.category || '', brand: row.brand || '',
+      location: row.location || '', notes: row.notes || '', tags: row.tags || '',
+      sale_price: row.sale_price ?? null, sale_start: row.sale_start || '', sale_end: row.sale_end || '',
+    };
+    const photo = get('SELECT jpeg FROM product_photos WHERE source=? AND product_id=?', [item.source, item.id])?.jpeg ?? null;
+    return { availability: 'available', ...item, fields, photo };
+  }
+
+  function saveHandheldProductPage(body, staff, fields) {
+    const current = getHandheldProductPage(body.barcode);
+    const creating = body.id === null;
+    if (creating ? current.availability !== 'missing' :
+      current.availability !== 'available' || current.id !== body.id || current.source !== body.source ||
+      !Object.keys(current.fields).every(key => current.fields[key] === body.expected?.[key]) ||
+      current.photo !== (body.expectedPhoto ?? null)) return null;
+    _db.run('BEGIN');
+    try {
+      let { id, source } = current;
+      if (creating) {
+        id = saveCustomProduct({ ...fields, upc: body.barcode, created_by: staff.name });
+        source = 'custom';
+      } else if (source === 'custom') {
+        const row = get('SELECT * FROM custom_products WHERE custom_product_id=?', [id]);
+        updateCustomProduct(id, { ...row, ...fields });
+      } else {
+        const row = get('SELECT * FROM products WHERE product_id=?', [id]);
+        updateCatalogProduct(id, { ...row, ...fields, price_override: fields.price === current.fields.price
+          ? row.price_override : fields.price });
+      }
+      if (typeof body.photo === 'string') {
+        run('INSERT OR REPLACE INTO product_photos VALUES (?,?,?)', [source, id, body.photo]);
+      } else if (body.photo === null) {
+        run('DELETE FROM product_photos WHERE source=? AND product_id=?', [source, id]);
+      }
+      logEvent(staff.name, creating ? 'HANDHELD_PRODUCT_ADD' : 'HANDHELD_PRODUCT_EDIT',
+        `${fields.description} (${body.barcode})`);
+      _db.run('COMMIT');
+    } catch (error) {
+      _db.run('ROLLBACK');
+      throw error;
+    }
+    return getHandheldProductPage(body.barcode);
+  }
+
+  function recordHandheldReceipt(body, staff) {
+    const request = JSON.stringify(body.lines.map(line => [line.barcode, line.source, line.id, line.quantity]).sort());
+    const existing = get('SELECT * FROM handheld_receipts WHERE request_id=?', [body.requestId]);
+    if (existing) return existing.staff_id === staff.staff_id && existing.request_body === request ? 'ok' : 'conflict';
+
+    const items = new Map();
+    for (const line of body.lines) {
+      const product = getHandheldProduct(line.barcode);
+      const key = `${line.source}:${line.id}`;
+      if (!product || product.id !== line.id || product.source !== line.source || items.has(key)) return 'changed';
+      items.set(key, { product, line });
+    }
+
+    _db.run('BEGIN');
+    try {
+      for (const { product, line } of items.values()) {
+        adjustStock(product.source, product.id, line.quantity);
+        logEvent(staff.name, 'HANDHELD_RECEIVE',
+          `${product.description} (${line.barcode}): +${line.quantity} · receipt ${body.requestId}`);
+      }
+      run('INSERT INTO handheld_receipts VALUES (?,?,?)', [body.requestId, request, staff.staff_id]);
+      _db.run('COMMIT');
+    } catch (error) {
+      _db.run('ROLLBACK');
+      throw error;
+    }
+    return 'ok';
+  }
+
   function recordHandheldCount(body, staff) {
     const request = JSON.stringify([body.barcode, body.id, body.source, body.expected, body.quantity]);
     const existing = get('SELECT * FROM handheld_counts WHERE request_id=?', [body.requestId]);
@@ -1908,6 +2007,7 @@ const DB = (() => {
     queryCatalogProducts, queryCustomProducts, getProductFacets, splitTags, normTags: _normTags,
     getCategoryCounts, renameCategory,
     exportDb, updateCatalogProduct, adjustStock, getHandheldProduct, recordHandheldCount, getLowStockProducts, searchProducts,
+    getHandheldProductPage, saveHandheldProductPage, recordHandheldReceipt,
     upsertProducts, upsertProductsSelective, getProductCount, getLastSyncTime,
     getSalesSummary, getInventoryValuation, getTotalCollectedInRange, getSalesByMethod, getSoldProducts, getTransactionsInRange,
     searchTransactionsByRx, linkPatientToTransaction,
