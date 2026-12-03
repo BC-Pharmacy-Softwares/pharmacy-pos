@@ -643,10 +643,10 @@ class SettingsScreen {
       <h3>Handheld Inventory</h3>
       <details>
         <summary>Install the Android app</summary>
-        <p>Scan this download QR with your Android phone’s camera and open the downloaded APK.
-          Once installed, open Handheld Inventory on the phone to scan the pairing QR below.</p>
+        <p>Scan this QR with your phone’s camera to download the latest PharmAid POS PDA APK.
+          Once installed, open PharmAid POS PDA to scan the pairing QR below.</p>
         <img src="assets/handheld-download-qr.png" width="220" height="220"
-             alt="Download the Handheld Inventory Android APK" />
+             alt="Download the latest PharmAid POS PDA APK" />
       </details>
       <h4>Pair a handheld</h4>
       <p>Pair a device on the staff network. Counts are recorded under the current administrator.
@@ -2503,6 +2503,7 @@ class SettingsScreen {
   }
 
   async _renderShelfTags(content) {
+    const esc = text => String(text ?? '').replace(/[&<>"]/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[ch]));
     const presetOpts = Object.entries(ShelfTags.PRESETS)
       .map(([k,v]) => `<option value="${k}">${v.name}</option>`).join('');
 
@@ -2514,7 +2515,7 @@ class SettingsScreen {
           Works on any printer — use Avery label sheets or a thermal label printer.
         </p>
 
-        <div style="display:grid;grid-template-columns:1fr 300px;gap:24px;align-items:start;">
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr));gap:20px;align-items:start;">
 
           <!-- LEFT: controls -->
           <div>
@@ -2542,11 +2543,12 @@ class SettingsScreen {
                   </label>`).join('')}
               </div>
               <div style="margin-top:10px;">
-                <label style="font-size:12px;">Barcode type</label>
+                <label for="st-barcode-type" style="font-size:12px;">Barcode format</label>
                 <select id="st-barcode-type" style="max-width:240px;margin-top:4px;">
-                  <option value="auto">Auto (UPC/EAN if numeric, else Code 128)</option>
-                  <option value="code128">Always Code 128</option>
+                  <option value="auto">Auto (UPC/EAN or Code 128)</option>
+                  <option value="code128">Code 128</option>
                 </select>
+                <div style="font-size:11px;color:var(--text-muted);margin-top:6px;">Auto uses the retail barcode format where possible. Unit price appears when a pack size is known.</div>
               </div>
             </div>
 
@@ -2562,6 +2564,7 @@ class SettingsScreen {
               <div id="st-search-results" style="display:none;max-height:160px;overflow-y:auto;
                    border:1px solid var(--border);border-radius:var(--radius);margin-top:6px;"></div>
               <div id="st-selected" style="margin-top:10px;max-height:220px;overflow-y:auto;"></div>
+              <div id="st-pda-batches" style="margin-top:12px;" aria-live="polite"></div>
             </div>
 
             <div style="display:flex;gap:8px;">
@@ -2605,9 +2608,10 @@ class SettingsScreen {
       // and the low-stock report but missed this third site (CLAUDE.md 1.4.17).
       price:       DB.effectivePrice(p).price,
       barcode:     p.upc || p.upc_unit || p.gtin_unit || '',
-      sku:         p.mckesson_item_no || '',
+      sku:         p.sku || p.mckesson_item_no || '',
       din:         p.din || '',
       packSize:    p.pack_size || null,
+      copies:      p.copies || 1,
     });
 
     const refreshPreview = () => {
@@ -2617,21 +2621,19 @@ class SettingsScreen {
       const sample = selected[0] || { description:'Sample Product Name 500mg', price:9.99, barcode:'064589001926', sku:'123456', din:'02246789' };
       const fields = getFields();
       if (fields.unitPrice && sample.packSize) sample.unitPrice = ShelfTags.unitPriceStr(sample.price, sample.packSize, 'unit');
-      // Render at ~3.5px/mm scale
-      const scale = 3.5;
-      preview.innerHTML = `<div style="width:${p.labelW*scale}px;height:${p.labelH*scale}px;
-        border:1px dashed #bbb;background:#fff;">${ShelfTags.buildTagHtml(sample, fields, p)}</div>`;
+      preview.innerHTML = `<div style="width:${p.labelW}mm;height:${p.labelH}mm;max-width:100%;
+        background:#fff;">${ShelfTags.buildTagHtml(sample, fields, p)}</div>`;
     };
 
     const refreshSelected = () => {
       const el = content.querySelector('#st-selected');
-      content.querySelector('#st-count').textContent =
-        selected.length ? `${selected.length} tag${selected.length!==1?'s':''}` : '';
+      const count = selected.reduce((total, tag) => total + tag.copies, 0);
+      content.querySelector('#st-count').textContent = count ? `${count} tag${count === 1 ? '' : 's'}` : '';
       if (!selected.length) { el.innerHTML = ''; refreshPreview(); return; }
       el.innerHTML = selected.map((s,i) => `
         <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;
              padding:5px 8px;border-bottom:1px solid var(--border);font-size:13px;">
-          <span style="flex:1;">${s.description}</span>
+          <span style="flex:1;">${esc(s.description)}${s.copies > 1 ? ` × ${s.copies}` : ''}</span>
           <span style="color:var(--text-muted);">$${Number(s.price||0).toFixed(2)}</span>
           <button class="btn btn-sm st-rm" data-i="${i}" style="color:var(--danger);background:none;border:none;cursor:pointer;">✕</button>
         </div>`).join('');
@@ -2640,6 +2642,50 @@ class SettingsScreen {
       }));
       refreshPreview();
     };
+
+    const batches = content.querySelector('#st-pda-batches');
+    const loaded = new Set();
+    const refreshBatches = () => {
+      if (!batches.isConnected || !Auth.isAdmin()) return;
+      batches.replaceChildren();
+      const queue = DB.getHandheldShelfTags();
+      if (!queue.length) return;
+      const heading = document.createElement('strong');
+      heading.textContent = 'From PharmAid POS PDA';
+      batches.append(heading);
+      queue.forEach(batch => {
+        const row = document.createElement('div');
+        row.style.cssText = 'display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-top:6px';
+        const size = document.createElement('span');
+        const copies = batch.products.reduce((total, product) => total + product.copies, 0);
+        size.textContent = `${batch.products.length} products · ${copies} tags${batch.unavailable ? ` · ${batch.unavailable} unavailable` : ''}`;
+        const load = document.createElement('button');
+        load.className = 'btn btn-outline btn-sm';
+        load.textContent = loaded.has(batch.id) ? 'Added to products' : 'Add to products';
+        load.disabled = !copies || loaded.has(batch.id);
+        load.onclick = () => {
+          selected.push(...batch.products.map(toTag));
+          loaded.add(batch.id);
+          refreshSelected();
+          refreshBatches();
+        };
+        const clear = document.createElement('button');
+        clear.className = 'btn btn-outline btn-sm';
+        clear.textContent = 'Remove batch';
+        clear.onclick = async () => {
+          DB.clearHandheldShelfTags(batch.id);
+          const saved = await DB.flush();
+          if (!saved) alert('Could not confirm that this batch was removed.');
+          refreshBatches();
+        };
+        row.append(size, load, clear);
+        batches.append(row);
+      });
+    };
+    this._shelfTagQueueEvents?.abort();
+    this._shelfTagQueueEvents = new AbortController();
+    window.addEventListener('handheld-shelf-tags', refreshBatches, { signal: this._shelfTagQueueEvents.signal });
+    refreshBatches();
 
     // Add all / low / clear
     content.querySelector('#st-add-all').addEventListener('click', () => {
@@ -2651,7 +2697,10 @@ class SettingsScreen {
       refreshSelected();
     });
     content.querySelector('#st-clear').addEventListener('click', () => {
-      selected.length = 0; refreshSelected();
+      selected.length = 0;
+      loaded.clear();
+      refreshSelected();
+      refreshBatches();
     });
 
     // Search
@@ -2671,7 +2720,7 @@ class SettingsScreen {
         resEl.innerHTML = all.map((p,i) => `
           <div class="st-res" data-i="${i}" style="padding:7px 10px;cursor:pointer;font-size:13px;
                ${i<all.length-1?'border-bottom:1px solid var(--border);':''}">
-            ${p.description} <span style="color:var(--text-muted);">$${Number(p.price ?? p.price_override ?? p.suggested_retail ?? 0).toFixed(2)}</span>
+            ${esc(p.description)} <span style="color:var(--text-muted);">$${DB.effectivePrice(p).price.toFixed(2)}</span>
           </div>`).join('');
         resEl.style.display = 'block';
         resEl.querySelectorAll('.st-res').forEach(d => d.addEventListener('click', () => {
@@ -2688,10 +2737,10 @@ class SettingsScreen {
     // Print / PDF
     const buildDoc = () => {
       const fields = getFields();
-      const tags = selected.map(s => ({
+      const tags = selected.flatMap(s => Array.from({ length: s.copies }, () => ({
         ...s,
         unitPrice: fields.unitPrice && s.packSize ? ShelfTags.unitPriceStr(s.price, s.packSize, 'unit') : '',
-      }));
+      })));
       return ShelfTags.buildSheet(tags, fields, content.querySelector('#st-preset').value);
     };
 
@@ -2994,6 +3043,7 @@ class SettingsScreen {
     const showProductModal = (p = null) => {
       const isNew     = !p;
       const isCatalog = p?._source === 'catalog';
+      const photo = p && DB.getProductPhoto(isCatalog ? 'catalog' : 'custom', isCatalog ? p.product_id : p.custom_product_id);
       const title     = isNew ? 'Add Custom Product' : isCatalog ? `Edit Catalog Product` : 'Edit Custom Product';
       const facets    = DB.getProductFacets();
       const catOpts   = Array.from(new Set([...DEFAULT_CATEGORIES, ...facets.categories]))
@@ -3009,6 +3059,13 @@ class SettingsScreen {
             <button class="modal-close">&times;</button>
           </div>
           <div class="modal-body">
+
+            ${isNew ? '' : `<div class="form-group">
+              <label>Product photo</label>
+              ${photo ? `<img src="data:image/jpeg;base64,${esc(photo)}" alt="${esc(p.description)}"
+                style="display:block;max-width:100%;max-height:220px;object-fit:contain;" />`
+                : '<span style="display:block;color:var(--text-muted);">Add a photo from PharmAid POS PDA.</span>'}
+            </div>`}
 
             <!-- Both product types get the SAME card (1.4.17). Only the source
                  line and the price hint differ, because a catalogue price comes
@@ -5489,6 +5546,7 @@ class SettingsScreen {
   }
 
   detach() {
+    this._shelfTagQueueEvents?.abort();
     this._detached = true;
     if (this._narc && this._narc.detach) { try { this._narc.detach(); } catch (_) {} }
     this._narc = null;

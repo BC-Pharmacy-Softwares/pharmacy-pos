@@ -33,14 +33,14 @@ public final class MainActivity extends ComponentActivity {
     private JSONObject product;
     private JSONObject productPage;
     private ProductEditor editor;
-    private ReceiveOrder receiving;
+    private ScanBatch batch;
     private JSONObject pending;
     private String lookedUpBarcode;
     private TextView status, details;
     private ImageView photo;
     private EditText barcode, quantity;
-    private Button pair, scan, lookup, save, edit, receive;
-    private boolean pairingScan, receivingScan, busy;
+    private Button pair, scan, lookup, save, edit, receive, labels;
+    private boolean pairingScan, batchScan, busy;
 
     private final ActivityResultLauncher<String> photoPicker = registerForActivityResult(
             new ActivityResultContracts.GetContent(), uri -> {
@@ -50,9 +50,9 @@ public final class MainActivity extends ComponentActivity {
     private final ActivityResultLauncher<ScanOptions> scanner = registerForActivityResult(
             new ScanContract(), result -> {
                 String value = result.getContents();
-                if (receivingScan) {
-                    receivingScan = false;
-                    if (value != null && receiving != null) receiving.scan(value, true);
+                if (batchScan) {
+                    batchScan = false;
+                    if (value != null && batch != null) batch.scan(value, true);
                     return;
                 }
                 if (value == null) return;
@@ -77,13 +77,20 @@ public final class MainActivity extends ComponentActivity {
         TextView title = new TextView(this);
         title.setText(R.string.app_name);
         title.setTextSize(26);
+        title.setTextColor(0xff173c2d);
+        title.setTypeface(null, android.graphics.Typeface.BOLD);
         panel.addView(title);
         status = new TextView(this);
         status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         status.setText("Pair with the Windows POS to start.");
         panel.addView(status);
-        pair = button(panel, "Scan POS pairing QR", () -> startScan(true));
-        receive = button(panel, "Receive Order", this::openReceiving);
+        pair = button(panel, "Pair with the Windows POS", () -> startScan(true));
+        section(panel, "Delivery and printing", "Use the same till you paired with.");
+        receive = button(panel, "Receive Order", () -> openBatch(false));
+        hint(panel, "Scan a delivery, review quantities, and post the batch to stock.");
+        labels = button(panel, "Shelf Tags / Price Stickers", () -> openBatch(true));
+        hint(panel, "Scan several products, set label copies, and send them to Windows for printing.");
+        section(panel, "Product lookup", "View a product, edit its details and photo, or add a new barcode.");
         barcode = input(panel, "Product barcode");
         barcode.setImeOptions(EditorInfo.IME_ACTION_SEARCH);
         barcode.setOnEditorActionListener((view, action, event) -> {
@@ -106,6 +113,7 @@ public final class MainActivity extends ComponentActivity {
         photo.setContentDescription("Product photo");
         panel.addView(photo);
         edit = button(panel, "Edit product", this::editProduct);
+        section(panel, "Shelf count", "Set the total physically on the shelf. Use Receive Order for incoming stock.");
         quantity = input(panel, "Counted quantity");
         save = button(panel, "Save shelf count", this::save);
         refresh();
@@ -124,9 +132,29 @@ public final class MainActivity extends ComponentActivity {
     private Button button(LinearLayout panel, String label, Runnable action) {
         Button button = new Button(this);
         button.setText(label);
+        button.setAllCaps(false);
         button.setOnClickListener(view -> action.run());
         panel.addView(button);
         return button;
+    }
+
+    private void section(LinearLayout panel, String title, String description) {
+        TextView heading = new TextView(this);
+        heading.setText(title);
+        heading.setTextSize(18);
+        heading.setTextColor(0xff173c2d);
+        heading.setTypeface(null, android.graphics.Typeface.BOLD);
+        LinearLayout.LayoutParams spacing = new LinearLayout.LayoutParams(-1, -2);
+        spacing.topMargin = (int) (18 * getResources().getDisplayMetrics().density);
+        panel.addView(heading, spacing);
+        hint(panel, description);
+    }
+
+    private void hint(LinearLayout panel, String description) {
+        TextView hint = new TextView(this);
+        hint.setText(description);
+        hint.setTextColor(0xff46564e);
+        panel.addView(hint);
     }
 
     private EditText input(LinearLayout panel, String hint) {
@@ -147,6 +175,7 @@ public final class MainActivity extends ComponentActivity {
         quantity.setEnabled(ready && product != null && pending == null);
         save.setEnabled(ready && product != null);
         receive.setEnabled(ready && pending == null);
+        labels.setEnabled(ready && pending == null);
         edit.setEnabled(ready && pending == null);
         edit.setVisibility(productPage == null ? View.GONE : View.VISIBLE);
         edit.setText(product == null ? "Add product" : "Edit product");
@@ -163,16 +192,17 @@ public final class MainActivity extends ComponentActivity {
         scanner.launch(options);
     }
 
-    private void openReceiving() {
+    private void openBatch(boolean printingLabels) {
         if (pos == null || busy) return;
-        receiving = new ReceiveOrder(this, pos.tillId, () -> {
-            receivingScan = true;
+        batch = new ScanBatch(this, pos.tillId, printingLabels, () -> {
+            batchScan = true;
             ScanOptions options = new ScanOptions();
             options.setDesiredBarcodeFormats(ScanOptions.PRODUCT_CODE_TYPES);
-            options.setPrompt("Scan the next retail unit · Back to review the order");
+            options.setPrompt(printingLabels ? "Scan the next product · Back to review labels"
+                    : "Scan the next retail unit · Back to review the order");
             scanner.launch(options);
         }, this::receiveRequest);
-        receiving.show();
+        batch.show();
     }
 
     private void receiveRequest(String path, JSONObject body, Consumer<JSONObject> success,
@@ -190,8 +220,8 @@ public final class MainActivity extends ComponentActivity {
                      ((InventoryConnection.ResponseException) error).status == 403)) {
                 pos = null;
                 clearProduct();
-                receiving.close();
-                status.setText("Pair with the same till and administrator to resume the receiving draft.");
+                batch.close();
+                status.setText("Pair with the same till and administrator to resume the draft.");
             } else {
                 status.setText("Connected to the POS.");
             }

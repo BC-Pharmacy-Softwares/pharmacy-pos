@@ -34,6 +34,7 @@ test('handheld uses live stock, protects controlled items, and saves a count onc
     const saved = DB.saveHandheldProductPage(edit, staff, { ...page.fields, brand: 'PharmAid' });
     assert.equal(saved.fields.brand, 'PharmAid');
     assert.equal(saved.photo, edit.photo);
+    assert.equal(DB.getProductPhoto('catalog', page.id), edit.photo);
     assert.equal(saved.quantity, 8);
     assert.equal(DB.saveHandheldProductPage(edit, staff, page.fields), null);
     const newProduct = { barcode: '98765432', id: null };
@@ -84,6 +85,16 @@ test('handheld uses live stock, protects controlled items, and saves a count onc
     assert.equal(DB.getHandheldProduct(newProduct.barcode).quantity, 2);
     assert.equal(DB.getHandheldProduct(otherBarcode).quantity, 3);
     assert.equal(DB.get("SELECT count(*) AS total FROM audit_log WHERE event_type='HANDHELD_RECEIVE'").total, 2);
+    assert.equal(DB.queueHandheldShelfTags(invalid, staff), 'changed');
+    assert.equal(DB.queueHandheldShelfTags(receipt, staff), 'ok');
+    assert.equal(DB.queueHandheldShelfTags(receipt, staff), 'ok');
+    const queue = DB.getHandheldShelfTags();
+    assert.equal(queue.length, 1);
+    assert.deepEqual(Array.from(queue[0].products, product => product.copies), [2, 4]);
+    assert.equal(DB.getHandheldProduct(otherBarcode).quantity, 3);
+    DB.clearHandheldShelfTags(receipt.requestId);
+    assert.equal(DB.queueHandheldShelfTags(receipt, staff), 'ok');
+    assert.equal(DB.getHandheldShelfTags().length, 0);
   } finally {
     sql.close();
   }

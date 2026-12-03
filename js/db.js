@@ -288,6 +288,13 @@ const DB = (() => {
       request_body TEXT NOT NULL,
       staff_id INTEGER NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS handheld_shelf_tags (
+      request_id TEXT PRIMARY KEY,
+      request_body TEXT NOT NULL,
+      staff_id INTEGER NOT NULL,
+      created_at DATETIME DEFAULT (datetime('now')),
+      cleared INTEGER NOT NULL DEFAULT 0
+    );
     CREATE TABLE IF NOT EXISTS product_photos (
       source TEXT NOT NULL CHECK(source IN ('catalog', 'custom')),
       product_id INTEGER NOT NULL,
@@ -1622,7 +1629,7 @@ const DB = (() => {
       location: row.location || '', notes: row.notes || '', tags: row.tags || '',
       sale_price: row.sale_price ?? null, sale_start: row.sale_start || '', sale_end: row.sale_end || '',
     };
-    const photo = get('SELECT jpeg FROM product_photos WHERE source=? AND product_id=?', [item.source, item.id])?.jpeg ?? null;
+    const photo = getProductPhoto(item.source, item.id);
     return { availability: 'available', ...item, fields, photo };
   }
 
@@ -1662,18 +1669,58 @@ const DB = (() => {
     return getHandheldProductPage(body.barcode);
   }
 
+  function getProductPhoto(source, id) {
+    return get('SELECT jpeg FROM product_photos WHERE source=? AND product_id=?', [source, id])?.jpeg ?? null;
+  }
+
+  function resolveHandheldBatch(lines) {
+    const items = new Map();
+    for (const line of lines) {
+      const product = getHandheldProduct(line.barcode);
+      const key = `${line.source}:${line.id}`;
+      if (!product || product.id !== line.id || product.source !== line.source || items.has(key)) return null;
+      items.set(key, { product, line });
+    }
+    return items;
+  }
+
+  function queueHandheldShelfTags(body, staff) {
+    const request = JSON.stringify(body.lines.map(({ barcode, source, id, quantity }) =>
+      ({ barcode, source, id, quantity })));
+    const existing = get('SELECT * FROM handheld_shelf_tags WHERE request_id=?', [body.requestId]);
+    if (existing) return existing.staff_id === staff.staff_id && existing.request_body === request ? 'ok' : 'conflict';
+    if (!resolveHandheldBatch(body.lines)) return 'changed';
+    run('INSERT INTO handheld_shelf_tags (request_id, request_body, staff_id) VALUES (?,?,?)',
+      [body.requestId, request, staff.staff_id]);
+    return 'ok';
+  }
+
+  function getHandheldShelfTags() {
+    return all('SELECT request_id, request_body FROM handheld_shelf_tags WHERE cleared=0 ORDER BY rowid')
+      .map(batch => {
+        const saved = JSON.parse(batch.request_body);
+        const products = saved.flatMap(line => {
+          const product = getHandheldProduct(line.barcode);
+          if (!product || product.id !== line.id || product.source !== line.source) return [];
+          const row = line.source === 'catalog' ? get('SELECT * FROM products WHERE product_id=?', [line.id])
+            : get('SELECT * FROM custom_products WHERE custom_product_id=?', [line.id]);
+          return [{ ...row, copies: line.quantity }];
+        });
+        return { id: batch.request_id, products, unavailable: saved.length - products.length };
+      });
+  }
+
+  function clearHandheldShelfTags(id) {
+    run('UPDATE handheld_shelf_tags SET cleared=1 WHERE request_id=?', [id]);
+  }
+
   function recordHandheldReceipt(body, staff) {
     const request = JSON.stringify(body.lines.map(line => [line.barcode, line.source, line.id, line.quantity]).sort());
     const existing = get('SELECT * FROM handheld_receipts WHERE request_id=?', [body.requestId]);
     if (existing) return existing.staff_id === staff.staff_id && existing.request_body === request ? 'ok' : 'conflict';
 
-    const items = new Map();
-    for (const line of body.lines) {
-      const product = getHandheldProduct(line.barcode);
-      const key = `${line.source}:${line.id}`;
-      if (!product || product.id !== line.id || product.source !== line.source || items.has(key)) return 'changed';
-      items.set(key, { product, line });
-    }
+    const items = resolveHandheldBatch(body.lines);
+    if (!items) return 'changed';
 
     _db.run('BEGIN');
     try {
@@ -2007,7 +2054,8 @@ const DB = (() => {
     queryCatalogProducts, queryCustomProducts, getProductFacets, splitTags, normTags: _normTags,
     getCategoryCounts, renameCategory,
     exportDb, updateCatalogProduct, adjustStock, getHandheldProduct, recordHandheldCount, getLowStockProducts, searchProducts,
-    getHandheldProductPage, saveHandheldProductPage, recordHandheldReceipt,
+    getHandheldProductPage, getProductPhoto, saveHandheldProductPage, recordHandheldReceipt,
+    queueHandheldShelfTags, getHandheldShelfTags, clearHandheldShelfTags,
     upsertProducts, upsertProductsSelective, getProductCount, getLastSyncTime,
     getSalesSummary, getInventoryValuation, getTotalCollectedInRange, getSalesByMethod, getSoldProducts, getTransactionsInRange,
     searchTransactionsByRx, linkPatientToTransaction,

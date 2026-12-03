@@ -37,7 +37,7 @@ is a Mac (this repo). **Codex cannot run the app** — the user tests on Windows
 - **Must stay in sync with** `electron-app/package.json` `"version"` (that names the installer `.exe`).
 - Shown in-app on the **login screen** and **Settings top-right**.
 - Scheme: `MAJOR.MINOR.PATCH`. Most builds = PATCH bump.
-- **Current source version: 2.1.33**
+- **Current source version: 2.1.34**
 - When making a build, bump both files and note it in the Work Log below.
 
 ---
@@ -164,6 +164,10 @@ pharmacy-pos/
 ---
 
 ## Work Log (newest first — append new entries here)
+
+### 2026-12-03 — PDA shelf-tag batches and desktop product photos (POS 2.1.34, Android 0.1.4)
+- Clarified PDA actions and added a shelf-tag scan mode with copy counts. The Windows Shelf Tags screen loads queued PDA batches and uses current POS prices. The Windows product editor shows photos saved by the PDA. Compact labels keep space for product names.
+
 
 ### 2026-12-03 — PDA order receiving (POS 2.1.33, Android 0.1.3)
 - Added a batch receiving draft with repeated unit scans, quantity review and a single confirmation. POS commits all lines together, audits each increase and deduplicates receipt retries. The PDA retains an unconfirmed receipt for the same till. Case conversion is manual.

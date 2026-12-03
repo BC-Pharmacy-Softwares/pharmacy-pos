@@ -42,12 +42,13 @@ function createHandheld(directory, requestInventory) {
     };
     const fail = (status, error) => reply(status, { error });
     if (req.method !== 'POST' ||
-        !['/pair', '/lookup', '/count', '/product', '/product-save', '/receive-order'].includes(req.url)) {
+        !['/pair', '/lookup', '/count', '/product', '/product-save', '/receive-order', '/shelf-tags'].includes(req.url)) {
       return fail(404, 'Unknown inventory operation.');
     }
     try {
       let raw = '';
-      const limit = req.url === '/product-save' ? 580000 : req.url === '/receive-order' ? 24576 : 4096;
+      const limit = req.url === '/product-save' ? 580000
+        : ['/receive-order', '/shelf-tags'].includes(req.url) ? 24576 : 4096;
       for await (const chunk of req) {
         raw += chunk.toString();
         if (raw.length > limit) {

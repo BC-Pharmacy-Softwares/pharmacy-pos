@@ -177,7 +177,7 @@ const ShelfTags = (() => {
       .replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
 
     // Scale font to label height
-    const small  = preset.labelH < 20;
+    const small  = preset.labelH <= 26;
     const nameSize  = small ? '7pt'  : '9pt';
     const priceSize = small ? '13pt' : preset.labelH < 40 ? '20pt' : '26pt';
     const metaSize  = small ? '6pt'  : '7pt';

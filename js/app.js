@@ -79,18 +79,25 @@
     const reply = (status, error) => ({ status, body: { error } });
     const staff = DB.getStaff(staffId);
     if (!staff?.active || staff.role !== 'ADMIN') return reply(403, 'An active Administrator must pair this device.');
-    if (action === 'receive-order') {
+    if (action === 'receive-order' || action === 'shelf-tags') {
+      const labels = action === 'shelf-tags';
       if (typeof body.requestId !== 'string' || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(body.requestId) ||
           !Array.isArray(body.lines) || body.lines.length < 1 || body.lines.length > 100 ||
           body.lines.some(line => !line || typeof line.barcode !== 'string' || !/^\d{8,14}$/.test(line.barcode) ||
             !Number.isSafeInteger(line.id) || line.id < 1 || !['catalog', 'custom'].includes(line.source) ||
             !Number.isSafeInteger(line.quantity) || line.quantity < 1 || line.quantity > 999999)) {
-        return reply(400, 'Check the receiving quantities and product lines.');
+        return reply(400, 'Check the quantities and product lines.');
       }
-      const result = DB.recordHandheldReceipt(body, staff);
-      if (result === 'changed') return reply(422, 'A receiving line changed or is unavailable. Review the products and scan it again.');
-      if (result !== 'ok') return reply(409, 'This receipt does not match the original submission. Use the original till and administrator.');
-      if (!(await DB.flush())) return reply(503, 'Save could not be confirmed. Retry the same receipt.');
+      if (labels && body.lines.reduce((sum, line) => sum + line.quantity, 0) > 300) {
+        return reply(422, 'A label batch can contain up to 300 copies.');
+      }
+      const result = labels ? DB.queueHandheldShelfTags(body, staff) : DB.recordHandheldReceipt(body, staff);
+      if (result === 'changed') return reply(422, 'A product changed or is unavailable. Remove that line and scan it again.');
+      if (result !== 'ok') return reply(409, 'Use the original till and administrator to retry this batch.');
+      if (!(await DB.flush())) return reply(503, 'Save could not be confirmed. Retry the same batch.');
+      if (labels) {
+        window.dispatchEvent(new Event('handheld-shelf-tags'));
+      }
       return { status: 200, body: { saved: true } };
     }
     if (typeof body.barcode !== 'string' || !/^\d{8,14}$/.test(body.barcode)) {

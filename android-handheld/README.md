@@ -68,3 +68,15 @@ included. If confirmation is lost, use **Retry same receipt** on the original
 till with the same administrator. The POS applies a receipt only once.
 
 Individual handheld staff login and offline count entry are future work.
+
+## Send shelf tags to the Windows POS
+
+Open **Shelf Tags / Price Stickers**, scan products, and tap a line to adjust
+its number of label copies. Choose **Review labels → Send to POS**. On the
+paired till, open **Settings → Printing → Shelf Tags** and use **Add to
+products** on the incoming batch. Choose the paper or roll size and print or
+save a PDF. Remove the batch from the queue when finished. A label batch
+does not change stock.
+
+On Windows, open a product in **Settings → Products & Checkout → Products**
+to see the photo saved from the PDA.

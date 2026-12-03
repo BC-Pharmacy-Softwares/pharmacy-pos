@@ -22,13 +22,14 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.function.Consumer;
 
-final class ReceiveOrder {
+final class ScanBatch {
     private static final int MAX_LINES = 100;
     private static final int MAX_QUANTITY = 999999;
     private final Activity activity;
     private final SharedPreferences storage;
     private final Runnable camera;
     private final Request request;
+    private final boolean labels;
     private final Map<String, JSONObject> lines = new LinkedHashMap<>();
     private JSONObject submitted;
     private AlertDialog dialog;
@@ -38,11 +39,12 @@ final class ReceiveOrder {
     private LinearLayout list;
     private boolean busy;
 
-    ReceiveOrder(Activity activity, String tillId, Runnable camera, Request request) {
+    ScanBatch(Activity activity, String tillId, boolean labels, Runnable camera, Request request) {
         this.activity = activity;
+        this.labels = labels;
         this.camera = camera;
         this.request = request;
-        storage = activity.getSharedPreferences("receive-" + tillId, Activity.MODE_PRIVATE);
+        storage = activity.getSharedPreferences((labels ? "shelf-tags-" : "receive-") + tillId, Activity.MODE_PRIVATE);
     }
 
     void show() {
@@ -52,7 +54,8 @@ final class ReceiveOrder {
         panel.setPadding(pad, pad / 2, pad, pad);
         status = new TextView(activity);
         status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
-        status.setText("Scan each stock unit. Use Back in the camera to review the order.");
+        status.setText(labels ? "Scan products for labels. Each scan adds one label copy. Use Back to review the batch."
+                : "Scan each stock unit. Use Back in the camera to review the order.");
         panel.addView(status);
         barcode = new EditText(activity);
         barcode.setSingleLine(true);
@@ -82,7 +85,7 @@ final class ReceiveOrder {
         panel.addView(list);
         ScrollView scroll = new ScrollView(activity);
         scroll.addView(panel);
-        dialog = new AlertDialog.Builder(activity).setTitle("Receive Order").setView(scroll)
+        dialog = new AlertDialog.Builder(activity).setTitle(labels ? "Shelf Tags / Price Stickers" : "Receive Order").setView(scroll)
                 .setNegativeButton("Close", null).setPositiveButton("Review & confirm", null).create();
         restore();
         dialog.show();
@@ -117,6 +120,10 @@ final class ReceiveOrder {
                                 .put("quantity", 0);
                     }
                     int quantity = line.getInt("quantity") + 1;
+                    if (labels && total() >= 300) {
+                        setBusy(false, "This batch has 300 labels. Send it before adding more.");
+                        return;
+                    }
                     if (quantity > MAX_QUANTITY) {
                         setBusy(false, "Maximum quantity reached for this product.");
                         return;
@@ -145,9 +152,10 @@ final class ReceiveOrder {
         dialog.setCancelable(!busy);
         dialog.getButton(AlertDialog.BUTTON_NEGATIVE).setEnabled(!busy);
         Button confirm = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
-        confirm.setText(submitted == null ? "Review & confirm" : "Retry same receipt");
+        confirm.setText(submitted == null ? (labels ? "Review labels" : "Review & confirm")
+                : (labels ? "Retry same batch" : "Retry same receipt"));
         confirm.setEnabled(!busy && !lines.isEmpty());
-        summary.setText(lines.size() + " products · " + total() + " units");
+        summary.setText(lines.size() + " products · " + total() + (labels ? " labels" : " units"));
         list.removeAllViews();
         for (JSONObject line : lines.values()) {
             Button row = new Button(activity);
@@ -172,6 +180,10 @@ final class ReceiveOrder {
                     try {
                         int count = Integer.parseInt(quantity.getText().toString());
                         if (count < 1 || count > MAX_QUANTITY) throw new NumberFormatException();
+                        if (labels && total() - line.optInt("quantity") + count > 300) {
+                            status.setText("A batch can contain up to 300 labels.");
+                            return;
+                        }
                         line.put("quantity", count);
                         persist();
                         render();
@@ -190,9 +202,10 @@ final class ReceiveOrder {
         for (JSONObject line : lines.values()) {
             review.append(line.optInt("quantity")).append(" × ").append(line.optString("description")).append('\n');
         }
-        new AlertDialog.Builder(activity).setTitle("Receive " + total() + " units?")
+        String title = labels ? "Send " + total() + " labels to the POS?" : "Receive " + total() + " units?";
+        new AlertDialog.Builder(activity).setTitle(title)
                 .setMessage(review.toString().trim()).setNegativeButton("Keep scanning", null)
-                .setPositiveButton("Confirm & post", (d, w) -> {
+                .setPositiveButton(labels ? "Send to POS" : "Confirm & post", (d, w) -> {
                     try {
                         JSONArray receiptLines = new JSONArray();
                         for (JSONObject line : lines.values()) {
@@ -214,17 +227,18 @@ final class ReceiveOrder {
             setBusy(false, "Could not save the receipt on this device. Try again before posting.");
             return;
         }
-        setBusy(true, "Posting the receipt to the POS…");
-        request.send("receive-order", submitted, response -> {
+        setBusy(true, labels ? "Sending labels to the POS…" : "Posting the receipt to the POS…");
+        request.send(labels ? "shelf-tags" : "receive-order", submitted, response -> {
             if (!response.optBoolean("saved")) {
-                setBusy(false, "The POS did not confirm the save. Retry the same receipt.");
+                setBusy(false, "The POS did not confirm the save. Retry the same batch.");
                 return;
             }
             int units = total();
             submitted = null;
             lines.clear();
             persist();
-            setBusy(false, "Received " + units + " units into POS stock.");
+            setBusy(false, labels ? "Sent " + units + " labels. On Windows, open Printing → Shelf Tags and add the batch to products."
+                    : "Received " + units + " units into POS stock.");
         }, error -> {
             if (error instanceof InventoryConnection.ResponseException &&
                     ((InventoryConnection.ResponseException) error).status == 422) {
@@ -263,7 +277,7 @@ final class ReceiveOrder {
                 JSONObject line = draft.getJSONObject(i);
                 lines.put(key(line), line);
             }
-            if (submitted != null) status.setText("A receipt is awaiting confirmation. Retry it to check whether it was saved.");
+            if (submitted != null) status.setText("A batch is awaiting confirmation. Retry it to check whether it was saved.");
         } catch (JSONException error) {
             status.setText("Could not read the saved receiving draft.");
         }
