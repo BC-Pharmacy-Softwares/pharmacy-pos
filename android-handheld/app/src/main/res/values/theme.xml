@@ -1,0 +1,19 @@
+<resources>
+    <color name="pda_green">#1E4031</color>
+    <color name="pda_gold">#E9A93C</color>
+    <color name="pda_background">#F4F3EE</color>
+    <color name="pda_surface">#FFFFFF</color>
+    <color name="pda_text">#203229</color>
+    <color name="pda_secondary_text">#4E6258</color>
+    <color name="pda_outline">#CDD9D0</color>
+    <color name="pda_soft_green">#EAF1EC</color>
+    <color name="pda_soft_gold">#FFF3D9</color>
+    <color name="pda_disabled_text">#52645B</color>
+    <style name="PdaTheme" parent="android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:fontFamily">sans</item>
+        <item name="android:colorAccent">@color/pda_green</item>
+        <item name="android:windowBackground">@color/pda_background</item>
+        <item name="android:statusBarColor">@color/pda_green</item>
+        <item name="android:navigationBarColor">@color/pda_green</item>
+    </style>
+</resources>

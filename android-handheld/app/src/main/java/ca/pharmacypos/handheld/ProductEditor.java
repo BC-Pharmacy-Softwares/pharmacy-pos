@@ -80,16 +80,18 @@ final class ProductEditor {
         if (!page.isNull("photo")) renderPhoto(page.optString("photo"));
         Button choose = new Button(activity);
         choose.setText("Choose product photo");
+        PdaStyle.button(choose, true);
         choose.setOnClickListener(view -> pickPhoto.run());
-        form.addView(choose);
+        form.addView(choose, PdaStyle.row(activity, 8));
         Button remove = new Button(activity);
         remove.setText("Remove photo");
+        PdaStyle.button(remove, false);
         remove.setOnClickListener(view -> {
             photo = null;
             photoChanged = true;
             image.setImageDrawable(null);
         });
-        form.addView(remove);
+        form.addView(remove, PdaStyle.row(activity, 8));
         error = new TextView(activity);
         error.setAccessibilityLiveRegion(android.view.View.ACCESSIBILITY_LIVE_REGION_POLITE);
         form.addView(error);
@@ -107,13 +109,14 @@ final class ProductEditor {
         EditText field = new EditText(activity);
         field.setSingleLine(true);
         if (fields == number) field.setInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL);
+        PdaStyle.input(field);
         field.setText(values.isNull(key) ? "" : values.optString(key));
         field.setId(android.view.View.generateViewId());
         TextView caption = new TextView(activity);
         caption.setText(label);
         caption.setLabelFor(field.getId());
-        form.addView(caption);
-        form.addView(field);
+        form.addView(caption, PdaStyle.row(activity, 8));
+        form.addView(field, PdaStyle.row(activity, 4));
         fields.put(key, field);
     }
 

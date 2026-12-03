@@ -61,6 +61,7 @@ final class ScanBatch {
         barcode.setSingleLine(true);
         barcode.setHint("Retail barcode");
         barcode.setInputType(InputType.TYPE_CLASS_NUMBER);
+        PdaStyle.input(barcode);
         barcode.setImeOptions(EditorInfo.IME_ACTION_DONE);
         barcode.setOnEditorActionListener((view, action, event) -> {
             if (action == EditorInfo.IME_ACTION_DONE || event != null && event.getKeyCode() == KeyEvent.KEYCODE_ENTER) {
@@ -69,17 +70,19 @@ final class ScanBatch {
             }
             return false;
         });
-        panel.addView(barcode);
+        panel.addView(barcode, PdaStyle.row(activity, 8));
         add = new Button(activity);
         add.setText("Add barcode");
+        PdaStyle.button(add, false);
         add.setOnClickListener(view -> scan(barcode.getText().toString(), false));
-        panel.addView(add);
+        panel.addView(add, PdaStyle.row(activity, 8));
         scan = new Button(activity);
         scan.setText("Start scanning");
+        PdaStyle.button(scan, true);
         scan.setOnClickListener(view -> camera.run());
-        panel.addView(scan);
+        panel.addView(scan, PdaStyle.row(activity, 8));
         summary = new TextView(activity);
-        panel.addView(summary);
+        panel.addView(summary, PdaStyle.row(activity, 12));
         list = new LinearLayout(activity);
         list.setOrientation(LinearLayout.VERTICAL);
         panel.addView(list);
@@ -159,11 +162,11 @@ final class ScanBatch {
         list.removeAllViews();
         for (JSONObject line : lines.values()) {
             Button row = new Button(activity);
-            row.setAllCaps(false);
+            PdaStyle.button(row, false);
             row.setText(line.optString("description") + " · " + line.optInt("quantity"));
             row.setEnabled(editable);
             row.setOnClickListener(view -> edit(line));
-            list.addView(row);
+            list.addView(row, PdaStyle.row(activity, 6));
         }
     }
 

@@ -3,6 +3,7 @@ package ca.pharmacypos.handheld;
 import android.os.Bundle;
 import android.graphics.BitmapFactory;
 import android.text.InputType;
+import android.view.Gravity;
 import android.view.View;
 import android.view.inputmethod.EditorInfo;
 import android.widget.Button;
@@ -36,7 +37,7 @@ public final class MainActivity extends ComponentActivity {
     private ScanBatch batch;
     private JSONObject pending;
     private String lookedUpBarcode;
-    private TextView status, details;
+    private TextView connection, status, details;
     private ImageView photo;
     private EditText barcode, quantity;
     private Button pair, scan, lookup, save, edit, receive, labels;
@@ -67,31 +68,23 @@ public final class MainActivity extends ComponentActivity {
         super.onCreate(state);
         if (state != null) pairingScan = state.getBoolean("pairingScan");
         ScrollView scroll = new ScrollView(this);
+        scroll.setFillViewport(true);
+        scroll.setBackgroundColor(getColor(R.color.pda_background));
         LinearLayout panel = new LinearLayout(this);
         panel.setOrientation(LinearLayout.VERTICAL);
-        int padding = (int) (20 * getResources().getDisplayMetrics().density);
+        int padding = PdaStyle.dp(this, 16);
         panel.setPadding(padding, padding, padding, padding);
         scroll.addView(panel);
         setContentView(scroll);
 
-        TextView title = new TextView(this);
-        title.setText(R.string.app_name);
-        title.setTextSize(26);
-        title.setTextColor(0xff173c2d);
-        title.setTypeface(null, android.graphics.Typeface.BOLD);
-        panel.addView(title);
-        status = new TextView(this);
+        addHeader(panel);
+        status = PdaStyle.text(this, "Pair with the Windows POS to start.", 14, R.color.pda_secondary_text, false);
         status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
-        status.setText("Pair with the Windows POS to start.");
-        panel.addView(status);
-        pair = button(panel, "Pair with the Windows POS", () -> startScan(true));
-        section(panel, "Delivery and printing", "Use the same till you paired with.");
-        receive = button(panel, "Receive Order", () -> openBatch(false));
-        hint(panel, "Scan a delivery, review quantities, and post the batch to stock.");
-        labels = button(panel, "Shelf Tags / Price Stickers", () -> openBatch(true));
-        hint(panel, "Scan several products, set label copies, and send them to Windows for printing.");
-        section(panel, "Product lookup", "View a product, edit its details and photo, or add a new barcode.");
-        barcode = input(panel, "Product barcode");
+        panel.addView(status, PdaStyle.row(this, 10));
+        pair = button(panel, "Pair with Windows POS", false, () -> startScan(true));
+        LinearLayout products = section(panel, "Product lookup", "Find an item, edit its details or photo, or add a new barcode.");
+        scan = button(products, "Scan product", true, () -> startScan(false));
+        barcode = input(products, "Product barcode");
         barcode.setImeOptions(EditorInfo.IME_ACTION_SEARCH);
         barcode.setOnEditorActionListener((view, action, event) -> {
             if (action == EditorInfo.IME_ACTION_SEARCH ||
@@ -102,20 +95,27 @@ public final class MainActivity extends ComponentActivity {
             }
             return false;
         });
-        scan = button(panel, "Scan product", () -> startScan(false));
-        lookup = button(panel, "Look up barcode", this::lookup);
-        details = new TextView(this);
-        details.setTextSize(18);
-        panel.addView(details);
+        lookup = button(products, "Look up barcode", false, this::lookup);
+        details = PdaStyle.text(this, "", 16, R.color.pda_text, true);
+        details.setVisibility(View.GONE);
+        products.addView(details, PdaStyle.row(this, 10));
         photo = new ImageView(this);
         photo.setAdjustViewBounds(true);
         photo.setMaxHeight((int) (180 * getResources().getDisplayMetrics().density));
         photo.setContentDescription("Product photo");
-        panel.addView(photo);
-        edit = button(panel, "Edit product", this::editProduct);
-        section(panel, "Shelf count", "Set the total physically on the shelf. Use Receive Order for incoming stock.");
-        quantity = input(panel, "Counted quantity");
-        save = button(panel, "Save shelf count", this::save);
+        photo.setVisibility(View.GONE);
+        products.addView(photo);
+        edit = button(products, "Edit product", false, this::editProduct);
+
+        LinearLayout delivery = section(panel, "Delivery and printing", null);
+        receive = button(delivery, "Receive order", false, () -> openBatch(false));
+        hint(delivery, "Scan a delivery and add the confirmed quantities to stock.");
+        labels = button(delivery, "Shelf tags / price stickers", false, () -> openBatch(true));
+        hint(delivery, "Send a batch of labels to the Windows POS for printing.");
+
+        LinearLayout counts = section(panel, "Shelf count", "Look up a product first, then enter the total physically on the shelf.");
+        quantity = input(counts, "Counted quantity");
+        save = button(counts, "Save shelf count", true, this::save);
         refresh();
     }
 
@@ -129,32 +129,55 @@ public final class MainActivity extends ComponentActivity {
         super.onDestroy();
     }
 
-    private Button button(LinearLayout panel, String label, Runnable action) {
+    private void addHeader(LinearLayout panel) {
+        LinearLayout header = new LinearLayout(this);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        header.setBackground(PdaStyle.shape(this, R.color.pda_green, 22, 0));
+        int pad = PdaStyle.dp(this, 16);
+        header.setPaddingRelative(pad, pad, pad, pad);
+        ImageView logo = new ImageView(this);
+        logo.setImageResource(R.mipmap.ic_launcher);
+        logo.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        int size = PdaStyle.dp(this, 44);
+        header.addView(logo, new LinearLayout.LayoutParams(size, size));
+        LinearLayout brand = new LinearLayout(this);
+        brand.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout.LayoutParams spacing = new LinearLayout.LayoutParams(0, -2, 1);
+        spacing.setMarginStart(PdaStyle.dp(this, 12));
+        header.addView(brand, spacing);
+        brand.addView(PdaStyle.text(this, getString(R.string.app_name), 22, R.color.pda_surface, true));
+        connection = PdaStyle.text(this, "", 13, R.color.pda_surface, true);
+        int inset = PdaStyle.dp(this, 8);
+        connection.setPaddingRelative(inset, PdaStyle.dp(this, 3), inset, PdaStyle.dp(this, 3));
+        LinearLayout.LayoutParams badge = new LinearLayout.LayoutParams(-2, -2);
+        badge.topMargin = PdaStyle.dp(this, 5);
+        brand.addView(connection, badge);
+        panel.addView(header, PdaStyle.row(this, 0));
+    }
+
+    private Button button(LinearLayout panel, String label, boolean primary, Runnable action) {
         Button button = new Button(this);
         button.setText(label);
-        button.setAllCaps(false);
+        PdaStyle.button(button, primary);
         button.setOnClickListener(view -> action.run());
-        panel.addView(button);
+        panel.addView(button, PdaStyle.row(this, 8));
         return button;
     }
 
-    private void section(LinearLayout panel, String title, String description) {
-        TextView heading = new TextView(this);
-        heading.setText(title);
-        heading.setTextSize(18);
-        heading.setTextColor(0xff173c2d);
-        heading.setTypeface(null, android.graphics.Typeface.BOLD);
-        LinearLayout.LayoutParams spacing = new LinearLayout.LayoutParams(-1, -2);
-        spacing.topMargin = (int) (18 * getResources().getDisplayMetrics().density);
-        panel.addView(heading, spacing);
-        hint(panel, description);
+    private LinearLayout section(LinearLayout panel, String title, String description) {
+        LinearLayout section = new LinearLayout(this);
+        section.setOrientation(LinearLayout.VERTICAL);
+        int pad = PdaStyle.dp(this, 14);
+        section.setPaddingRelative(pad, pad, pad, pad);
+        section.setBackground(PdaStyle.shape(this, R.color.pda_surface, 18, R.color.pda_outline));
+        section.addView(PdaStyle.text(this, title, 18, R.color.pda_green, true));
+        if (description != null) hint(section, description);
+        panel.addView(section, PdaStyle.row(this, 12));
+        return section;
     }
 
     private void hint(LinearLayout panel, String description) {
-        TextView hint = new TextView(this);
-        hint.setText(description);
-        hint.setTextColor(0xff46564e);
-        panel.addView(hint);
+        panel.addView(PdaStyle.text(this, description, 14, R.color.pda_secondary_text, false), PdaStyle.row(this, 4));
     }
 
     private EditText input(LinearLayout panel, String hint) {
@@ -162,12 +185,18 @@ public final class MainActivity extends ComponentActivity {
         field.setHint(hint);
         field.setInputType(InputType.TYPE_CLASS_NUMBER);
         field.setSingleLine();
-        panel.addView(field);
+        PdaStyle.input(field);
+        panel.addView(field, PdaStyle.row(this, 8));
         return field;
     }
 
     private void refresh() {
         boolean ready = pos != null && !busy;
+        boolean connected = pos != null;
+        connection.setText(connected ? "Connected" : "Not paired");
+        connection.setTextColor(getColor(R.color.pda_green));
+        connection.setBackground(PdaStyle.shape(this, connected ? R.color.pda_soft_green : R.color.pda_soft_gold, 12, 0));
+        pair.setText(connected ? "Pair another till" : "Pair with Windows POS");
         pair.setEnabled(!busy && pending == null);
         scan.setEnabled(ready && pending == null);
         lookup.setEnabled(ready && pending == null);
@@ -282,6 +311,7 @@ public final class MainActivity extends ComponentActivity {
                 String stock = item.isNull("quantity") ? "Untracked" : item.optString("quantity");
                 details.setText(String.format(java.util.Locale.CANADA, "%s\nOn hand: %s    Price: $%.2f",
                         item.optString("description"), stock, item.optDouble("price", 0)));
+                details.setVisibility(View.VISIBLE);
                 if (!item.isNull("photo")) {
                     byte[] jpeg = android.util.Base64.decode(item.optString("photo"), android.util.Base64.DEFAULT);
                     photo.setImageBitmap(BitmapFactory.decodeByteArray(jpeg, 0, jpeg.length));
@@ -361,6 +391,7 @@ public final class MainActivity extends ComponentActivity {
         product = null;
         productPage = null;
         details.setText("");
+        details.setVisibility(View.GONE);
         quantity.setText("");
         photo.setImageDrawable(null);
         photo.setVisibility(View.GONE);
