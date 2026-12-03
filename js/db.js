@@ -193,6 +193,12 @@ const DB = (() => {
 
   /* ---- Schema ---- */
   const SCHEMA = `
+    CREATE TABLE IF NOT EXISTS handheld_counts (
+      request_id TEXT PRIMARY KEY,
+      request_body TEXT NOT NULL,
+      staff_id INTEGER NOT NULL
+    );
+
     CREATE TABLE IF NOT EXISTS patients (
       patient_id   INTEGER PRIMARY KEY AUTOINCREMENT,
       phn          TEXT UNIQUE NOT NULL,
@@ -1569,6 +1575,47 @@ const DB = (() => {
     }
   }
 
+  function getHandheldProduct(barcode) {
+    const catalog = findProductByBarcode(barcode);
+    const product = catalog || findCustomProductByBarcode(barcode);
+    if (!product || product.schedule_flag || WebcatParser.narcoticClass(product.narcotic_indicator) ||
+        /CTRL/i.test(product.notes || '') || /\bBTC\b/i.test(product.location || '')) return null;
+    const source = catalog ? 'catalog' : 'custom';
+    const id = catalog ? product.product_id : product.custom_product_id;
+    const linkedColumn = catalog ? 'product_id' : 'custom_product_id';
+    const registered = get(`SELECT 1 FROM narcotic_drugs WHERE ${linkedColumn}=?
+      OR (mckesson_item_no IS NOT NULL AND mckesson_item_no=?)
+      OR (din IS NOT NULL AND din<>'0' AND din=?)`,
+      [id, product.mckesson_item_no ?? null, product.din ? _normDin(product.din) : null]);
+    if (registered) return null;
+    return { id, source, description: product.description, quantity: product.qty_on_hand,
+      price: effectivePrice(product).price };
+  }
+
+  function recordHandheldCount(body, staff) {
+    const request = JSON.stringify([body.barcode, body.id, body.source, body.expected, body.quantity]);
+    const existing = get('SELECT * FROM handheld_counts WHERE request_id=?', [body.requestId]);
+    if (existing) return existing.staff_id === staff.staff_id && existing.request_body === request ? 'ok' : 'conflict';
+    const product = getHandheldProduct(body.barcode);
+    if (!product || product.id !== body.id || product.source !== body.source ||
+        product.quantity !== body.expected) return 'conflict';
+
+    const table = product.source === 'custom' ? 'custom_products' : 'products';
+    const idColumn = product.source === 'custom' ? 'custom_product_id' : 'product_id';
+    _db.run('BEGIN');
+    try {
+      run(`UPDATE ${table} SET qty_on_hand=? WHERE ${idColumn}=?`, [body.quantity, product.id]);
+      run('INSERT INTO handheld_counts VALUES (?,?,?)', [body.requestId, request, staff.staff_id]);
+      logEvent(staff.name, 'HANDHELD_COUNT',
+        `${product.description} (${body.barcode}): ${product.quantity ?? 'untracked'} → ${body.quantity}`);
+      _db.run('COMMIT');
+      return 'ok';
+    } catch (error) {
+      _db.run('ROLLBACK');
+      throw error;
+    }
+  }
+
   function getLowStockProducts() {
     const catalog = all(`SELECT product_id as id,'catalog' as source, description, upc_unit as upc,
       -- regular_unit_price is McKesson's COST, not a retail price, so it is not
@@ -1860,7 +1907,7 @@ const DB = (() => {
     effectivePrice, saleIsActive,
     queryCatalogProducts, queryCustomProducts, getProductFacets, splitTags, normTags: _normTags,
     getCategoryCounts, renameCategory,
-    exportDb, updateCatalogProduct, adjustStock, getLowStockProducts, searchProducts,
+    exportDb, updateCatalogProduct, adjustStock, getHandheldProduct, recordHandheldCount, getLowStockProducts, searchProducts,
     upsertProducts, upsertProductsSelective, getProductCount, getLastSyncTime,
     getSalesSummary, getInventoryValuation, getTotalCollectedInRange, getSalesByMethod, getSoldProducts, getTransactionsInRange,
     searchTransactionsByRx, linkPatientToTransaction,

@@ -21,6 +21,27 @@ const { spawn, execFile } = require('child_process');
 const net        = require('net');
 const crypto     = require('crypto');
 
+const { createHandheld } = require('./handheld');
+let handheld;
+const inventoryRequests = new Map();
+
+function requestInventory(action, body, staffId) {
+  if (!mainWindow || inventoryRequests.size >= 8) throw new Error('Inventory is busy');
+  const id = crypto.randomUUID();
+  return new Promise((resolve, reject) => {
+    const timeout = setTimeout(() => {
+      inventoryRequests.delete(id);
+      reject(new Error('Inventory request timed out'));
+    }, 8000);
+    inventoryRequests.set(id, result => {
+      clearTimeout(timeout);
+      inventoryRequests.delete(id);
+      resolve(result);
+    });
+    mainWindow.webContents.send('handheld-request', { id, action, body, staffId });
+  });
+}
+
 let mainWindow    = null;
 let server        = null;
 let sqlPool       = null;
@@ -452,6 +473,16 @@ async function refillRxColumn() {
    IPC handlers — called from Settings → SQL Connection tab
 ------------------------------------------------------------------ */
 function registerIpcHandlers() {
+  handheld = createHandheld(app.getPath('userData'), requestInventory);
+  ipcMain.handle('handheld-manage', (event, action, options) => {
+    if (event.sender !== mainWindow?.webContents || !['status', 'pair', 'disable'].includes(action)) {
+      throw new Error('Invalid inventory settings request');
+    }
+    return handheld.manage(action, options);
+  });
+  ipcMain.on('handheld-response', (event, id, result) => {
+    if (event.sender === mainWindow?.webContents) inventoryRequests.get(id)?.(result);
+  });
   // Generate a real PDF from receipt HTML using Chromium's print engine.
   // Uses a temp file (NOT data: URL) so large logos don't hit Chromium's 2MB limit.
   ipcMain.handle('generate-receipt-pdf', async (_, htmlDocument) => {
@@ -2207,6 +2238,7 @@ app.whenReady().then(() => {
 });
 
 app.on('window-all-closed', () => {
+  handheld?.stop();
   if (cloverProcess) { try { cloverProcess.kill(); } catch(_) {} }
   if (server) server.close();
   if (sqlPool) sqlPool.close().catch(() => {});

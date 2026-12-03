@@ -35,6 +35,8 @@ const SETTINGS_NAV = [
   { icon: '🛒', group: 'Products & Checkout', pages: [
     { id: 'products', label: 'Products',
       about: 'Your custom products — prices, stock levels and tax flags.' },
+    { id: 'handheld', label: 'Handheld Inventory', admin: true, desktop: true,
+      about: 'Pair an Android scanner for front-shop inventory.' },
     { id: 'narcotics', label: 'Narcotic Inventory', controlled: true,
       about: 'How often narcotics must be counted, and who may adjust the count book. The register itself lives on the Narcotics screen.' },
     { id: 'quickactions', label: 'Quick Action Buttons',
@@ -95,6 +97,7 @@ const SETTINGS_SEARCH = [
   { t: 'Brand colours',                     tab: 'pharmacy', sel: '#sec-brand-kit',    k: 'colors color theme brand kit' },
   { t: 'Date, time & timezone',             tab: 'datetime', sel: '',                  k: 'clock time zone' },
 
+  { t: 'Pair an Android stock scanner',      tab: 'handheld', sel: '#hh-pair',       k: 'handheld inventory pda barcode shelf count' },
   { t: 'Narcotic count interval',           tab: 'narcotics', sel: '#nx-days',        k: 'controlled narcotic count every days perpetual inventory cadence' },
   { t: 'Who may adjust the narcotic count', tab: 'narcotics', sel: '#nx-admin',       k: 'controlled permission reconcile discrepancy variance' },
   { t: 'Narcotic register / count book',    tab: 'narcotics', sel: '#nx-open',        k: 'controlled drugs narcotics inventory ledger binder count sheet loss theft' },
@@ -617,6 +620,7 @@ class SettingsScreen {
       case 'mckesson':     this._renderMcKesson(content);     break;
       case 'staff':        this._renderStaff(content);        break;
       case 'products':     this._renderProducts(content);     break;
+      case 'handheld':     this._renderHandheld(content);    break;
       case 'narcotics':    this._renderNarcotics(content);    break;
       case 'shelftags':    this._renderShelfTags(content);    break;
       case 'nametags':     this._renderNameTags(content);     break;
@@ -636,6 +640,54 @@ class SettingsScreen {
   /* Narcotic Inventory — the two settings the count book needs. The register,
      the counts and the ledger are a screen of their own (NarcoticsScreen):
      they are daily work, not configuration. */
+  async _renderHandheld(content) {
+    if (!Auth.isAdmin() || !window.electronAPI?.manageHandheld) return;
+    content.innerHTML = `
+      <h3>Handheld Inventory</h3>
+      <p>Pair a device on the staff network. Counts are recorded under the current administrator.
+        A pairing QR expires after two minutes and the handheld session lasts one hour.</p>
+      <label for="hh-address">Windows PC address</label>
+      <select class="form-control" id="hh-address"></select>
+      <button class="btn btn-primary" id="hh-pair" disabled>Show pairing QR</button>
+      <button class="btn btn-outline" id="hh-stop">Disconnect handhelds</button>
+      <p role="status" id="hh-status"></p>
+      <img id="hh-qr" hidden alt="Handheld inventory pairing QR code" />
+    `;
+    const select = content.querySelector('#hh-address');
+    const status = content.querySelector('#hh-status');
+    const pair = content.querySelector('#hh-pair');
+    const stop = content.querySelector('#hh-stop');
+    const qr = content.querySelector('#hh-qr');
+    const manage = async action => {
+      if (!Auth.isAdmin()) return;
+      pair.disabled = stop.disabled = true;
+      qr.hidden = true;
+      try {
+        const result = await window.electronAPI.manageHandheld(action, {
+          address: select.value, staffId: Auth.current().staff_id,
+        });
+        if (result.addresses) {
+          select.replaceChildren(...result.addresses.map(address => new Option(address, address)));
+        }
+        if (result.qr) {
+          qr.src = result.qr;
+          qr.hidden = false;
+          status.textContent = 'Scan this code from Handheld Inventory on Android.';
+        } else {
+          status.textContent = result.enabled ? 'Inventory connection is running.' : 'Inventory connection is off.';
+        }
+      } catch (error) {
+        status.textContent = error.message;
+      } finally {
+        pair.disabled = select.options.length === 0;
+        stop.disabled = false;
+      }
+    };
+    pair.onclick = () => manage('pair');
+    stop.onclick = () => manage('disable');
+    await manage('status');
+  }
+
   async _renderNarcotics(content) {
     const days  = parseInt(await Config.get('narc_count_days'), 10);
     const adminOnly = (await Config.get('narc_adjust_admin')) === 'true';

@@ -1,6 +1,6 @@
 {
   "name": "pharmacy-pos",
-  "version": "2.1.27",
+  "version": "2.1.28",
   "description": "Pharmacy POS",
   "main": "main.js",
   "author": "Pharmacy POS",
@@ -11,7 +11,9 @@
   "dependencies": {
     "express": "^4.18.2",
     "mssql": "^10.0.4",
-    "nodemailer": "^8.0.7"
+    "nodemailer": "^8.0.7",
+    "qrcode": "^1.5.4",
+    "selfsigned": "^3.0.1"
   },
   "devDependencies": {
     "electron": "^29.0.0",
@@ -52,6 +54,7 @@
     "files": [
       "main.js",
       "preload.js",
+      "handheld.js",
       "package.json",
       "node_modules/**"
     ],
@@ -62,6 +65,7 @@
         "filter": [
           "**/*",
           "!electron-app/**",
+          "!android-handheld/**",
           "!pos-worker/**",
           "!/node_modules/**",
           "!*.md",

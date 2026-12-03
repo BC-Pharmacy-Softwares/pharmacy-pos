@@ -1,0 +1,23 @@
+plugins {
+    id 'com.android.application' version '8.7.3'
+}
+android {
+    namespace 'ca.pharmacypos.handheld'
+    compileSdk 35
+    defaultConfig {
+        applicationId 'ca.pharmacypos.handheld'
+        minSdk 24
+        targetSdk 34
+        versionCode 1
+        versionName '0.1.0'
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
+dependencies {
+    implementation platform('org.jetbrains.kotlin:kotlin-bom:1.8.22')
+    implementation 'com.journeyapps:zxing-android-embedded:4.3.0'
+    implementation 'androidx.activity:activity:1.9.3'
+}

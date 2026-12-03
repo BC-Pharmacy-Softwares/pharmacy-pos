@@ -75,6 +75,31 @@
     container.appendChild(el);
   }
 
+  window.electronAPI?.onHandheldRequest?.(async ({ action, body, staffId }) => {
+    const reply = (status, error) => ({ status, body: { error } });
+    const staff = DB.getStaff(staffId);
+    if (!staff?.active || staff.role !== 'ADMIN') return reply(403, 'An active Administrator must pair this device.');
+    if (typeof body.barcode !== 'string' || !/^\d{8,14}$/.test(body.barcode)) {
+      return reply(400, 'Scan a retail UPC or EAN barcode.');
+    }
+    if (action === 'lookup') {
+      const product = DB.getHandheldProduct(body.barcode);
+      return product ? { status: 200, body: product } : reply(404, 'Barcode unavailable for handheld inventory.');
+    }
+    if (action !== 'count' || typeof body.requestId !== 'string' ||
+        !/^[0-9a-f-]{36}$/.test(body.requestId) || !Number.isSafeInteger(body.id) ||
+        !['catalog', 'custom'].includes(body.source) ||
+        (body.expected !== null && !Number.isFinite(body.expected)) ||
+        !Number.isSafeInteger(body.quantity) || body.quantity < 0 || body.quantity > 999999) {
+      return reply(400, 'Enter a valid shelf count.');
+    }
+    if (DB.recordHandheldCount(body, staff) !== 'ok') {
+      return reply(409, 'Stock or product changed. Scan again and confirm the shelf count.');
+    }
+    if (!(await DB.flush())) return reply(503, 'Save is pending. Retry the same count.');
+    return { status: 200, body: { saved: true } };
+  });
+
   // Show loading screen
   container.innerHTML = `
     <div style="display:flex;align-items:center;justify-content:center;height:100vh;flex-direction:column;gap:16px;

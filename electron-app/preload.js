@@ -7,6 +7,15 @@
 const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('electronAPI', {
+  manageHandheld: (action, options) => ipcRenderer.invoke('handheld-manage', action, options),
+  onHandheldRequest: handler => ipcRenderer.on('handheld-request', async (_, request) => {
+    try {
+      ipcRenderer.send('handheld-response', request.id, await handler(request));
+    } catch {
+      ipcRenderer.send('handheld-response', request.id, { status: 503, body: { error: 'Inventory is unavailable.' } });
+    }
+  }),
+
   /** Returns current SQL config (password redacted) */
   getSqlConfig: () => ipcRenderer.invoke('get-sql-config'),
 

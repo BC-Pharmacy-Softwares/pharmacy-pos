@@ -12,7 +12,8 @@
 A **Pharmacy POS** — a Windows desktop app (Electron) for a Canadian pharmacy.
 Vanilla JS front-end + SQLite (sql.js/WASM), packaged as a Windows `.exe`.
 Integrates with **WinRx** (dispensing system, via SQL Server) and **McKesson PharmaClik**
-(wholesaler, via SOAP web services), and **Clover** (card terminal, via local WebSocket bridge).
+(wholesaler, via SOAP web services). Card payments support **Clover**, configurable
+**Moneris Core Semi-Integrated (beta)**, and **standalone** terminals.
 
 The user (pharmacy owner) runs the **installed `.exe`** on Windows. The developer machine
 is a Mac (this repo). **Codex cannot run the app** — the user tests on Windows and reports back.
@@ -36,7 +37,7 @@ is a Mac (this repo). **Codex cannot run the app** — the user tests on Windows
 - **Must stay in sync with** `electron-app/package.json` `"version"` (that names the installer `.exe`).
 - Shown in-app on the **login screen** and **Settings top-right**.
 - Scheme: `MAJOR.MINOR.PATCH`. Most builds = PATCH bump.
-- **Current version: 1.3.0**
+- **Current source version: 2.1.28**
 - When making a build, bump both files and note it in the Work Log below.
 
 ---
@@ -57,17 +58,22 @@ pharmacy-pos/
 │   │   ├── pos.js          # MAIN sales screen, payments, BTC popup, refunds (largest file)
 │   │   ├── patient.js
 │   │   ├── transaction.js
+│   │   ├── narcotics.js    # register, ledger, WinRx import, counts and reconciliation
 │   │   ├── settings.js     # ALL settings tabs (largest file)
 │   │   └── reports.js      # reports + McKesson order/receive + BTC log
 │   ├── api/
 │   │   ├── mckesson.js     # SOAP: catalog/upload/invoices (via electronAPI.mckessonSoap)
-│   │   ├── clover.js       # talks to local clover bridge
+│   │   ├── terminal.js     # selects Clover, Moneris or standalone
+│   │   ├── clover.js       # talks to local Clover bridge
+│   │   ├── moneris.js      # configurable Moneris Core adapter (beta)
 │   │   ├── pharmacy-dashboard.js  # WinRx lookups (via local SQL API or Cloudflare worker)
 │   │   └── email.js
 │   ├── utils/
 │   │   ├── print.js        # receipts, A5 docs, Code128 barcode
 │   │   ├── shelf-tags.js   # shelf price tags + EAN/UPC barcodes
-│   │   ├── scheduler.js    # automated daily/monthly report emails
+│   │   ├── scheduler.js    # scheduled report emails, backups and Google feed
+│   │   ├── ar.js           # accounts receivable calculations
+│   │   ├── narcotics.js    # count-book rules, movements and import health
 │   │   ├── tax.js, audit.js, report-print.js
 │   └── parsers/            # barcode.js, webcat.js (McKesson catalog format)
 ├── electron-app/
@@ -120,22 +126,34 @@ pharmacy-pos/
 
 ## What's Been Built (feature state)
 
-**All working for a WinRx + McKesson + Clover pharmacy:**
-- Phase 1: secure PIN login + lockout, no plaintext PINs in audit, inventory auto-deduct, allergy banner
-- Phase 2: WinRx barcode fix, RPh sign-off (counselling + license), AR payment, discounts (preset/reason), cart hold/resume, receipt layout customization, white-label pharmacy details, app icon
-- Phase 3: partial refunds (+ Clover auto-refund), BTC/Controlled substance flag + counselling popup + PDF records + searchable log w/ running balance + CSV; BTC has two tiers (BTC = name optional, Controlled BTC = name required)
-- McKesson: catalog sync, order upload, invoice download + auto-receive (with OTC/BTC/Rx review screen — Rx skipped), Receive Stock manual entry, shelf-tag popup after receiving
-- Shelf tags: Avery + thermal presets, real UPC/EAN-13 barcodes, live preview
-- Reports: sales/tax/method/products/shifts/BTC; daily+monthly automated emails with selectable sections
-- Clover: in-app bridge, Settings-based device config, pair, sale, refund, no Clover receipt prompt
-- Docs: README.md (user guide), SQL-SETUP.md
+- **Till and shifts:** Staff sign in with a PIN and open a shift with a cash float. Scan
+  a retail UPC or an Rx barcode, or add an item manually. The Rx path uses WinRx for copays
+  and patient details. The cart supports discounts, price changes, held carts, quotes and a
+  customer display. Opening and closing checklists capture temperatures and pharmacist sign-off.
+- **Checkout and refunds:** Cash rounding, credit/debit, insurance, patient account, split
+  tenders and zero-dollar pickups. The POS records line items and payments, adjusts tracked
+  stock and waits for local persistence before handing off to the receipt flow. If persistence
+  fails, the app reports it and retries. Staff can print, email or retrieve receipts and process
+  returns, including partial and supported terminal refunds.
+- **Patient records:** WinRx patient/Rx lookups, allergy alerts, statements, aging and write-offs.
+  Customer-facing Rx lines use prescription numbers. With the PDF Receipt folder and document
+  filing configured, pickup receipt PDFs can be attached in WinRx.
+- **Stock and records:** McKesson catalog, orders, invoices and reviewed receiving; manual
+  receiving, stock alerts, tax flags, promotions and shelf tags. BTC counselling and sales
+  records sit alongside a separate narcotic perpetual register with WinRx dispense imports,
+  physical counts and signed reconciliation. Open the register through Settings → Products &
+  Checkout → Narcotic Inventory and confirm an eligible Admin or pharmacist PIN. The app warns
+  when dispensing has never been imported or the last successful import is over seven days old.
+- **Back office:** Searchable Settings with setup health checks, sales/tax/shift/BTC/AR reports,
+  scheduled email reports, SQLite export/restore and nightly backups, staff name badges, and
+  opt-in Google Local Listings feeds. Check for Updates links to the Windows installer download.
 
-**Known limits (by design):**
-- Tied to WinRx for Rx lookup (other dispensing systems need new SQL mapping)
-- Tied to McKesson for ordering (other wholesalers need new integration)
-- Clover is the only INTEGRATED card terminal; others would use standalone/manual (a non-Clover
-  fallback was discussed but NOT implemented — user said leave Clover code untouched)
-- No DUR/drug-interaction checking; no auto-update
+**Integration limits:**
+- WinRx supplies dispensing data and McKesson supplies wholesaler ordering. The POS has no DUR
+  or drug-interaction checking. Release installation is manual.
+- Clover is the verified integrated terminal. Moneris Core is beta with an unconfirmed
+  terminal message format. Standalone mode records a payment confirmed by staff on the device.
+- Inbound WinRx fax handling was removed in 2.1.24. The pharmacy uses a separate fax app.
 
 **Open / not done:**
 - Cash drawer trigger: NOT implemented. Drawer connects via receipt printer (Xprinter XP-80) RJ11 port,
@@ -147,7 +165,21 @@ pharmacy-pos/
 
 ## Work Log (newest first — append new entries here)
 
-### 1.3.0 — (current)
+### 2026-12-03 — Android handheld inventory pilot (2.1.28)
+- Android companion scans a pairing QR and retail UPC/EAN codes for product lookup and shelf counts.
+  The POS hosts a separate certificate-pinned HTTPS listener and confirms that a count reached local
+  persistence. An inventory request ID makes count retries idempotent. See
+  [Android build and Windows pilot setup](android-handheld/README.md).
+- Sessions are authorized by an Admin and expire after one hour. Controlled products and patient
+  data stay outside the handheld API. Built and verified the 2.46 MB Android debug APK. The
+  Windows installer still needs rebuilding and a live phone-to-till test.
+
+### 2026-12-02 — POS feature review (2.1.27)
+- Reconciled this overview and the staff guide with the current checkout, terminal, inventory,
+  reporting and WinRx flows. See [CLAUDE.md](CLAUDE.md) for the detailed release history.
+- Documentation only. App version and installer are unchanged.
+
+### 1.3.0
 - **Database encryption at rest + recovery (Option 1):** the SQLite blob is now AES-GCM encrypted
   in IndexedDB. Uses a **dedicated, stable DB key** derived from a fixed string + salt (`Config.getDbKey`),
   **independent of the login/config passphrase** — see the lesson below. `db.js` `_saveToIDB` encrypts,

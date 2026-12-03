@@ -4,7 +4,7 @@ A point-of-sale system for pharmacies. It rings up prescriptions and OTC product
 takes payments, keeps compliance records, tracks patient accounts, talks to WinRx and
 McKesson, and prints receipts, shelf tags, and reports — all from one Windows app.
 
-> **Version 2.1.27.** The installed version is shown on the login screen and at the
+> **Version 2.1.28.** The installed version is shown on the login screen and at the
 > top-right of Settings. Check it before reporting a problem.
 >
 > **Download the latest installer:**
@@ -42,14 +42,21 @@ McKesson, and prints receipts, shelf tags, and reports — all from one Windows 
 |------|--------------|
 | **Sales** | Scan Rx barcodes or OTC products, manual entry, custom items, discounts, quantity steppers |
 | **Patients** | Auto-links the patient from a scanned Rx (via WinRx), shows allergy warnings |
-| **Payments** | Cash (with 5¢ rounding), Clover card terminal, manual card entry, insurance, patient account, split payments |
+| **Payments** | Cash (with 5¢ rounding), Clover, Moneris Core (beta), standalone terminals, Clover manual card entry, insurance, patient account, split payments |
 | **Accounts** | Tracks what each patient owes vs. paid, with statements, aging, and write-offs |
 | **Compliance** | Pharmacist sign-off + counselling, BTC/controlled logging, PODSA opening & closing checklists |
-| **Inventory** | Auto-deducts stock on each sale, low-stock alerts, receive stock |
-| **WinRx** | Looks up patients & Rx, attaches the pick-up receipt PDF to the patient's documents |
+| **Inventory** | Tracks stock for linked products, low-stock alerts, receiving, and a separate narcotic perpetual register |
+| **WinRx** | Looks up patients and Rx. Files pickup receipt PDFs in WinRx when document attachment is configured. |
 | **McKesson** | Catalog sync, order upload, invoice download & auto-receive |
 | **Reports** | Sales, tax, methods, products, shifts, BTC log, accounts receivable, year-end — printable, emailed, CSV |
-| **Printing** | 80mm receipts, A5 pick-up confirmations, shelf price tags, staff name badges |
+| **Printing** | Receipts, shelf price tags, staff name badges |
+| **Back office** | Nightly backups, manual export and restore, opt-in Google Local Listings, update checks |
+
+### Android handheld inventory pilot
+
+A companion Android app pairs with the Windows POS over the staff network to
+look up front-shop products and save shelf counts. See the
+[handheld build and pairing guide](android-handheld/README.md).
 
 ### Patient privacy
 
@@ -167,7 +174,7 @@ The basics that appear on receipts and reports.
 
 > **Brand Kit** replaces the old single "App Colour Theme" picker. It re-colours the
 > whole app plus name badges, shelf tags, and document headers. Thermal receipt printers
-> are monochrome, so colour only appears on colour printers (name badges, the A5 PDF).
+> are monochrome, so colour only appears on colour printers, such as when printing name badges.
 
 ### 4b. Printing → Receipt Design
 Everything about how receipts print, on one page.
@@ -335,7 +342,7 @@ fill in the server details, then enter your address and password and click **Sen
 
 ### Starting the day
 1. Launch **Pharmacy POS** → log in with your PIN
-2. The Clover indicator (top bar) turns green when the terminal is ready
+2. If you use an integrated card terminal, check its status in the top bar
 3. Click **Shift** → open a shift and enter the opening cash float
 4. Complete the **Opening Checklist** when it appears (see section 11)
 
@@ -384,8 +391,8 @@ Click **Charge Patient**. Choose a method:
 
 ### After the sale — the receipt prompt
 For an Rx pickup the **pharmacist sign-off** screen comes first (counselling checklist +
-signature), and an A5 PDF is filed to WinRx. Then a large box appears in the middle of the
-screen:
+signature). When WinRx document filing is configured, the app files a copy of the
+receipt PDF in WinRx. The till then offers the customer receipt options:
 
 > **How should they get the receipt?**
 > **🖨 Print** · **✉ Email** · **📬 Both** · **✕ None**
@@ -445,7 +452,8 @@ movement recorded, and a physical count that is reconciled rather than overwritt
 from ordinary stock on purpose — `Qty on hand` on a product card keeps working exactly as before,
 and nothing here touches it.
 
-Open it from the **💊 Narcotics** button on the POS screen.
+Open **Settings → Products & Checkout → Narcotic Inventory**, then confirm with an
+Admin or pharmacist PIN.
 
 > **What this is and isn't.** The POS keeps the inventory record. It does not file anything with
 > Health Canada and it does not replace the narcotic binder or the dispense report you print from
@@ -462,7 +470,7 @@ Two panels suggest what to add, and both are only suggestions:
 
 | Suggestion source | What it offers |
 |---|---|
-| **WinRx** | The drugs you have actually dispensed, most-dispensed first. This needs no knowledge of how WinRx flags a narcotic, which is why it is the main list. |
+| **WinRx** | Drugs from your dispensing history with WinRx DGTYPE N or C, most-dispensed first. |
 | **McKesson catalogue** | Items the catalogue marks `C` (controlled) or `N` (narcotic, non-controlled). |
 
 Then give each drug its opening balance: **📦 Receive & Adjust → ＋ Received**, with the quantity
@@ -480,7 +488,9 @@ negative.
 
 The WinRx import is safe to run as often as you like — it is keyed on the fill, so running it twice
 cannot double-count. It also lists any drug you have dispensed that is **not** in the register,
-which is how you find gaps.
+which is how you find gaps. Run the import to capture dispenses even when the patient
+had no copay and never checked out at the till. The app warns when you have never
+imported or when the last successful import is more than seven days old.
 
 Everything else you enter yourself on **📦 Receive & Adjust**: Received, Transfer in, Transfer out,
 Loss / theft, Breakage / spill, Expired / destroyed, Returned to supplier. Anything leaving
@@ -688,7 +698,7 @@ tick a category.
 - At least **50 identifiable products** in the store — Google's own minimum.
 - Products with a real manufacturer barcode, a selling price, and a stock figure you keep up to date.
 
-### 14a. Setting it up
+### 13a. Setting it up
 
 1. **Folders & Backup → Save Folders → Google Local Listings Feed** — pick a folder for the two
    files the POS writes.
@@ -702,7 +712,7 @@ tick a category.
 5. Tick **Rebuild the feed automatically every day** and set a time the till is switched on. Google
    asks for local inventory to be refreshed daily.
 
-### 14b. What is published, and what never is
+### 13b. What is published, and what never is
 
 A product is sent only if it is in a ticked category **and** has all three of: a barcode
 (GTIN or UPC), a selling price, and a stock figure. Anything missing one is **left out and
@@ -726,7 +736,7 @@ till charges — including a running in-house sale.
 > front-shop goods. Prescription opioid painkillers are prohibited outright and Google suspends an
 > account for them **without warning**.
 
-### 14c. How the file reaches Google
+### 13c. How the file reaches Google
 
 The POS **writes** the files; it does not upload them. Two files, with the same names every run so
 an upload always replaces the last one:
@@ -745,7 +755,7 @@ Cloud Storage** tab.
 > may submit its own data. The buttons appear in your account, which suggests it is allowed — but ask
 > Merchant Center support to confirm before this becomes part of the daily routine.
 
-### 14d. If something is wrong
+### 13d. If something is wrong
 
 | What you see | What it means |
 |--------------|---------------|
