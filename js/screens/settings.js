@@ -637,13 +637,18 @@ class SettingsScreen {
     }
   }
 
-  /* Narcotic Inventory — the two settings the count book needs. The register,
-     the counts and the ledger are a screen of their own (NarcoticsScreen):
-     they are daily work, not configuration. */
   async _renderHandheld(content) {
     if (!Auth.isAdmin() || !window.electronAPI?.manageHandheld) return;
     content.innerHTML = `
       <h3>Handheld Inventory</h3>
+      <details>
+        <summary>Install the Android app</summary>
+        <p>Scan this download QR with your Android phone’s camera and open the downloaded APK.
+          Once installed, open Handheld Inventory on the phone to scan the pairing QR below.</p>
+        <img src="assets/handheld-download-qr.png" width="220" height="220"
+             alt="Download the Handheld Inventory Android APK" />
+      </details>
+      <h4>Pair a handheld</h4>
       <p>Pair a device on the staff network. Counts are recorded under the current administrator.
         A pairing QR expires after two minutes and the handheld session lasts one hour.</p>
       <label for="hh-address">Windows PC address</label>

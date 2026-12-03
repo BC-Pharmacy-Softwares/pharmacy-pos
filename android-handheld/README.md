@@ -12,6 +12,16 @@ The pilot APK is at `app/build/outputs/apk/debug/app-debug.apk`. A team member
 with repository access can also run the **Handheld Android pilot** workflow
 and download the APK artifact. Use a release signing key before wider distribution.
 
+## Install the pilot on Android
+
+In Windows POS, open **Settings → Products & Checkout → Handheld Inventory →
+Install the Android app**. Scan the download QR with the phone's camera, then
+open the downloaded APK. The same APK is available from the
+[latest GitHub release](https://github.com/BC-Pharmacy-Softwares/pharmacy-pos/releases/latest/download/PharmacyPOS-Handheld.apk).
+The pilot APK uses a debug signature. If Android rejects an update because the
+signature differs, uninstall the previous handheld build, install the new APK,
+and pair again.
+
 ## Pair with a Windows till
 
 1. Rebuild the Windows installer from the same checkout and update the till.

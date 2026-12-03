@@ -1,6 +1,7 @@
 name: Handheld Android pilot
 on:
   workflow_dispatch:
+  workflow_call:
 
 permissions:
   contents: read
@@ -17,13 +18,17 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: 'platforms;android-35 build-tools;35.0.0'
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
-      - run: sdkmanager 'platforms;android-35'
       - run: gradle :app:assembleDebug
+      - name: Prepare the Android download
+        run: cp app/build/outputs/apk/debug/app-debug.apk PharmacyPOS-Handheld.apk
       - uses: actions/upload-artifact@v4
         with:
           name: pharmacy-pos-handheld-pilot
-          path: android-handheld/app/build/outputs/apk/debug/app-debug.apk
+          path: android-handheld/PharmacyPOS-Handheld.apk
           if-no-files-found: error

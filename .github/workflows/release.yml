@@ -18,8 +18,15 @@ permissions:
   contents: write
 
 jobs:
+  android-apk:
+    uses: ./.github/workflows/handheld-android.yml
+    permissions:
+      contents: read
+
   windows-installer:
     runs-on: windows-latest
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@v4
 
@@ -66,14 +73,34 @@ jobs:
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
 
+      - name: Upload Windows installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: pharmacy-pos-windows-installer
+          path: electron-app/dist/*Setup*.exe
+          if-no-files-found: error
+
+  publish:
+    runs-on: ubuntu-latest
+    needs: [windows-installer, android-apk]
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           name: Pharmacy POS ${{ github.ref_name }}
-          files: electron-app/dist/*Setup*.exe
+          files: |
+            release-assets/pharmacy-pos-windows-installer/*Setup*.exe
+            release-assets/pharmacy-pos-handheld-pilot/PharmacyPOS-Handheld.apk
           fail_on_unmatched_files: true
           body: |
             **To install on a POS PC:** Settings → About & Updates → **Check for Updates** → **Download**,
             then run the downloaded `Pharmacy POS Setup` installer. Your data is kept.
+
+            **Android handheld pilot:** Download `PharmacyPOS-Handheld.apk` below or scan the
+            download QR in Settings → Products & Checkout → Handheld Inventory → Install the Android app.
 
             What changed is listed under **Updates**.

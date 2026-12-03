@@ -37,7 +37,7 @@ is a Mac (this repo). **Codex cannot run the app** — the user tests on Windows
 - **Must stay in sync with** `electron-app/package.json` `"version"` (that names the installer `.exe`).
 - Shown in-app on the **login screen** and **Settings top-right**.
 - Scheme: `MAJOR.MINOR.PATCH`. Most builds = PATCH bump.
-- **Current source version: 2.1.28**
+- **Current source version: 2.1.30**
 - When making a build, bump both files and note it in the Work Log below.
 
 ---
@@ -164,6 +164,12 @@ pharmacy-pos/
 ---
 
 ## Work Log (newest first — append new entries here)
+
+### 2026-12-03 — Android download QR and release packaging (2.1.30)
+- Handheld Inventory has a separate download QR for the Android pilot APK. Tagged releases build both the Windows installer and Android APK before publishing either download.
+
+### 2026-12-03 — Windows installer build (2.1.29)
+- Built the Windows x64 NSIS installer locally from main at 75f3746, including the Android handheld inventory pilot. Verified packaged runtime assets. Installation and a live phone-to-till test remain pending.
 
 ### 2026-12-03 — Android handheld inventory pilot (2.1.28)
 - Android companion scans a pairing QR and retail UPC/EAN codes for product lookup and shelf counts.
