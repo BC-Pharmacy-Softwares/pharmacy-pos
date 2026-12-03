@@ -3,6 +3,7 @@ package ca.pharmacypos.handheld;
 import org.json.JSONObject;
 
 import java.io.InputStream;
+import java.net.Proxy;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -58,7 +59,8 @@ final class InventoryConnection {
     }
 
     JSONObject request(String path, JSONObject data) throws Exception {
-        HttpsURLConnection connection = (HttpsURLConnection) new URL(endpoint, path).openConnection();
+        // The pairing address is a local till, so use a direct connection even on Wi-Fi with a proxy.
+        HttpsURLConnection connection = (HttpsURLConnection) new URL(endpoint, path).openConnection(Proxy.NO_PROXY);
         connection.setSSLSocketFactory(tls.getSocketFactory());
         // The certificate is authenticated by its exact QR fingerprint.
         connection.setHostnameVerifier((hostname, ignored) -> endpoint.getHost().equals(hostname));

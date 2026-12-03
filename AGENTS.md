@@ -37,7 +37,7 @@ is a Mac (this repo). **Codex cannot run the app** — the user tests on Windows
 - **Must stay in sync with** `electron-app/package.json` `"version"` (that names the installer `.exe`).
 - Shown in-app on the **login screen** and **Settings top-right**.
 - Scheme: `MAJOR.MINOR.PATCH`. Most builds = PATCH bump.
-- **Current source version: 2.1.30**
+- **Current source version: 2.1.31**
 - When making a build, bump both files and note it in the Work Log below.
 
 ---
@@ -164,6 +164,9 @@ pharmacy-pos/
 ---
 
 ## Work Log (newest first — append new entries here)
+
+### 2026-12-03 — PharmAid POS PDA branding and pairing diagnostics (POS 2.1.31, Android 0.1.1)
+- Applied the desktop app icon and the PharmAid POS PDA name to the Android pilot. The phone connects directly to the till's LAN address and distinguishes invalid QR, certificate, and network errors. Certificate pinning remains enabled. Pairing still needs verification on the staff network.
 
 ### 2026-12-03 — Android download QR and release packaging (2.1.30)
 - Handheld Inventory has a separate download QR for the Android pilot APK. Tagged releases build both the Windows installer and Android APK before publishing either download.

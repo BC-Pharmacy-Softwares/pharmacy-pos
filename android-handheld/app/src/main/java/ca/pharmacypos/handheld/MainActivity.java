@@ -16,9 +16,12 @@ import com.journeyapps.barcodescanner.ScanOptions;
 
 import org.json.JSONObject;
 
+import java.net.SocketException;
+import java.net.SocketTimeoutException;
 import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import javax.net.ssl.SSLException;
 
 public final class MainActivity extends ComponentActivity {
     private final ExecutorService network = Executors.newSingleThreadExecutor();
@@ -54,7 +57,7 @@ public final class MainActivity extends ComponentActivity {
         setContentView(scroll);
 
         TextView title = new TextView(this);
-        title.setText("Handheld Inventory");
+        title.setText(R.string.app_name);
         title.setTextSize(26);
         panel.addView(title);
         status = new TextView(this);
@@ -132,8 +135,17 @@ public final class MainActivity extends ComponentActivity {
     }
 
     private void pair(String value) {
+        final JSONObject code;
+        try {
+            code = new JSONObject(value);
+            if (!code.getString("code").matches("[a-fA-F0-9]{64}")) {
+                throw new org.json.JSONException("Invalid pairing code");
+            }
+        } catch (org.json.JSONException error) {
+            status.setText("Scan a fresh pairing QR from the Windows POS.");
+            return;
+        }
         execute(() -> {
-            JSONObject code = new JSONObject(value);
             InventoryConnection next = new InventoryConnection(code);
             JSONObject response = next.request("pair", new JSONObject().put("code", code.getString("code")));
             next.session = response.getString("device");
@@ -239,8 +251,16 @@ public final class MainActivity extends ComponentActivity {
                     }
                     status.setText(error.getMessage());
                 };
+            } catch (SSLException error) {
+                update = () -> status.setText("Could not verify the POS certificate. Check the phone’s date and time, then scan a fresh pairing QR.");
+            } catch (SocketTimeoutException | SocketException error) {
+                update = () -> status.setText("Cannot reach the POS. Use staff Wi-Fi, select the till’s staff-network address, and check Windows Firewall for TCP port 38443.");
+            } catch (SecurityException error) {
+                update = () -> status.setText("Network access was blocked on this phone. Check the device’s network restrictions.");
+            } catch (IllegalArgumentException | org.json.JSONException error) {
+                update = () -> status.setText("Invalid QR or POS response. Scan a fresh pairing QR from the Windows POS.");
             } catch (Exception error) {
-                update = () -> status.setText("Connection failed. Check staff Wi‑Fi and the POS, then retry.");
+                update = () -> status.setText("Could not communicate with the POS. Check that the POS is open and try again.");
             }
             Runnable result = update;
             runOnUiThread(() -> {

@@ -1,4 +1,4 @@
-# Pharmacy POS Handheld Inventory
+# PharmAid POS PDA
 
 The Android pilot shows the existing product description, retail price, and on-hand
 quantity. Staff can enter a physical count and confirm it. It supports the phone
@@ -30,7 +30,7 @@ and pair again.
    Select the Windows address for the staff network and choose **Show pairing QR**.
    If Windows Firewall blocks the connection, allow inbound TCP 38443 on the staff
    network. Keep the port closed to inbound internet traffic.
-4. In the Android app, choose **Scan POS pairing QR** and scan the code from Settings.
+4. In **PharmAid POS PDA**, choose **Scan POS pairing QR** and scan the code from Settings.
 5. Scan a front-shop barcode, enter the counted units, and confirm the change.
 
 The QR lasts two minutes. A paired session lasts one hour, is held in memory
@@ -38,6 +38,13 @@ and uses the pairing administrator's identity in the audit log. Use
 **Disconnect handhelds** to revoke all active devices and stop listening. The
 inventory connection starts when an administrator opens pairing. A new pair
 is needed after the Windows POS or Android app is restarted.
+
+If the phone cannot reach the POS, check that it is on the staff Wi-Fi and
+that the selected Windows address belongs to the adapter on that network,
+such as Ethernet or Wi-Fi. A guest network can block access to the till
+even when both devices have internet access. If the staff network is
+reachable, have a Windows administrator verify that the firewall allows
+inbound TCP 38443 on the staff network profile for the POS.
 
 Stock must still match the lookup quantity when the POS receives a count. If
 stock changed, scan again and verify the count. If the app offers **Retry same
