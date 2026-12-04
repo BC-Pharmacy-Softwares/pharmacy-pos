@@ -47,7 +47,7 @@ public final class MainActivity extends ComponentActivity {
     private TextView connection, status, details;
     private ImageView photo;
     private EditText barcode, quantity;
-    private Button pair, scan, lookup, save, edit, receive, labels;
+    private Button pair, scan, lookup, save, add, edit, receive, labels;
     private boolean pairingScan, batchScan, busy;
 
     private final ActivityResultLauncher<String> photoPicker = registerForActivityResult(
@@ -153,6 +153,7 @@ public final class MainActivity extends ComponentActivity {
             return false;
         });
         lookup = button(products, "Look up barcode", false, this::lookup);
+        add = button(products, "Add product", true, this::editProduct);
         details = PdaStyle.text(this, "", 16, R.color.pda_text, true);
         details.setVisibility(View.GONE);
         products.addView(details, PdaStyle.row(this, 10));
@@ -292,8 +293,9 @@ public final class MainActivity extends ComponentActivity {
         receive.setEnabled(ready && pending == null);
         labels.setEnabled(ready && pending == null);
         edit.setEnabled(ready && pending == null);
-        edit.setVisibility(productPage == null ? View.GONE : View.VISIBLE);
-        edit.setText(product == null ? "Add product" : "Edit product");
+        edit.setVisibility(product == null ? View.GONE : View.VISIBLE);
+        add.setEnabled(ready && pending == null);
+        add.setVisibility(productPage != null && product == null ? View.VISIBLE : View.GONE);
         save.setText(pending == null ? "Save shelf count" : "Retry same count");
     }
 
@@ -391,6 +393,13 @@ public final class MainActivity extends ComponentActivity {
             case "missing":
                 productPage = item;
                 status.setText("Barcode " + code + " is new. Choose Add product to create it.");
+                barcode.clearFocus();
+                getSystemService(android.view.inputmethod.InputMethodManager.class)
+                        .hideSoftInputFromWindow(barcode.getWindowToken(), 0);
+                add.post(() -> {
+                    if (add.isShown()) add.requestRectangleOnScreen(
+                            new android.graphics.Rect(0, 0, add.getWidth(), add.getHeight()), false);
+                });
                 return;
             case "available":
                 productPage = product = item;

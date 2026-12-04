@@ -37,7 +37,7 @@ is a Mac (this repo). **Codex cannot run the app** — the user tests on Windows
 - **Must stay in sync with** `electron-app/package.json` `"version"` (that names the installer `.exe`).
 - Shown in-app on the **login screen** and **Settings top-right**.
 - Scheme: `MAJOR.MINOR.PATCH`. Most builds = PATCH bump.
-- **Current source version: 2.1.37**
+- **Current source version: 2.1.38**
 - When making a build, bump both files and note it in the Work Log below.
 
 ---
@@ -164,6 +164,13 @@ pharmacy-pos/
 ---
 
 ## Work Log (newest first — append new entries here)
+
+### 2026-12-04 — Product photo rotation (POS 2.1.38)
+- Admins can rotate product photos clockwise in the product card and save the preview. Rotation runs locally.
+- This release includes Android 0.1.8 and its dedicated Add product action.
+
+### 2026-12-04 — Unknown barcode action (Android 0.1.8)
+- Gives unused barcodes a dedicated Add product button beneath lookup and brings it into view. Restricted or inactive products still use the unavailable result.
 
 ### 2026-12-04 — Product photo action (POS 2.1.37)
 - The product card places **Update image with OpenAI** beside the existing photo for admins, with a preview and discard action.

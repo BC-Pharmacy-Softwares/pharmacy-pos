@@ -3071,6 +3071,7 @@ class SettingsScreen {
                   style="display:block;max-width:min(100%,280px);max-height:220px;object-fit:contain;" />`
                   : '<span style="color:var(--text-muted);">Add a photo from PharmAid POS PDA.</span>'}
                 ${hero && photo ? `<div style="display:flex;flex-direction:column;gap:8px;">
+                  <button type="button" class="btn btn-outline" id="mp-photo-rotate">Rotate 90° clockwise</button>
                   <button type="button" class="btn btn-outline" id="mp-hero-run">Update image with OpenAI</button>
                   <button type="button" class="btn btn-outline" id="mp-hero-reset" hidden>Discard preview</button>
                 </div>` : ''}
@@ -3341,6 +3342,9 @@ class SettingsScreen {
         const message = modal.querySelector('#mp-hero-status');
         const runHero = modal.querySelector('#mp-hero-run');
         const resetHero = modal.querySelector('#mp-hero-reset');
+        const rotate = modal.querySelector('#mp-photo-rotate');
+        let photoBase = photo;
+        let quarterTurns = 0;
         const image = modal.querySelector('#mp-photo');
         const saveProduct = modal.querySelector('#mp-save');
         const saveKey = modal.querySelector('#mp-hero-key-save');
@@ -3367,20 +3371,61 @@ class SettingsScreen {
         removeKey.onclick = () => credential('remove');
         if (resetHero) resetHero.onclick = () => {
           draftPhoto = null;
+          photoBase = photo;
+          quarterTurns = 0;
           image.src = `data:image/jpeg;base64,${photo}`;
           resetHero.hidden = true;
           message.textContent = 'Preview discarded.';
         };
+        const setPhotoBusy = busy => {
+          runHero.disabled = rotate.disabled = resetHero.disabled = saveProduct.disabled = busy;
+        };
+        if (rotate) rotate.onclick = async () => {
+          setPhotoBusy(true);
+          try {
+            const original = new Image();
+            original.src = `data:image/jpeg;base64,${photoBase}`;
+            await original.decode();
+            const turns = (quarterTurns + 1) % 4;
+            let rotated = photoBase;
+            if (turns) {
+              const canvas = document.createElement('canvas');
+              const width = original.naturalWidth;
+              const height = original.naturalHeight;
+              canvas.width = turns % 2 ? height : width;
+              canvas.height = turns % 2 ? width : height;
+              const context = canvas.getContext('2d');
+              context.translate(canvas.width / 2, canvas.height / 2);
+              context.rotate(turns * Math.PI / 2);
+              context.drawImage(original, -width / 2, -height / 2);
+              for (const quality of [0.9, 0.8, 0.7, 0.6, 0.45]) {
+                rotated = canvas.toDataURL('image/jpeg', quality).split(',')[1];
+                if (rotated && rotated.length <= 280000) break;
+              }
+              if (!rotated || rotated.length > 280000) throw new Error('Photo exceeds the storage limit.');
+            }
+            quarterTurns = turns;
+            draftPhoto = rotated === photo ? null : rotated;
+            image.src = `data:image/jpeg;base64,${rotated}`;
+            resetHero.hidden = !draftPhoto;
+            message.textContent = draftPhoto ? 'Click Save to keep this photo.' : 'Original orientation restored.';
+          } catch {
+            message.textContent = 'Could not rotate this photo.';
+          } finally {
+            setPhotoBusy(false);
+          }
+        };
         if (runHero) runHero.onclick = async () => {
-          runHero.disabled = resetHero.disabled = saveProduct.disabled = true;
+          setPhotoBusy(true);
           message.textContent = 'Generating preview…';
-          const result = await request('generate', photo);
-          runHero.disabled = resetHero.disabled = saveProduct.disabled = false;
+          const result = await request('generate', draftPhoto || photo);
+          setPhotoBusy(false);
           if (result.error) {
             message.textContent = result.error;
             return;
           }
-          draftPhoto = result.photo;
+          draftPhoto = photoBase = result.photo;
+          quarterTurns = 0;
           image.src = `data:image/jpeg;base64,${draftPhoto}`;
           resetHero.hidden = false;
           message.textContent = 'Check the packaging and label, then click Save to keep this photo.';
@@ -3459,7 +3504,7 @@ class SettingsScreen {
         if (draftPhoto) {
           DB.run('INSERT OR REPLACE INTO product_photos (source, product_id, jpeg) VALUES (?,?,?)',
             [photoSource, photoId, draftPhoto]);
-          DB.logEvent(Auth.current()?.name, 'PRODUCT_HEROSHOT', `${photoSource} product ${photoId}`);
+          DB.logEvent(Auth.current()?.name, 'PRODUCT_PHOTO_UPDATE', `${photoSource} product ${photoId}`);
         }
         close();
         refreshFacets();
