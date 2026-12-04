@@ -8,4 +8,4 @@
      MINOR  — new features
      PATCH  — fixes / small tweaks (most builds)
    ============================================================ */
-window.APP_VERSION = '2.1.43';
+window.APP_VERSION = '2.1.44';

@@ -48,7 +48,7 @@ is a Mac (this repo). **Claude cannot run the app** — the user tests on Window
 - **Must stay in sync with** `electron-app/package.json` `"version"` (that names the installer `.exe`).
 - Shown in-app on the **login screen** and **Settings top-right**.
 - Scheme: `MAJOR.MINOR.PATCH`. Most builds = PATCH bump.
-- **Current version: 2.1.43**
+- **Current version: 2.1.44**
 - When making a build, bump both files and note it in the Work Log below.
 
 ---
@@ -392,6 +392,9 @@ pharmacy-pos/
 ---
 
 ## Work Log (newest first — append new entries here)
+
+### 2026-12-04 — Printed receipt footer image (POS 2.1.44)
+- Receipt Design accepts a PNG, JPEG or WebP footer image for a review or survey QR, with a preview and remove action. An uploaded image prints beneath the receipt footer message.
 
 ### 2026-12-04 — Product bulk actions (POS 2.1.43)
 - Products can sync selected rows to the website, opt individual items into the Google feed,

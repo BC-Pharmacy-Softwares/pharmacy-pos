@@ -98,6 +98,13 @@ The POS imports and acknowledges paid orders before sending stock. Imported sale
 appear under the **ONLINE** payment method in sales and tax reporting. Website-only
 items are recorded without a stock change. The website admin handles online refunds.
 
+### Review or survey QR on printed receipts
+
+Open **Settings → Printing → Receipt Design** and upload a QR image under
+**Printed footer image**. Enter your caption in **Footer message**, review
+the preview, then click **Save Receipt Settings**. Use **Remove image** and
+save to stop printing it.
+
 ### Patient privacy
 
 Medication names are **never shown on screen or on the customer receipt**. The cart,

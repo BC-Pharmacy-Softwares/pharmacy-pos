@@ -213,7 +213,8 @@ const Print = (() => {
       'receipt_show_tax_detail','receipt_show_staff','receipt_show_txn_id',
       'receipt_show_footer_msg',
     ];
-    var vals = await Promise.all(keys.map(function(k){ return Config.get(k); }));
+    var settings = await Config.getAll();
+    var vals = keys.map(function(key) { return settings[key]; });
     var bool = function(v, def) { return v !== null && v !== undefined && v !== '' ? v === 'true' : def; };
     return {
       name:      vals[0] || 'Pharmacy POS',
@@ -223,6 +224,8 @@ const Print = (() => {
       gstNum:    vals[7] || '',
       headerMsg: vals[8] || '',
       footerMsg: vals[9] || '',
+      footerImage: /^data:image\/png;base64,[A-Za-z0-9+/=]+$/.test(settings.receipt_footer_image || '')
+        ? settings.receipt_footer_image : '',
       logo:      safeImg(localStorage.getItem('pharmacy_logo_data') || ''),
       brand:     (typeof window !== 'undefined' && window.BRAND_KIT) ? window.BRAND_KIT : { primary:'#1e4031' },
       // Layout
@@ -370,7 +373,7 @@ const Print = (() => {
      No barcode — clean counter receipt for the customer.
      ══════════════════════════════════════════════════════════*/
 
-  async function generateReceiptHTML(txn, items, payments, patient, rphInfo, revealRx) {
+  async function generateReceiptHTML(txn, items, payments, patient, rphInfo, revealRx, printed = false) {
     var ph   = await loadPharmacy();
     var date = new Date(txn.transaction_date).toLocaleString(navigator.language);
     var sep  = buildSep(ph);
@@ -444,6 +447,8 @@ const Print = (() => {
           (ph.showFooterMsg
             ? (ph.footerMsg ? '<div>' + esc(ph.footerMsg) + '</div>' : '<div>Thank you for choosing ' + esc(ph.name) + '!</div>')
             : '') +
+          (printed && ph.footerImage ? '<img src="' + ph.footerImage +
+            '" alt="Receipt footer" style="display:block;margin:6px auto 0;max-width:36mm;max-height:40mm;width:auto;height:auto;" />' : '') +
         '</div>' +
       '</div>'
     );
@@ -501,7 +506,7 @@ const Print = (() => {
     var fullDoc, ph;
     try {
       ph          = await loadPharmacy();
-      var html    = await generateReceiptHTML(txn, items, payments, patient, null);
+      var html    = await generateReceiptHTML(txn, items, payments, patient, null, false, true);
       fullDoc     = wrapThermal(html, ph);
     } catch (e) {
       return { ok: false, reason: 'Could not build the receipt: ' + e.message };

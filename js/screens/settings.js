@@ -1228,6 +1228,9 @@ class SettingsScreen {
     const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
     const logoData = localStorage.getItem('pharmacy_logo_data') || '';
 
+    const savedFooterImage = cfg.receipt_footer_image || '';
+    let footerImage = /^data:image\/png;base64,[A-Za-z0-9+/=]+$/.test(savedFooterImage) ? savedFooterImage : '';
+
     content.innerHTML = `
       <div class="settings-section">
         <h3>Receipt Design</h3>
@@ -1368,6 +1371,14 @@ class SettingsScreen {
               </div>
             </div>
 
+            <div class="form-group">
+              <label for="rc-footer-image">Printed footer image</label>
+              <input type="file" id="rc-footer-image" accept="image/png,image/jpeg,image/webp" />
+              <button type="button" class="btn btn-outline btn-sm" id="rc-footer-image-remove">Remove image</button>
+              <p style="font-size:12px;color:var(--text-muted);">Upload a QR code or image for Google Reviews or a survey. Use the footer message above for your caption.</p>
+              <p id="rc-footer-image-status" role="status"></p>
+            </div>
+
             <button class="btn btn-primary" id="btn-save-receipt">Save Receipt Settings</button>
             <div id="receipt-save-status" style="margin-top:8px;font-size:13px;"></div>
           </div>
@@ -1419,13 +1430,24 @@ class SettingsScreen {
         receipt_show_footer_msg:   getChecked('#rc-show-footer-msg'),
         receipt_header_msg:        content.querySelector('#rc-header-msg').value.trim(),
         receipt_footer_msg:        content.querySelector('#rc-footer-msg').value.trim(),
+        receipt_footer_image:      footerImage,
       });
       statusEl.textContent = '✓ Saved';
       statusEl.style.color = 'var(--success)';
       setTimeout(() => { statusEl.textContent = ''; }, 2500);
     };
 
-    saveBtn.addEventListener('click', saveSettings);
+    saveBtn.addEventListener('click', async () => {
+      saveBtn.disabled = true;
+      try {
+        await saveSettings();
+      } catch {
+        statusEl.textContent = 'Could not save receipt settings.';
+        statusEl.style.color = 'var(--danger)';
+      } finally {
+        saveBtn.disabled = false;
+      }
+    });
 
     /* ── Live preview ─────────────────────────────────────────── */
     const frame = content.querySelector('#receipt-preview-frame');
@@ -1522,6 +1544,7 @@ class SettingsScreen {
           ${sep}
           <div class="rf">
             ${showFooter ? footerTxt : ''}
+            ${footerImage ? `<img src="${footerImage}" alt="Receipt footer" style="display:block;margin:6px auto 0;max-width:36mm;max-height:40mm;" />` : ''}
           </div>
         </div>
       </body></html>`;
@@ -1539,6 +1562,12 @@ class SettingsScreen {
       frame.style.height = '480px';
       const doc = frame.contentDocument || frame.contentWindow.document;
       doc.open(); doc.write(html); doc.close();
+      if (footerImage) {
+        const footer = doc.querySelector('img[alt="Receipt footer"]');
+        const fit = () => { frame.style.height = Math.max(480, doc.body?.scrollHeight || 0) + 'px'; };
+        if (footer?.complete) fit();
+        else footer?.addEventListener('load', fit, { once: true });
+      }
     };
 
     // Debounce preview updates
@@ -1546,6 +1575,54 @@ class SettingsScreen {
     const schedulePreview = () => {
       clearTimeout(_previewTimer);
       _previewTimer = setTimeout(updatePreview, 200);
+    };
+
+    const footerPicker = content.querySelector('#rc-footer-image');
+    const removeFooter = content.querySelector('#rc-footer-image-remove');
+    const footerStatus = content.querySelector('#rc-footer-image-status');
+    removeFooter.disabled = !footerImage;
+    removeFooter.onclick = () => {
+      footerImage = '';
+      footerPicker.value = '';
+      removeFooter.disabled = true;
+      footerStatus.textContent = 'Image removed from preview. Save to apply.';
+      schedulePreview();
+    };
+    footerPicker.onchange = async () => {
+      const file = footerPicker.files[0];
+      if (!file) return;
+      if (!['image/png', 'image/jpeg', 'image/webp'].includes(file.type) || file.size > 8000000) {
+        footerStatus.textContent = 'Choose a PNG, JPEG, or WebP image under 8 MB.';
+        footerPicker.value = '';
+        return;
+      }
+      saveBtn.disabled = footerPicker.disabled = removeFooter.disabled = true;
+      const url = URL.createObjectURL(file);
+      try {
+        const image = new Image();
+        image.src = url;
+        await image.decode();
+        const scale = Math.min(1, 576 / Math.max(image.naturalWidth, image.naturalHeight));
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.max(1, Math.round(image.naturalWidth * scale));
+        canvas.height = Math.max(1, Math.round(image.naturalHeight * scale));
+        const context = canvas.getContext('2d');
+        context.fillStyle = '#fff';
+        context.fillRect(0, 0, canvas.width, canvas.height);
+        context.drawImage(image, 0, 0, canvas.width, canvas.height);
+        const data = canvas.toDataURL('image/png');
+        if (data.length > 1000000) throw new Error('Image is too large.');
+        footerImage = data;
+        footerStatus.textContent = 'Image added to preview. Save to apply.';
+        schedulePreview();
+      } catch {
+        footerStatus.textContent = 'Could not load this image. Try a smaller PNG.';
+      } finally {
+        URL.revokeObjectURL(url);
+        footerPicker.value = '';
+        footerPicker.disabled = saveBtn.disabled = false;
+        removeFooter.disabled = !footerImage;
+      }
     };
 
     content.querySelectorAll('select, input[type=checkbox], input[type=text], textarea')

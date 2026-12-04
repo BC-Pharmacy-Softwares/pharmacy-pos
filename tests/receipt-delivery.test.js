@@ -86,5 +86,27 @@ const saved = { txn: { transaction_id: 1, total_amount: 10 }, items: [], payment
   check('email still sent despite print failing',    h.calls.emailed, 1);
 
   console.log(`\n${passed} passed, ${failed} failed`);
-  process.exit(failed ? 1 : 0);
+  if (failed) process.exitCode = 1;
 })();
+
+require('node:test')('footer image is printed only on paper receipts', async () => {
+  const assert = require('node:assert/strict');
+  const vm = require('node:vm');
+  const footer = 'data:image/png;base64,AAAA';
+  const config = { receipt_footer_image: footer, receipt_footer_msg: 'Scan for our survey' };
+  let printed;
+  const Print = vm.runInNewContext(
+    fs.readFileSync(path.join(ROOT, 'js/utils/print.js'), 'utf8') + '\nPrint;', {
+      Config: { getAll: async () => config, get: async () => 'Receipt printer' },
+      localStorage: { getItem: () => null },
+      navigator: { language: 'en-CA' },
+      Tax: { gstRate: () => 0.05, pstRate: () => 0.07, fmt: String, round2: Number },
+      window: { electronAPI: { printReceiptHtml: async html => { printed = html; return { ok: true }; } } },
+    });
+  const sale = { transaction_date: '2026-12-04T12:00:00', total_amount: 0 };
+  assert.equal((await Print.printReceipt(sale, [], [], null)).ok, true);
+  assert.ok(printed.includes(footer));
+  assert.ok(printed.includes(config.receipt_footer_msg));
+  assert.ok(!(await Print.generateReceiptHTML(sale, [], [], null)).includes(footer));
+  assert.ok(!(await Print.generateReceiptHTML(sale, [], [], null, null, true)).includes(footer));
+});
