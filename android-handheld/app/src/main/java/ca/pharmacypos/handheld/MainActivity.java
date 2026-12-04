@@ -47,8 +47,8 @@ public final class MainActivity extends ComponentActivity {
     private TextView connection, status, details;
     private ImageView photo;
     private EditText barcode, quantity;
-    private Button pair, scan, lookup, save, add, edit, receive, labels;
-    private boolean pairingScan, batchScan, busy;
+    private Button pair, refreshConnection, scan, lookup, save, add, edit, receive, labels;
+    private boolean pairingScan, batchScan, busy, connectionLost;
 
     private final ActivityResultLauncher<String> photoPicker = registerForActivityResult(
             new ActivityResultContracts.GetContent(), uri -> {
@@ -138,6 +138,7 @@ public final class MainActivity extends ComponentActivity {
         status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         panel.addView(status, PdaStyle.row(this, 10));
         pair = button(panel, "Pair with Windows POS", false, () -> startScan(true));
+        refreshConnection = button(panel, "Refresh connection", false, this::refreshConnection);
         button(panel, "Help & setup", false, this::showHelp);
         LinearLayout products = section(panel, "Product lookup", "Find an item, edit its details or photo, or add a new barcode.");
         scan = button(products, "Scan product", true, () -> startScan(false));
@@ -280,11 +281,12 @@ public final class MainActivity extends ComponentActivity {
     private void refresh() {
         boolean ready = pos != null && !busy;
         boolean connected = pos != null;
-        connection.setText(connected ? "Connected" : "Not paired");
+        connection.setText(connected ? (connectionLost ? "Connection interrupted" : "Connected") : "Not paired");
         connection.setTextColor(getColor(R.color.pda_green));
-        connection.setBackground(PdaStyle.shape(this, connected ? R.color.pda_soft_green : R.color.pda_soft_gold, 12, 0));
+        connection.setBackground(PdaStyle.shape(this, connected && !connectionLost ? R.color.pda_soft_green : R.color.pda_soft_gold, 12, 0));
         pair.setText(connected ? "Pair another till" : "Pair with Windows POS");
         pair.setEnabled(!busy && pending == null);
+        refreshConnection.setEnabled(!busy);
         scan.setEnabled(ready && pending == null);
         lookup.setEnabled(ready && pending == null);
         barcode.setEnabled(ready && pending == null);
@@ -297,6 +299,22 @@ public final class MainActivity extends ComponentActivity {
         add.setEnabled(ready && pending == null);
         add.setVisibility(productPage != null && product == null ? View.VISIBLE : View.GONE);
         save.setText(pending == null ? "Save shelf count" : "Retry same count");
+    }
+
+    private void refreshConnection() {
+        if (busy) return;
+        if (pos == null) {
+            status.setText("Scan a fresh pairing QR from the Windows POS.");
+            startScan(true);
+            return;
+        }
+        // A read-only product lookup verifies the session on existing POS releases.
+        String code = lookedUpBarcode == null ? "00000000" : lookedUpBarcode;
+        execute(() -> {
+            pos.request("product", new JSONObject().put("barcode", code));
+            return () -> status.setText(pending == null ? "Connection refreshed."
+                    : "Connection refreshed. Retry the same count to confirm it was saved.");
+        });
     }
 
     private void startScan(boolean isPairing) {
@@ -505,7 +523,11 @@ public final class MainActivity extends ComponentActivity {
         network.execute(() -> {
             Runnable update;
             try {
-                update = action.run();
+                Runnable success = action.run();
+                update = () -> {
+                    connectionLost = false;
+                    success.run();
+                };
             } catch (InventoryConnection.ResponseException error) {
                 update = () -> {
                     if (failure != null) {
@@ -524,6 +546,7 @@ public final class MainActivity extends ComponentActivity {
                 };
             } catch (Exception error) {
                 update = () -> {
+                    connectionLost = pos != null && error instanceof java.io.IOException;
                     if (failure != null) failure.accept(error);
                     else status.setText(connectionError(error));
                 };

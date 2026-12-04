@@ -36,7 +36,8 @@ and pair again.
 4. In **PharmAid POS PDA**, choose **Pair with Windows POS** and scan the code from Settings.
 5. Scan a front-shop barcode, enter the counted units, and confirm the change.
 
-The QR lasts two minutes. A paired session lasts one hour, is held in memory
+Use **Refresh connection** after a Wi-Fi interruption. If the session expired, tap
+it again to scan a fresh pairing QR. The QR lasts two minutes. A paired session lasts one hour, is held in memory
 and uses the pairing administrator's identity in the audit log. Use
 **Disconnect handhelds** to revoke all active devices and stop listening. The
 inventory connection starts when an administrator opens pairing. A new pair

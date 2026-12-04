@@ -37,7 +37,7 @@ is a Mac (this repo). **Codex cannot run the app** — the user tests on Windows
 - **Must stay in sync with** `electron-app/package.json` `"version"` (that names the installer `.exe`).
 - Shown in-app on the **login screen** and **Settings top-right**.
 - Scheme: `MAJOR.MINOR.PATCH`. Most builds = PATCH bump.
-- **Current source version: 2.1.41**
+- **Current source version: 2.1.42**
 - When making a build, bump both files and note it in the Work Log below.
 
 ---
@@ -164,6 +164,9 @@ pharmacy-pos/
 ---
 
 ## Work Log (newest first — append new entries here)
+
+### 2026-12-04 — Handheld refresh (POS 2.1.42, Android 0.1.9)
+- Adds Refresh connection to retry an interrupted connection or open the QR scanner when pairing is needed. Uses the existing POS product lookup.
 
 ### 2026-12-04 — Manual website sync (POS 2.1.41)
 - Sync now runs on demand with the automatic five-minute schedule off.
