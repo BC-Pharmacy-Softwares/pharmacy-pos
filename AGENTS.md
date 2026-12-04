@@ -37,7 +37,7 @@ is a Mac (this repo). **Codex cannot run the app** — the user tests on Windows
 - **Must stay in sync with** `electron-app/package.json` `"version"` (that names the installer `.exe`).
 - Shown in-app on the **login screen** and **Settings top-right**.
 - Scheme: `MAJOR.MINOR.PATCH`. Most builds = PATCH bump.
-- **Current source version: 2.1.42**
+- **Current source version: 2.1.43**
 - When making a build, bump both files and note it in the Work Log below.
 
 ---
@@ -164,6 +164,15 @@ pharmacy-pos/
 ---
 
 ## Work Log (newest first — append new entries here)
+
+### 2026-12-04 — Unknown barcode popup in receiving (Android 0.1.10)
+- Receive order shows a popup for genuinely missing POS products and keeps the existing receipt draft.
+
+### 2026-12-04 — Product bulk actions (POS 2.1.43)
+- Products can sync selected rows to the website, opt individual items into the Google feed,
+  review OpenAI photo previews one at a time, and delete selected custom products.
+- Google individual opt-ins are additive to category opt-ins. The Products action
+  writes the configured feed files for Merchant Center to pick up.
 
 ### 2026-12-04 — Handheld refresh (POS 2.1.42, Android 0.1.9)
 - Adds Refresh connection to retry an interrupted connection or open the QR scanner when pairing is needed. Uses the existing POS product lookup.

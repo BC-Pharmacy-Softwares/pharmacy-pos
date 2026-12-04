@@ -384,6 +384,8 @@ const DB = (() => {
       "ALTER TABLE staff ADD COLUMN license_number TEXT",
       "ALTER TABLE transactions ADD COLUMN rph_signoff TEXT",
       // Phase 3 additions — Schedule flags + BTC log
+      "ALTER TABLE products ADD COLUMN sync_to_google INTEGER NOT NULL DEFAULT 0",
+      "ALTER TABLE custom_products ADD COLUMN sync_to_google INTEGER NOT NULL DEFAULT 0",
       "ALTER TABLE products ADD COLUMN sync_to_shop INTEGER NOT NULL DEFAULT 0",
       "ALTER TABLE custom_products ADD COLUMN sync_to_shop INTEGER NOT NULL DEFAULT 0",
       "ALTER TABLE products ADD COLUMN schedule_flag TEXT",
@@ -1657,6 +1659,23 @@ const DB = (() => {
     return !enabled || allowed;
   }
 
+  function setGoogleProduct(source, id, enabled) {
+    if (!['catalog', 'custom'].includes(source)) return false;
+    const table = source === 'catalog' ? 'products' : 'custom_products';
+    const column = source === 'catalog' ? 'product_id' : 'custom_product_id';
+    const product = get(`SELECT * FROM ${table} WHERE ${column}=?`, [id]);
+    if (!product || (enabled && !canSyncShopProduct(product, source))) return false;
+    run(`UPDATE ${table} SET sync_to_google=? WHERE ${column}=?`, [enabled ? 1 : 0, id]);
+    return true;
+  }
+
+  function getGoogleSelectedProducts() {
+    return [...all('SELECT * FROM products WHERE sync_to_google=1')
+      .filter(product => canSyncShopProduct(product, 'catalog')),
+      ...all('SELECT * FROM custom_products WHERE sync_to_google=1')
+        .filter(product => canSyncShopProduct(product, 'custom'))];
+  }
+
   function getShopProducts(url) {
     const active = new Map();
     for (const [source, table, column] of [['catalog', 'products', 'product_id'],
@@ -2171,7 +2190,7 @@ const DB = (() => {
     queryCatalogProducts, queryCustomProducts, getProductFacets, splitTags, normTags: _normTags,
     getCategoryCounts, renameCategory,
     exportDb, updateCatalogProduct, adjustStock, getHandheldProduct, recordHandheldCount, getLowStockProducts, searchProducts,
-    canSyncShopProduct, setShopProduct, getShopProducts, rememberShopListings, recordWebOrder,
+    setGoogleProduct, getGoogleSelectedProducts, canSyncShopProduct, setShopProduct, getShopProducts, rememberShopListings, recordWebOrder,
     getHandheldProductPage, getProductPhoto, saveHandheldProductPage, recordHandheldReceipt,
     queueHandheldShelfTags, getHandheldShelfTags, clearHandheldShelfTags,
     upsertProducts, upsertProductsSelective, getProductCount, getLastSyncTime,

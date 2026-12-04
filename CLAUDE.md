@@ -48,7 +48,7 @@ is a Mac (this repo). **Claude cannot run the app** — the user tests on Window
 - **Must stay in sync with** `electron-app/package.json` `"version"` (that names the installer `.exe`).
 - Shown in-app on the **login screen** and **Settings top-right**.
 - Scheme: `MAJOR.MINOR.PATCH`. Most builds = PATCH bump.
-- **Current version: 2.1.42**
+- **Current version: 2.1.43**
 - When making a build, bump both files and note it in the Work Log below.
 
 ---
@@ -392,6 +392,12 @@ pharmacy-pos/
 ---
 
 ## Work Log (newest first — append new entries here)
+
+### 2026-12-04 — Product bulk actions (POS 2.1.43)
+- Products can sync selected rows to the website, opt individual items into the Google feed,
+  review OpenAI photo previews one at a time, and delete selected custom products.
+- Google individual opt-ins are additive to category opt-ins. The Products action
+  writes the configured feed files for Merchant Center to pick up.
 
 ### 2026-12-04 — Handheld connection refresh (POS 2.1.42, Android 0.1.9)
 - The handheld can retry reaching the POS after a Wi-Fi interruption. If pairing has ended, Refresh opens the QR scanner.

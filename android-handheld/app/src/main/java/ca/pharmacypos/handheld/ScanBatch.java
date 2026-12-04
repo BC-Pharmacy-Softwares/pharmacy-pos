@@ -140,8 +140,37 @@ final class ScanBatch {
                 } catch (JSONException error) {
                     setBusy(false, "The POS returned incomplete product details.");
                 }
-            }, error -> setBusy(false, responseError(error)));
+            }, error -> handleLookupError(code, resumeCamera, error));
         } catch (JSONException error) {
+            setBusy(false, "Check the barcode.");
+        }
+    }
+
+    private void handleLookupError(String code, boolean resumeCamera, Exception error) {
+        if (labels || !(error instanceof InventoryConnection.ResponseException) ||
+                ((InventoryConnection.ResponseException) error).status != 404) {
+            setBusy(false, responseError(error));
+            return;
+        }
+        try {
+            // The lightweight lookup returns 404 for missing and restricted products.
+            request.send("product", new JSONObject().put("barcode", code), product -> {
+                if (!"missing".equals(product.optString("availability"))) {
+                    setBusy(false, "This product is unavailable for handheld receiving. Check it in the POS.");
+                    return;
+                }
+                barcode.setText("");
+                setBusy(false, "Product not found · " + code);
+                if (!dialog.isShowing()) return;
+                new AlertDialog.Builder(activity)
+                        .setTitle("Product not found")
+                        .setMessage("Barcode " + code + " is not in POS Products. Add it in Product lookup before receiving it.")
+                        .setPositiveButton(resumeCamera ? "Scan next" : "OK", (popup, which) -> {
+                            if (resumeCamera && dialog.isShowing()) camera.run();
+                        })
+                        .show();
+            }, failure -> setBusy(false, responseError(failure)));
+        } catch (JSONException invalidBarcode) {
             setBusy(false, "Check the barcode.");
         }
     }

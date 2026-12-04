@@ -193,6 +193,15 @@ const two = GF.buildInventory({ merchantId: '1', storeCode: '1', categories: ['V
 check('two categories, narcotic still dropped', two.rows.map(r => r.id).sort(), ['MK-A1', 'MK-B2']);
 check('the narcotic is reported as excluded, not lost', two.skipped['narcotic or controlled'], 1);
 
+const individuallySelected = GF.buildInventory({
+  merchantId: '1', storeCode: '1', categories: ['Vitamins'],
+  selected: [base({ mckesson_item_no: 'A1' }), base({ mckesson_item_no: 'SELECTED' })],
+});
+check('individual selection adds to categories and avoids duplicate IDs',
+  individuallySelected.rows.map(row => row.id), ['MK-A1', 'MK-SELECTED']);
+const removedLast = GF.buildInventory({ merchantId: '1', storeCode: '1', allowEmpty: true });
+ok('explicit removal of the last selected product permits an empty feed', !removedLast.error && !removedLast.rows.length);
+
 console.log('\n   it pages, so a big category is not truncated at one page');
 const many = Array.from({ length: 300 }, (_, i) => base({ category: 'Big', mckesson_item_no: `P${i}` }));
 FAKE_DB = { queryCatalogProducts: o => ({

@@ -46,7 +46,7 @@ const SETTINGS_NAV = [
     { id: 'barcode', label: 'Barcode Scanning',
       about: 'How scanned barcodes are read, with a box to test one.' },
     { id: 'google', label: 'Google Local Listings', admin: true, desktop: true,
-      about: 'Publish what is on your shelves to Google, so front-shop products show in Search and Maps. Opt in one category at a time \u2014 nothing is published until you do.' },
+      about: 'Publish what is on your shelves to Google, so front-shop products show in Search and Maps. Opt in by category or select individual products in Products.' },
   ]},
   { icon: '🖨️', group: 'Printing', pages: [
     { id: 'printer', label: 'Receipt Printer', desktop: true,
@@ -614,6 +614,7 @@ class SettingsScreen {
   _renderTab(tab) {
     this._shopStatusEvents?.abort();
     const content = this._el.querySelector('#settings-content');
+    content.onchange = null;
     switch (tab) {
       case 'home':         this._renderHome(content);         break;
       case 'pharmacy':     this._renderPharmacy(content);     break;
@@ -2780,6 +2781,84 @@ class SettingsScreen {
     refreshPreview();
   }
 
+  _showBulkPhotoReview(selected, shown) {
+    if (!Auth.isAdmin() || !window.electronAPI?.heroShot) return;
+    const queue = selected.map(({ source, id }) => ({
+      source, id, original: DB.getProductPhoto(source, id),
+      name: shown[source].find(p => (source === 'catalog' ? p.product_id : p.custom_product_id) === id)?.description,
+    })).filter(item => item.original);
+    const modal = document.createElement('div');
+    modal.className = 'modal-overlay';
+    modal.innerHTML = `
+      <div class="modal" style="max-width:650px;">
+        <div class="modal-header"><h3>Process photos with OpenAI</h3></div>
+        <div class="modal-body">
+          <p data-photo-status role="status"></p>
+          <img data-photo-preview alt="Generated product photo" hidden
+            style="max-width:100%;max-height:320px;object-fit:contain;" />
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-outline" data-photo-close>Close</button>
+          <button type="button" class="btn btn-outline" data-photo-skip hidden>Skip</button>
+          <button type="button" class="btn btn-primary" data-photo-next>Generate next preview</button>
+        </div>
+      </div>`;
+    document.body.appendChild(modal);
+    const status = modal.querySelector('[data-photo-status]');
+    const preview = modal.querySelector('[data-photo-preview]');
+    const next = modal.querySelector('[data-photo-next]');
+    const skip = modal.querySelector('[data-photo-skip]');
+    let index = 0;
+    let saved = 0;
+    let draft = null;
+    const describe = () => {
+      preview.hidden = skip.hidden = true;
+      next.textContent = 'Generate next preview';
+      next.hidden = index >= queue.length;
+      status.textContent = index < queue.length
+        ? `${index + 1} of ${queue.length} · ${queue[index].name || 'Product'} · API charges apply.`
+        : `${saved} photos saved. ${selected.length - queue.length} selected products had no photo.`;
+    };
+    modal.querySelector('[data-photo-close]').onclick = () => modal.remove();
+    skip.onclick = () => { draft = null; index++; describe(); };
+    next.onclick = async () => {
+      if (!Auth.isAdmin()) { status.textContent = 'Sign in as an administrator.'; return; }
+      const item = queue[index];
+      if (!item) return;
+      if (draft) {
+        if (DB.getProductPhoto(item.source, item.id) !== item.original) {
+          status.textContent = 'The saved photo changed. Skip this product and reopen it to try again.';
+          return;
+        }
+        DB.run('UPDATE product_photos SET jpeg=? WHERE source=? AND product_id=?',
+          [draft, item.source, item.id]);
+        DB.logEvent(Auth.current()?.name, 'PRODUCT_PHOTO_UPDATE', `${item.source} product ${item.id}`);
+        saved++;
+        skip.click();
+        return;
+      }
+      next.disabled = skip.disabled = true;
+      status.textContent = 'Generating preview…';
+      try {
+        const result = await window.electronAPI.heroShot('generate', item.original);
+        if (!modal.isConnected) return;
+        skip.hidden = false;
+        if (result.error) { status.textContent = result.error; return; }
+        draft = result.photo;
+        preview.src = `data:image/jpeg;base64,${draft}`;
+        preview.hidden = false;
+        status.textContent = `${item.name || 'Product'} · Review the packaging before saving.`;
+        next.textContent = 'Keep this photo';
+      } catch {
+        status.textContent = 'The product photo service is unavailable.';
+        skip.hidden = false;
+      } finally {
+        next.disabled = skip.disabled = false;
+      }
+    };
+    describe();
+  }
+
   async _renderShop(content) {
     const events = new AbortController();
     this._shopStatusEvents = events;
@@ -2945,11 +3024,12 @@ class SettingsScreen {
     const rowHtml = (p, source) => `
       <tr>
         <td><input type="checkbox" data-shop-source="${source}" data-shop-id="${shopId(p, source)}"
-          aria-label="Select ${esc(p.description)} for bulk shop changes" /></td>
+          aria-label="Select ${esc(p.description)} for bulk actions" /></td>
         <td>${itemCell(p, source)}</td>
         <td style="max-width:260px;">
           ${esc(p.description)}
           ${p.sync_to_shop ? '<small> · Sync to shop</small>' : ''}
+          ${p.sync_to_google ? '<small> · Google feed</small>' : ''}
           ${tagChips(p.tags)}
         </td>
         <td style="font-size:12px;">${esc(p.brand || '—')}</td>
@@ -2976,6 +3056,7 @@ class SettingsScreen {
     });
     const renderList = () => {
       content.querySelector('#products-modal')?.remove();
+      content.querySelector('#products-select-page').checked = false;
       const opts = { ...productFilters(), pageSize: state.pageSize };
       const filtering = state.filter !== 'all' || state.term || state.category ||
         state.brand || state.tag || state.photos || state.hasBrand || state.hasTags;
@@ -3687,8 +3768,18 @@ class SettingsScreen {
         </div>
 
         <div style="display:flex;gap:8px;align-items:center;margin-bottom:12px;flex-wrap:wrap;">
-          <button class="btn btn-outline btn-sm" id="shop-enable-selected">Sync selected to shop</button>
-          <button class="btn btn-outline btn-sm" id="shop-disable-selected">Remove selected from shop</button>
+          <label><input type="checkbox" id="products-select-page" /> Select visible</label>
+          <select id="products-bulk-action" aria-label="Bulk action">
+            <option value="">Bulk actions</option>
+            <option value="website">Push to website</option>
+            <option value="website-remove">Remove from website</option>
+            ${Auth.isAdmin() && window.electronAPI?.savePdfFile ? `
+              <option value="google">Add to Google feed</option>
+              <option value="google-remove">Remove individual Google opt-in</option>` : ''}
+            ${Auth.isAdmin() && window.electronAPI?.heroShot ? '<option value="photo">Process photos with OpenAI</option>' : ''}
+            <option value="delete">Delete custom products</option>
+          </select>
+          <button type="button" class="btn btn-outline btn-sm" id="products-bulk-apply">Apply</button>
           <span id="shop-bulk-status" role="status"></span>
         </div>
         ${lowCount > 0 ? `
@@ -3767,17 +3858,62 @@ class SettingsScreen {
       content.querySelector('#prod-filter').value = 'all';
       reset(); refreshFacets(); renderList();
     });
-    const setSelectedShopProducts = enabled => {
-      const selected = [...content.querySelectorAll('[data-shop-source]:checked')];
-      const updated = selected.filter(box =>
-        DB.setShopProduct(box.dataset.shopSource, Number(box.dataset.shopId), enabled)).length;
-      content.querySelector('#shop-bulk-status').textContent = selected.length
-        ? `${updated} updated. ${selected.length - updated} unavailable for website sync.`
-        : 'Select products first.';
-      if (selected.length) renderList();
+    const pageSelection = content.querySelector('#products-select-page');
+    const bulkSelect = content.querySelector('#products-bulk-action');
+    const bulkApply = content.querySelector('#products-bulk-apply');
+    const bulkStatus = content.querySelector('#shop-bulk-status');
+    pageSelection.onchange = () => {
+      content.querySelectorAll('[data-shop-source]').forEach(box => { box.checked = pageSelection.checked; });
     };
-    content.querySelector('#shop-enable-selected').onclick = () => setSelectedShopProducts(true);
-    content.querySelector('#shop-disable-selected').onclick = () => setSelectedShopProducts(false);
+    content.onchange = event => {
+      if (event.target.matches('[data-shop-source]')) {
+        const boxes = [...content.querySelectorAll('[data-shop-source]')];
+        pageSelection.checked = boxes.every(box => box.checked);
+      }
+    };
+    bulkApply.onclick = async () => {
+      const action = bulkSelect.value;
+      const selected = [...content.querySelectorAll('[data-shop-source]:checked')].map(box => ({
+        source: box.dataset.shopSource, id: Number(box.dataset.shopId),
+      }));
+      if (!action || !selected.length) {
+        bulkStatus.textContent = 'Select products and choose a bulk action.';
+        return;
+      }
+      if (action === 'photo') {
+        this._showBulkPhotoReview(selected, shown);
+        return;
+      }
+      bulkApply.disabled = true;
+      try {
+        if (action === 'delete') {
+          const custom = selected.filter(item => item.source === 'custom');
+          if (!custom.length) { bulkStatus.textContent = 'Select at least one custom product to delete.'; return; }
+          if (!confirm(`Delete ${custom.length} custom products and their saved photos?`)) return;
+          for (const { id } of custom) DB.deleteCustomProduct(id);
+          bulkStatus.textContent = `${custom.length} deleted. ${selected.length - custom.length} catalog products skipped.`;
+          refreshFacets();
+        } else if (action === 'google' || action === 'google-remove') {
+          if (!Auth.isAdmin()) return;
+          const adding = action === 'google';
+          const count = selected.filter(({ source, id }) => DB.setGoogleProduct(source, id, adding)).length;
+          const result = count ? await GoogleFeed.runNow({ allowEmpty: !adding }) : null;
+          bulkStatus.textContent = `${count} updated, ${selected.length - count} skipped. ` +
+            (result?.ok ? `Google feed written with ${result.rows} products.` : result?.error || '') +
+            (adding ? '' : ' Category opt-ins still apply.');
+        } else {
+          const adding = action === 'website';
+          const count = selected.filter(({ source, id }) => DB.setShopProduct(source, id, adding)).length;
+          const result = count && window.electronAPI?.shopRequest ? await ShopSync.run({ manual: true }) : null;
+          bulkStatus.textContent = `${count} updated, ${selected.length - count} skipped. ${result?.message || ''}`;
+        }
+        renderList();
+      } catch {
+        bulkStatus.textContent = 'The action did not finish. Check the product list and try again.';
+      } finally {
+        bulkApply.disabled = false;
+      }
+    };
     content.querySelector('#btn-add-product').addEventListener('click', () => showProductModal(null));
     content.querySelector('#btn-export-products').addEventListener('click', exportCSV);
     content.querySelector('#btn-show-low')?.addEventListener('click', e => {
@@ -4620,7 +4756,7 @@ class SettingsScreen {
               </div>`}
           </div>
           <div style="font-size:12px;color:var(--text-muted);margin-top:6px;max-width:700px;">
-            A product is sent only if it is in a ticked category <em>and</em> has a barcode, a selling
+            A product can be included by category or selected individually in Products. It needs a barcode, a selling
             price and a stock figure. Anything missing one of those is left out and counted, never
             guessed at &mdash; Google requires the availability you send to match the shelf.
           </div>

@@ -71,6 +71,15 @@ The WinRx drug inventory is maintained separately. The PDA receives into the POS
 database, and the WinRx drug connection is read-only. See the
 [PharmAid POS PDA guide](android-handheld/README.md).
 
+### Product bulk actions
+
+On the Windows POS Products page, check individual rows or choose **Select visible**,
+then select a **Bulk action** and click **Apply**. You can sync eligible products
+to the website, add eligible products to the existing Google inventory feed,
+review OpenAI photo previews, or delete custom products after confirmation.
+Google picks up the written feed files using its configured import. Individual
+Google selections are added to the category selections already in Settings.
+
 ### Website shop
 
 In the Windows POS, an admin can open **Settings → Products & Checkout → Website shop**,

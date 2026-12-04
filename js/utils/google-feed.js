@@ -161,9 +161,23 @@ const GoogleFeed = (() => {
     const out = { rows: [], considered: 0, skipped: {}, categories: categories.slice() };
     if (!ctx.merchantId) { out.error = 'No Merchant Center ID is set.'; return out; }
     if (!ctx.storeCode)  { out.error = 'No store code is set.';         return out; }
-    if (!categories.length) { out.error = 'No categories are ticked, so nothing would be published.'; return out; }
+    const selected = opts.selected || [];
+    if (!categories.length && !selected.length && !opts.allowEmpty) {
+      out.error = 'No categories are ticked and no products are selected for Google.';
+      return out;
+    }
 
     const note = why => { out.skipped[why] = (out.skipped[why] || 0) + 1; };
+
+    const includedIds = new Set();
+    const include = product => {
+      const id = productId(product);
+      if (id && includedIds.has(id)) return;
+      if (id) includedIds.add(id);
+      out.considered++;
+      const result = feedRow(product, ctx);
+      if (result.row) out.rows.push(result.row); else note(result.skip);
+    };
 
     for (const category of categories) {
       for (const q of ['queryCatalogProducts', 'queryCustomProducts']) {
@@ -171,15 +185,12 @@ const GoogleFeed = (() => {
         do {
           const res = DB[q]({ category, page, pageSize: 250 });
           pages = res.pages || 1;
-          for (const p of res.rows) {
-            out.considered++;
-            const r = feedRow(p, ctx);
-            if (r.row) out.rows.push(r.row); else note(r.skip);
-          }
+          for (const product of res.rows) include(product);
           page++;
         } while (page <= pages);
       }
     }
+    for (const product of selected) include(product);
     return out;
   }
 
@@ -224,10 +235,10 @@ const GoogleFeed = (() => {
     if (!folder) return { ok: false, error: 'No feed folder is set — there is nowhere to write the file.' };
     if (!window.electronAPI?.savePdfFile) return { ok: false, error: 'Writing the feed needs the desktop app.' };
 
-    const built = buildInventory({ merchantId, storeCode, categories });
+    const built = buildInventory({ merchantId, storeCode, categories, selected: DB.getGoogleSelectedProducts(), allowEmpty: opts.allowEmpty });
     if (built.error) return { ok: false, error: built.error };
-    if (!built.rows.length) {
-      return { ok: false, error: 'Nothing qualified for the feed — no product in the ticked categories has a barcode, a price and a stock figure.', skipped: built.skipped, considered: built.considered };
+    if (!built.rows.length && !opts.allowEmpty) {
+      return { ok: false, error: 'Nothing qualified for the feed — no opted-in product has a barcode, a price and a stock figure.', skipped: built.skipped, considered: built.considered };
     }
 
     const inv = await window.electronAPI.savePdfFile({

@@ -192,8 +192,8 @@ const SettingsHealth = (() => {
         add('google', 'warn', 'Google Local Listings has no Merchant Center ID — nothing can be published.', '#gf-merchant');
       if (!c.google_store_code)
         add('google', 'warn', 'Google Local Listings has no store code — Google cannot tell which shop the stock is in.', '#gf-store');
-      if (!gCats.length)
-        add('google', 'warn', 'No product categories are ticked for Google — the feed would be empty.', '#gf-cats');
+      if (!gCats.length && !DB.getGoogleSelectedProducts?.().length)
+        add('google', 'warn', 'No categories or individual products are selected for Google.', '#gf-cats');
       if (c.google_feed_enabled === 'true' && !c.google_feed_folder)
         add('folders', 'warn', 'The daily Google feed is on but has no folder to write to.', '#fd-google');
     }
