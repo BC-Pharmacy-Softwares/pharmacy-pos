@@ -37,7 +37,7 @@ is a Mac (this repo). **Codex cannot run the app** — the user tests on Windows
 - **Must stay in sync with** `electron-app/package.json` `"version"` (that names the installer `.exe`).
 - Shown in-app on the **login screen** and **Settings top-right**.
 - Scheme: `MAJOR.MINOR.PATCH`. Most builds = PATCH bump.
-- **Current source version: 2.1.36**
+- **Current source version: 2.1.37**
 - When making a build, bump both files and note it in the Work Log below.
 
 ---
@@ -164,6 +164,16 @@ pharmacy-pos/
 ---
 
 ## Work Log (newest first — append new entries here)
+
+### 2026-12-04 — Product photo action (POS 2.1.37)
+- The product card places **Update image with OpenAI** beside the existing photo for admins, with a preview and discard action.
+
+### 2026-12-04 — OpenAI product photo previews (POS 2.1.37)
+- Admins can save an OS-encrypted OpenAI key and run /heroshot on a product photo uploaded from the PDA. The product card previews the result before saving it to the existing repository. Rebuild the Windows installer for the new IPC handlers.
+
+### 2026-12-04 — PDA camera capture (Android 0.1.7)
+- Product editing can take a photo with the Android camera or select one from the gallery.
+  Camera images use the existing product-photo save flow. The APK works with POS 2.1.36.
 
 ### 2026-12-03 — PDA Help & setup (POS 2.1.36, Android 0.1.6)
 - Added an offline in-app guide for pairing, product lookup, shelf counts, receiving and shelf tags. Updated both READMEs to explain which inventory the PDA changes and how catalogue matching works.

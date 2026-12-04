@@ -53,7 +53,8 @@ Stock must still match the lookup quantity when the POS receives a count. If
 stock changed, scan again and verify the count. If the app offers **Retry same
 count**, it reuses the same request ID so a lost reply cannot apply the count twice.
 Choose **Edit product** after a lookup to change retail details or choose a product
-photo from the phone. An unused barcode offers **Add product** and creates a custom
+photo from the phone. Tap **Take photo** to open the camera or **Choose from gallery**
+to use an existing image. An unused barcode offers **Add product** and creates a custom
 retail product. Use a separate shelf count to set on-hand quantity. Photos are stored
 with the POS database and included in database exports. Editing requires the updated
 Windows POS and remains limited to eligible front-shop products.

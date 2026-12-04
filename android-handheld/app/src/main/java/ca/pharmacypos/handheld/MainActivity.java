@@ -1,5 +1,9 @@
 package ca.pharmacypos.handheld;
 
+import android.Manifest;
+import android.content.ActivityNotFoundException;
+import android.content.pm.PackageManager;
+import android.net.Uri;
 import android.os.Bundle;
 import android.graphics.BitmapFactory;
 import android.text.InputType;
@@ -15,11 +19,14 @@ import android.widget.TextView;
 import androidx.activity.ComponentActivity;
 import androidx.activity.result.ActivityResultLauncher;
 import androidx.activity.result.contract.ActivityResultContracts;
+import androidx.core.content.FileProvider;
 import com.journeyapps.barcodescanner.ScanContract;
 import com.journeyapps.barcodescanner.ScanOptions;
 
 import org.json.JSONObject;
 
+import java.io.File;
+import java.io.IOException;
 import java.net.SocketException;
 import java.net.SocketTimeoutException;
 import java.util.UUID;
@@ -47,6 +54,55 @@ public final class MainActivity extends ComponentActivity {
             new ActivityResultContracts.GetContent(), uri -> {
                 if (uri != null && editor != null) editor.selectPhoto(uri);
             });
+
+    private File cameraFile;
+    private Uri cameraUri;
+
+    private final ActivityResultLauncher<Uri> camera = registerForActivityResult(
+            new ActivityResultContracts.TakePicture(), saved -> {
+                try {
+                    if (saved && editor != null && cameraUri != null) editor.selectPhoto(cameraUri);
+                } finally {
+                    clearCameraFile();
+                }
+            });
+
+    private final ActivityResultLauncher<String> cameraPermission = registerForActivityResult(
+            new ActivityResultContracts.RequestPermission(), granted -> {
+                if (granted) openPhotoCamera();
+                else if (editor != null) editor.photoError("Allow camera access to take a photo.");
+            });
+
+    private void takeProductPhoto() {
+        if (checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+            openPhotoCamera();
+        } else {
+            cameraPermission.launch(Manifest.permission.CAMERA);
+        }
+    }
+
+    private void openPhotoCamera() {
+        if (editor == null || cameraFile != null) return;
+        try {
+            File directory = new File(getCacheDir(), "product-photos");
+            if (!directory.isDirectory() && !directory.mkdirs()) throw new IOException();
+            cameraFile = File.createTempFile("capture-", ".jpg", directory);
+            cameraUri = FileProvider.getUriForFile(this, getPackageName() + ".photos", cameraFile);
+            camera.launch(cameraUri);
+        } catch (ActivityNotFoundException exception) {
+            clearCameraFile();
+            editor.photoError("No camera app is available. Choose a photo from the gallery.");
+        } catch (IOException | IllegalArgumentException | SecurityException exception) {
+            clearCameraFile();
+            editor.photoError("Could not open the camera.");
+        }
+    }
+
+    private void clearCameraFile() {
+        if (cameraFile != null) cameraFile.delete();
+        cameraFile = null;
+        cameraUri = null;
+    }
 
     private final ActivityResultLauncher<ScanOptions> scanner = registerForActivityResult(
             new ScanContract(), result -> {
@@ -360,7 +416,8 @@ public final class MainActivity extends ComponentActivity {
             return;
         }
         final String code = lookedUpBarcode;
-        editor = new ProductEditor(this, code, productPage, () -> photoPicker.launch("image/*"), request -> {
+        editor = new ProductEditor(this, code, productPage, this::takeProductPhoto,
+                () -> photoPicker.launch("image/*"), request -> {
             editor = null;
             execute(() -> {
                 JSONObject updated = pos.request("product-save", request);

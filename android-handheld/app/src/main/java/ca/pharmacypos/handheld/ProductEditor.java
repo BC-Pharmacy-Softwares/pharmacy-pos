@@ -29,6 +29,7 @@ final class ProductEditor {
     private final Activity activity;
     private final String barcode;
     private final JSONObject page;
+    private final Runnable takePhoto;
     private final Runnable pickPhoto;
     private final Consumer<JSONObject> save;
     private final Map<String, EditText> text = new LinkedHashMap<>();
@@ -40,11 +41,12 @@ final class ProductEditor {
     private boolean photoChanged;
     private AlertDialog dialog;
 
-    ProductEditor(Activity activity, String barcode, JSONObject page, Runnable pickPhoto,
+    ProductEditor(Activity activity, String barcode, JSONObject page, Runnable takePhoto, Runnable pickPhoto,
                   Consumer<JSONObject> save) {
         this.activity = activity;
         this.barcode = barcode;
         this.page = page;
+        this.takePhoto = takePhoto;
         this.pickPhoto = pickPhoto;
         this.save = save;
     }
@@ -78,9 +80,14 @@ final class ProductEditor {
         image.setContentDescription("Product photo");
         form.addView(image);
         if (!page.isNull("photo")) renderPhoto(page.optString("photo"));
+        Button capture = new Button(activity);
+        capture.setText("Take photo");
+        PdaStyle.button(capture, true);
+        capture.setOnClickListener(view -> takePhoto.run());
+        form.addView(capture, PdaStyle.row(activity, 8));
         Button choose = new Button(activity);
-        choose.setText("Choose product photo");
-        PdaStyle.button(choose, true);
+        choose.setText("Choose from gallery");
+        PdaStyle.button(choose, false);
         choose.setOnClickListener(view -> pickPhoto.run());
         form.addView(choose, PdaStyle.row(activity, 8));
         Button remove = new Button(activity);
@@ -126,6 +133,10 @@ final class ProductEditor {
         box.setChecked(value);
         form.addView(box);
         return box;
+    }
+
+    void photoError(String message) {
+        if (dialog != null && dialog.isShowing()) error.setText(message);
     }
 
     void selectPhoto(Uri uri) {

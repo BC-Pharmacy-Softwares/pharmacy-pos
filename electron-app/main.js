@@ -11,7 +11,7 @@
  * If SQL is not configured, the app falls back to the Cloudflare Worker as usual.
  */
 
-const { app, BrowserWindow, dialog, ipcMain, shell } = require('electron');
+const { app, BrowserWindow, dialog, ipcMain, shell, safeStorage, nativeImage } = require('electron');
 const express    = require('express');
 const path       = require('path');
 const http       = require('http');
@@ -473,6 +473,66 @@ async function refillRxColumn() {
    IPC handlers — called from Settings → SQL Connection tab
 ------------------------------------------------------------------ */
 function registerIpcHandlers() {
+  const heroKeyPath = path.join(app.getPath('userData'), 'heroshot-key.enc');
+  let generatingHero = false;
+  ipcMain.handle('heroshot', async (event, action, value) => {
+    if (event.sender !== mainWindow?.webContents) return { error: 'Invalid product photo request.' };
+    try {
+      if (action === 'status') return { configured: fs.existsSync(heroKeyPath) };
+      if (action === 'remove') {
+        fs.rmSync(heroKeyPath, { force: true });
+        return { configured: false };
+      }
+      if (!safeStorage.isEncryptionAvailable() || safeStorage.getSelectedStorageBackend?.() === 'basic_text') {
+        return { error: 'The OS encrypted credential store is unavailable.' };
+      }
+      if (action === 'save-key') {
+        if (typeof value !== 'string' || !/^sk-[\w-]{12,500}$/.test(value)) {
+          return { error: 'Enter a valid OpenAI API key.' };
+        }
+        fs.writeFileSync(heroKeyPath + '.tmp', safeStorage.encryptString(value), { mode: 0o600 });
+        fs.renameSync(heroKeyPath + '.tmp', heroKeyPath);
+        return { configured: true };
+      }
+      if (action !== 'generate' || typeof value !== 'string' || value.length > 280000 ||
+          !/^\/9j\/[A-Za-z0-9+/=]+$/.test(value)) return { error: 'A saved JPEG product photo is required.' };
+      if (!fs.existsSync(heroKeyPath)) return { error: 'Save an OpenAI API key first.' };
+      if (generatingHero) return { error: 'A product image is already being generated.' };
+
+      generatingHero = true;
+      try {
+        const form = new FormData();
+        form.set('model', 'gpt-image-2.5-flare');
+        form.set('image', new Blob([Buffer.from(value, 'base64')], { type: 'image/jpeg' }), 'product.jpg');
+        form.set('prompt', 'Create a clean studio hero shot from this exact product photo. Keep the product and packaging geometry, colour, branding, label text, and visible quantity faithful to the reference. Do not invent text, claims, or accessories. Improve only the lighting, framing, and background. Center the entire product on a seamless white background with a soft natural shadow.');
+        form.set('size', '1024x1024');
+        form.set('output_format', 'jpeg');
+        form.set('output_compression', '75');
+        const key = safeStorage.decryptString(fs.readFileSync(heroKeyPath));
+        const response = await fetch('https://api.openai.com/v1/images/edits', {
+          method: 'POST', redirect: 'error', body: form,
+          headers: { Authorization: `Bearer ${key}` },
+          signal: AbortSignal.timeout(180000),
+        });
+        if (!response.ok) return { error: `OpenAI image request failed (HTTP ${response.status}). Check the API key and project access.` };
+        const result = await response.json();
+        const encoded = result.data?.[0]?.b64_json;
+        if (!encoded) return { error: 'OpenAI returned no image.' };
+        const image = nativeImage.createFromBuffer(Buffer.from(encoded, 'base64'));
+        if (image.isEmpty()) return { error: 'OpenAI returned an unreadable image.' };
+        for (const quality of [85, 75, 65, 55, 45]) {
+          const jpeg = image.toJPEG(quality);
+          if (jpeg.length <= 210000) return { photo: jpeg.toString('base64') };
+        }
+        return { error: 'The generated photo is too large to save.' };
+      } finally {
+        generatingHero = false;
+      }
+    } catch {
+      return { error: 'The photo or encrypted API key could not be processed. Check your connection and key settings.' };
+    }
+  });
+
   handheld = createHandheld(app.getPath('userData'), requestInventory);
   ipcMain.handle('handheld-manage', (event, action, options) => {
     if (event.sender !== mainWindow?.webContents || !['status', 'pair', 'disable'].includes(action)) {

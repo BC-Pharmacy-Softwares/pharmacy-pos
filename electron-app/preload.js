@@ -7,6 +7,7 @@
 const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('electronAPI', {
+  heroShot: (action, value) => ipcRenderer.invoke('heroshot', action, value),
   manageHandheld: (action, options) => ipcRenderer.invoke('handheld-manage', action, options),
   onHandheldRequest: handler => ipcRenderer.on('handheld-request', async (_, request) => {
     try {

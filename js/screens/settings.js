@@ -3043,7 +3043,11 @@ class SettingsScreen {
     const showProductModal = (p = null) => {
       const isNew     = !p;
       const isCatalog = p?._source === 'catalog';
-      const photo = p && DB.getProductPhoto(isCatalog ? 'catalog' : 'custom', isCatalog ? p.product_id : p.custom_product_id);
+      const photoSource = isCatalog ? 'catalog' : 'custom';
+      const photoId = isCatalog ? p.product_id : p?.custom_product_id;
+      const photo = p && DB.getProductPhoto(photoSource, photoId);
+      const hero = !isNew && Auth.isAdmin() && window.electronAPI?.heroShot;
+      let draftPhoto = null;
       const title     = isNew ? 'Add Custom Product' : isCatalog ? `Edit Catalog Product` : 'Edit Custom Product';
       const facets    = DB.getProductFacets();
       const catOpts   = Array.from(new Set([...DEFAULT_CATEGORIES, ...facets.categories]))
@@ -3062,9 +3066,24 @@ class SettingsScreen {
 
             ${isNew ? '' : `<div class="form-group">
               <label>Product photo</label>
-              ${photo ? `<img src="data:image/jpeg;base64,${esc(photo)}" alt="${esc(p.description)}"
-                style="display:block;max-width:100%;max-height:220px;object-fit:contain;" />`
-                : '<span style="display:block;color:var(--text-muted);">Add a photo from PharmAid POS PDA.</span>'}
+              <div style="display:flex;align-items:flex-start;gap:12px;flex-wrap:wrap;">
+                ${photo ? `<img id="mp-photo" src="data:image/jpeg;base64,${esc(photo)}" alt="${esc(p.description)}"
+                  style="display:block;max-width:min(100%,280px);max-height:220px;object-fit:contain;" />`
+                  : '<span style="color:var(--text-muted);">Add a photo from PharmAid POS PDA.</span>'}
+                ${hero && photo ? `<div style="display:flex;flex-direction:column;gap:8px;">
+                  <button type="button" class="btn btn-outline" id="mp-hero-run">Update image with OpenAI</button>
+                  <button type="button" class="btn btn-outline" id="mp-hero-reset" hidden>Discard preview</button>
+                </div>` : ''}
+              </div>
+              ${hero ? `<p role="status" id="mp-hero-status"></p>
+              <details>
+                <summary>OpenAI product photo settings</summary>
+                <label for="mp-hero-key">OpenAI API key</label>
+                <input id="mp-hero-key" type="password" autocomplete="off" />
+                <button type="button" class="btn btn-outline" id="mp-hero-key-save">Save encrypted key</button>
+                <button type="button" class="btn btn-outline" id="mp-hero-key-remove">Remove key</button>
+                <p>Updating a photo sends it to OpenAI for a /heroshot preview. API charges apply.</p>
+              </details>` : ''}
             </div>`}
 
             <!-- Both product types get the SAME card (1.4.17). Only the source
@@ -3317,8 +3336,64 @@ class SettingsScreen {
       updateMargin();
       updateSaleStatus();
 
+      if (hero) {
+        const keyInput = modal.querySelector('#mp-hero-key');
+        const message = modal.querySelector('#mp-hero-status');
+        const runHero = modal.querySelector('#mp-hero-run');
+        const resetHero = modal.querySelector('#mp-hero-reset');
+        const image = modal.querySelector('#mp-photo');
+        const saveProduct = modal.querySelector('#mp-save');
+        const saveKey = modal.querySelector('#mp-hero-key-save');
+        const removeKey = modal.querySelector('#mp-hero-key-remove');
+        const request = async (action, value) => {
+          if (!Auth.isAdmin()) return { error: 'Sign in as an administrator.' };
+          try {
+            return await hero(action, value);
+          } catch {
+            return { error: 'The product photo service is unavailable.' };
+          }
+        };
+        const credential = async (action, key) => {
+          saveKey.disabled = removeKey.disabled = true;
+          const result = await request(action, key);
+          message.textContent = result.error || (result.configured ? 'Encrypted API key saved.' : 'No API key saved.');
+          saveKey.disabled = removeKey.disabled = false;
+        };
+        saveKey.onclick = () => {
+          const key = keyInput.value.trim();
+          keyInput.value = '';
+          credential('save-key', key);
+        };
+        removeKey.onclick = () => credential('remove');
+        if (resetHero) resetHero.onclick = () => {
+          draftPhoto = null;
+          image.src = `data:image/jpeg;base64,${photo}`;
+          resetHero.hidden = true;
+          message.textContent = 'Preview discarded.';
+        };
+        if (runHero) runHero.onclick = async () => {
+          runHero.disabled = resetHero.disabled = saveProduct.disabled = true;
+          message.textContent = 'Generating preview…';
+          const result = await request('generate', photo);
+          runHero.disabled = resetHero.disabled = saveProduct.disabled = false;
+          if (result.error) {
+            message.textContent = result.error;
+            return;
+          }
+          draftPhoto = result.photo;
+          image.src = `data:image/jpeg;base64,${draftPhoto}`;
+          resetHero.hidden = false;
+          message.textContent = 'Check the packaging and label, then click Save to keep this photo.';
+        };
+      }
+
       modal.querySelector('#mp-save').addEventListener('click', () => {
         const errEl    = modal.querySelector('#mp-err');
+        if (draftPhoto && (!Auth.isAdmin() || DB.getProductPhoto(photoSource, photoId) !== photo)) {
+          errEl.style.display = 'block';
+          errEl.textContent = 'The photo changed or your session ended. Reopen the product before saving.';
+          return;
+        }
         const priceVal = modal.querySelector('#mp-price').value;
         const price    = priceVal !== '' ? parseFloat(priceVal) : null;
         const costVal  = modal.querySelector('#mp-cost').value;
@@ -3380,6 +3455,11 @@ class SettingsScreen {
               schedule_flag: scheduleSave,
               sku, category, brand, tags });
           }
+        }
+        if (draftPhoto) {
+          DB.run('INSERT OR REPLACE INTO product_photos (source, product_id, jpeg) VALUES (?,?,?)',
+            [photoSource, photoId, draftPhoto]);
+          DB.logEvent(Auth.current()?.name, 'PRODUCT_HEROSHOT', `${photoSource} product ${photoId}`);
         }
         close();
         refreshFacets();
