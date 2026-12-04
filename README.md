@@ -98,6 +98,22 @@ The POS imports and acknowledges paid orders before sending stock. Imported sale
 appear under the **ONLINE** payment method in sales and tax reporting. Website-only
 items are recorded without a stock change. The website admin handles online refunds.
 
+**Product photos.** A photo added from the PharmAid POS PDA is sent with the product
+and becomes the listing's main image. The POS sends a fingerprint of each photo with
+every sync and uploads the picture itself only when the website says it does not have
+it, so an unchanged photo costs nothing. Changing or rotating a photo replaces it on
+the website at the next sync; removing it in the POS removes it from the website.
+Photos staff add in the website admin are kept and shown after the POS one. A photo
+that will not upload is counted in the sync result (*"3 photos uploaded, 1 failed"*)
+and is retried on the next sync — it never fails the rest of the sync.
+
+**Starting a sync from the website.** While the POS is open it checks in with the
+website every 30 seconds, which is what the website admin reads as *POS online*.
+Pressing **Sync now** in the website admin runs a full cycle on the POS within about
+half a minute. The check-in runs whether or not the five-minute schedule is switched
+on, and a check-in that cannot reach the website changes nothing at the till — the
+Website shop page is the only place it is reported.
+
 ### Review or survey QR on printed receipts
 
 Open **Settings → Printing → Receipt Design** and upload a QR image under
@@ -1041,4 +1057,4 @@ Copy it from the old account to the new one.
 
 ---
 
-*Pharmacy POS — User & Setup Guide · v2.1.27*
+*Pharmacy POS — User & Setup Guide · v2.1.46*

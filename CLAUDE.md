@@ -48,7 +48,7 @@ is a Mac (this repo). **Claude cannot run the app** — the user tests on Window
 - **Must stay in sync with** `electron-app/package.json` `"version"` (that names the installer `.exe`).
 - Shown in-app on the **login screen** and **Settings top-right**.
 - Scheme: `MAJOR.MINOR.PATCH`. Most builds = PATCH bump.
-- **Current version: 2.1.45**
+- **Current version: 2.1.46**
 - When making a build, bump both files and note it in the Work Log below.
 
 ---
@@ -80,6 +80,7 @@ pharmacy-pos/
 │   │   ├── pharmacy-dashboard.js  # WinRx lookups (via local SQL API or Cloudflare worker)
 │   │   └── email.js
 │   ├── utils/
+│   │   ├── photo.js        # THE one place a product photo is re-encoded (gotcha 22)
 │   │   ├── print.js        # receipts, A5 docs, Code128 barcode
 │   │   ├── shelf-tags.js   # shelf price tags + EAN/UPC barcodes
 │   │   ├── scheduler.js    # automated daily/monthly report emails
@@ -346,6 +347,32 @@ pharmacy-pos/
     `count_id` and `(entry_type, nd_id)` indexes those need.
     Tests: `node tests/db-save.test.js`.
 
+22. **Website shop photos: ONE re-encoder (`js/utils/photo.js`), and the hash is the website's
+    only way to know a photo changed.** The quality ladder `[0.9, 0.8, 0.7, 0.6, 0.45]` and the
+    280000-base64-character cap were written out twice in `settings.js` (the Products card's
+    Rotate, the bulk review's rotate/crop) before the shop sync needed a third copy. Three copies
+    of a size limit is three chances to store a photo at one size and send it at another, so they
+    all go through `Photo.encode` / `Photo.recompress` now, and a test fails if `280000`, `0.45`
+    or `toDataURL('image/jpeg'` reappears anywhere in `settings.js`.
+    Three rules the sync itself holds:
+    **(a) `photo_hash` is computed in ONE place, `DB.productPhotoHash`, and travels in the same
+    item as the price and stock** — so the hash can never describe a different photo from the one
+    the product row describes. `null` is a VALUE, not a failure: the website reads it as *remove
+    the POS photo*. Leaving the field out (which is what a withdrawn listing does) means *leave
+    the website's photos alone*. Those three states must stay distinct.
+    **(b) One photo that will not upload must never fail the sync it rides on.** The website
+    re-asks for a missing photo on every cycle, so there is nothing to remember; failures are
+    counted and printed in the result line instead. A photo re-compressed on the way out is still
+    sent under the hash the product carried, or the website would ask for it again for ever.
+    **(c) The 30-second check-in is how the website's own Sync now button reaches the POS, and a
+    failed check-in is a NON-EVENT** — no popup, no saved sync status, nothing that can stop the
+    till (Settings → Website shop is the only place it is reported, which is the one concession
+    to this project's silent-failure history). A request that lands mid-sync queues exactly one
+    more cycle and never starts a second: two cycles at once would re-send orders the first has
+    not acknowledged yet. The queue is drained in `run()`'s `finally`, not in `requestSync`,
+    because the sync being waited on may have been started by the five-minute timer or by the
+    POS's own Sync now button.
+
 ---
 
 ## What's Been Built (feature state)
@@ -392,6 +419,91 @@ pharmacy-pos/
 ---
 
 ## Work Log (newest first — append new entries here)
+
+### 2026-12-04 — Website shop photos + website-started sync (POS 2.1.46)
+**Two specs from the website side, shipped together.** The website endpoints were already
+live, so both halves were built against what they document rather than against a guess.
+⚠ `electron-app/main.js` changed (two new operations on the `shop-request` IPC) →
+**REBUILD REQUIRED.** `preload.js` is unchanged — `shopRequest(url, key, operation, body)`
+was already generic, which is why a new operation costs nothing on that side.
+
+- **Photos now reach the shop.** Every `sync: true` item in `DB.getShopProducts` carries
+  **`photo_hash`** — the SHA-256 hex of the stored base64 JPEG, or `null` when the product has
+  no photo. The products response comes back with **`need_photos: [{source, id}]`**, and each
+  one is POSTed to the new `pos/photo` endpoint as
+  `{ source, id, photo_hash, jpeg }`, one at a time, after that batch. The result line gains
+  *"3 photos uploaded, 1 failed"* — but only when the website actually asked for a photo, so a
+  shop with no pictures is not told about photos on every sync.
+- **`getShopProducts` is now async**, because the hash is `crypto.subtle.digest`. It has exactly
+  one caller (the sync), and putting the hash there rather than in the sync is deliberate: the
+  hash and the price travel in the same item, so they can never describe different photos.
+- **A photo that will not go never fails the sync.** Each upload is wrapped on its own and
+  counted; the website asks again next cycle, so there is nothing to remember — see gotcha 22(b).
+  The one race that can actually happen (the photo deleted between the products call and the
+  upload) is a counted failure, and the test deletes it from inside the products reply to prove
+  the branch is reachable rather than asserting it in the abstract.
+- **The 3 MB / HTTP 413 branch is a guard, not a step, and the entry says so.** Every photo this
+  POS stores is capped at **280000 base64 characters (~210 KB)**, so it is already a factor of
+  fourteen inside the website's limit; the oversized path exists for a row from somewhere else.
+  It re-compresses with the ladder the rotate code already used — **which meant making that
+  ladder exist in one place**: new **`js/utils/photo.js`** (`Photo.encode` / `decode` /
+  `recompress`, `MAX_CHARS`), and the two copies in `settings.js` are gone. That is a behaviour
+  change to the Products card's Rotate and the bulk photo review: same ladder, same cap, same
+  thrown-on-overflow, one copy.
+- **The website can now start a sync.** The POS calls `GET pos/poll` **every 30 seconds** while
+  it is open and a key is saved, which is also what the website admin reads as *POS online*.
+  `{ sync: true }` runs the normal full cycle — orders, products, photos — exactly as the POS's
+  own Sync now does, and the result lands in the same place. The check-in runs **whether or not
+  the five-minute schedule is on**, which is the point: without it the admin's button would only
+  work for pharmacies that had opted into automatic syncing.
+- **A check-in that lands mid-sync queues exactly ONE more cycle**, drained in `run()`'s
+  `finally` so that it still happens when the sync it waited on was started by the timer or by
+  the Sync now button — draining it in `requestSync` would have silently dropped the admin's
+  request in exactly that case, and the website clears its flag once it has been polled. Two
+  cycles at once would re-send orders the first has not acknowledged yet (the 1.4.4 family of
+  fault), so a second one is never started.
+- **A failed check-in is deliberately silent** — the spec asks for it, and it is right: a shop
+  URL that is down must not put a dialog in front of a till every 30 seconds. But silent failure
+  is this project's recurring fault (1.4.10, 1.4.13, 1.4.16, 1.4.18, 2.1.1, 2.1.27), so the
+  outcome is kept in memory and **Settings → Website shop prints a check-in line** —
+  *"Website check-in: 14:02:31 · Not reachable · …"*. The Settings page is refreshed only when
+  reachability CHANGES, not twice a minute.
+- **The IPC's method is now a table, not a guess.** `operation === 'orders' ? 'GET' : 'POST'`
+  happened to be right while `orders` was the only GET; `poll` is the second one, and a GET sent
+  with a body fails at the server in a way that reads like a wrong key. A test fails if the old
+  shape comes back. Also renamed the destructured endpoint path to `route`, because `path` in
+  `main.js` is the Node module.
+- **Tests — `tests/shop-sync.test.js` 104 assertions in 8 tests** (was 20 in 1). Hash equals the
+  real SHA-256 and changes with the photo; `null` vs the field being absent kept distinct; the
+  upload body is exactly the four documented keys; `{ok:true, unchanged:true}` counted as a
+  success; a refused photo and a non-ok 200 counted as failures with the sync still green; the
+  same photo asked twice sent once; a photo asked for that this cycle never offered neither sent
+  nor counted; the vanished-photo race; the oversized path re-compressing and keeping the
+  original hash; `sync:false` doing nothing at all; a 500 check-in writing no sync status,
+  dispatching no repeat event and never throwing; no key meaning no request; two requests during
+  one sync producing exactly one more cycle; the real `Photo.encode` ladder stopping at the first
+  quality that fits and throwing rather than returning something oversized; and the wiring in
+  `main.js`, `settings.js`, `app.js` and `index.html`. **All 17 suites green.**
+- **One of my own expectations was wrong, not the code — twice.** `assert.deepEqual` on
+  `Photo.QUALITIES` failed because the array comes out of another `vm` realm (same structure, a
+  different `Array.prototype`), and the queue test read the action list one tick too early, when
+  the drained cycle had reached `orders` but not `products`. Seventh time in this project; both
+  were expectation bugs, and the second one would have "proved" that only half a cycle runs.
+- **NOT verified on Windows, and no photo of ours has ever been accepted by the website.** The
+  shape of both calls comes from the specs, not from a request that worked; the whole suite runs
+  against a fake `shopRequest`. **First things on the till, in this order:** (1) Settings →
+  Products & Checkout → Website shop — the new **Website check-in** line should say *Reachable*
+  within half a minute of opening the page; if it does not, nothing else here will work.
+  (2) Tick one product that has a PDA photo, press **Sync now**, and read the result line for
+  *"1 photos uploaded, 0 failed"*. (3) Press **Sync now** in the website admin and watch the POS
+  pick it up within ~30 seconds. (4) Rotate that photo in the POS and sync again — the website's
+  image should change.
+- **Unclear in the specs, resolved as described rather than guessed silently:** the photos spec
+  says to put `photo_hash` in `getShopProducts` *and* that the hash may be computed "where the
+  sync already runs" — those are two places, and it is now in `getShopProducts` only. It also
+  does not say whether `need_photos` is cumulative or per-batch; the upload is keyed off the
+  items THIS cycle sent and de-duplicated across batches, so either reading behaves.
+- `?v=`: `version.js`(75), `db.js`(52), `shop-sync.js`(3), `settings.js`(99); new `photo.js`(1).
 
 ### 2026-12-04 — Bulk photo review tools (POS 2.1.45)
 - Shows the saved photo alongside the generated preview and supports local rotate, crop and reset before saving.

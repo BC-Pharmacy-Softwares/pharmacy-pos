@@ -1676,7 +1676,21 @@ const DB = (() => {
         .filter(product => canSyncShopProduct(product, 'custom'))];
   }
 
-  function getShopProducts(url) {
+  /* SHA-256 hex of the stored base64 JPEG, which is what the website
+     compares against. Null when the product has no photo — the website
+     reads that as "remove the POS photo", so it must mean "no photo"
+     and never "could not work it out". */
+  async function productPhotoHash(source, id) {
+    const jpeg = getProductPhoto(source, id);
+    if (jpeg === null) return null;
+    const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(jpeg));
+    return [...new Uint8Array(digest)].map(byte => byte.toString(16).padStart(2, '0')).join('');
+  }
+
+  /* Async because of the photo hash above. The website shop sync is the
+     only caller, and it has to send the hash in the same item as the
+     price and stock so the two can never describe different photos. */
+  async function getShopProducts(url) {
     const active = new Map();
     for (const [source, table, column] of [['catalog', 'products', 'product_id'],
       ['custom', 'custom_products', 'custom_product_id']]) {
@@ -1697,6 +1711,9 @@ const DB = (() => {
           qty_on_hand: product.qty_on_hand == null ? null : Math.trunc(product.qty_on_hand),
           gst: !!product.gst_applicable, category: product.category || null, brand: product.brand || null });
       }
+    }
+    for (const item of active.values()) {
+      item.photo_hash = await productPhotoHash(item.source, item.id);
     }
     const hidden = all('SELECT source, product_id AS id FROM shop_listings WHERE shop_url=?', [url])
       .filter(item => !active.has(`${item.source}:${item.id}`))
@@ -2190,7 +2207,7 @@ const DB = (() => {
     queryCatalogProducts, queryCustomProducts, getProductFacets, splitTags, normTags: _normTags,
     getCategoryCounts, renameCategory,
     exportDb, updateCatalogProduct, adjustStock, getHandheldProduct, recordHandheldCount, getLowStockProducts, searchProducts,
-    setGoogleProduct, getGoogleSelectedProducts, canSyncShopProduct, setShopProduct, getShopProducts, rememberShopListings, recordWebOrder,
+    setGoogleProduct, getGoogleSelectedProducts, canSyncShopProduct, setShopProduct, getShopProducts, productPhotoHash, rememberShopListings, recordWebOrder,
     getHandheldProductPage, getProductPhoto, saveHandheldProductPage, recordHandheldReceipt,
     queueHandheldShelfTags, getHandheldShelfTags, clearHandheldShelfTags,
     upsertProducts, upsertProductsSelective, getProductCount, getLastSyncTime,

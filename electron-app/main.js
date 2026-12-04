@@ -475,17 +475,23 @@ async function refillRxColumn() {
 function registerIpcHandlers() {
   ipcMain.handle('shop-request', async (event, origin, key, operation, body) => {
     if (event.sender !== mainWindow?.webContents) return { error: 'Invalid website request.' };
-    const endpoints = { orders: 'orders', ack: 'orders/ack', products: 'products' };
+    /* Method per operation, never derived from the name: poll is the second GET,
+       and a GET sent with a body (or a POST sent without one) fails at the server
+       in a way that reads like a wrong key. */
+    const endpoints = { orders: ['GET', 'orders'], ack: ['POST', 'orders/ack'],
+      products: ['POST', 'products'], photo: ['POST', 'photo'], poll: ['GET', 'poll'] };
     if (!Object.hasOwn(endpoints, operation) || typeof key !== 'string' || !/^[!-~]{1,1024}$/.test(key)) {
       return { error: 'Check the website sync configuration.' };
     }
+    // `route`, not `path`: this file's `path` is the Node module.
+    const [method, route] = endpoints[operation];
     try {
       const base = new URL(origin);
       if (base.protocol !== 'https:' || base.origin !== origin) return { error: 'An HTTPS shop origin is required.' };
-      const response = await fetch(`${base.origin}/api/v1/pos/${endpoints[operation]}`, {
-        method: operation === 'orders' ? 'GET' : 'POST',
+      const response = await fetch(`${base.origin}/api/v1/pos/${route}`, {
+        method,
         headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
-        body: operation === 'orders' ? undefined : JSON.stringify(body),
+        body: method === 'GET' ? undefined : JSON.stringify(body),
         redirect: 'error',
         signal: AbortSignal.timeout(30000),
       });

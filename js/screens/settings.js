@@ -2934,9 +2934,7 @@ class SettingsScreen {
       next.disabled = skip.disabled = true;
       controls.forEach(button => { button.disabled = true; });
       try {
-        const image = new Image();
-        image.src = `data:image/jpeg;base64,${draft}`;
-        await image.decode();
+        const image = await Photo.decode(draft);
         if (!modal.isConnected) return;
         const width = image.naturalWidth;
         const height = image.naturalHeight;
@@ -2956,13 +2954,7 @@ class SettingsScreen {
           ctx.rotate(Math.PI / 2);
           ctx.drawImage(image, 0, 0);
         }
-        let jpeg;
-        for (const quality of [0.9, 0.8, 0.7, 0.6, 0.45]) {
-          jpeg = canvas.toDataURL('image/jpeg', quality).split(',')[1];
-          if (jpeg && jpeg.length <= 280000) break;
-        }
-        if (!jpeg || jpeg.length > 280000) throw new Error('Preview is too large.');
-        showDraft(jpeg);
+        showDraft(Photo.encode(canvas));
         endCrop();
         status.textContent = 'Preview updated. Choose Keep this photo to save it.';
       } catch {
@@ -3089,6 +3081,10 @@ class SettingsScreen {
         <button type="button" class="btn btn-outline" id="shop-sync" disabled>Sync now</button>
         <p id="shop-feedback" role="status"></p>
         <p id="shop-status" role="status"></p>
+        <p id="shop-checkin" role="status"></p>
+        <p style="color:var(--text-muted);font-size:13px;">The POS checks in with the website every 30 seconds while it is open, so
+          <strong>Sync now</strong> in the website admin runs a full cycle here within about half a
+          minute. The check-in runs whether or not the five-minute schedule above is on.</p>
       </div>`;
     const find = id => content.querySelector('#shop-' + id);
     const enabled = find('enabled');
@@ -3104,10 +3100,18 @@ class SettingsScreen {
     url.value = config.shop_url || ShopSync.DEFAULT_URL;
     key.placeholder = config.shop_key ? 'Key saved. Enter a new key to replace it.' : 'Enter the website sync key';
     save.disabled = sync.disabled = false;
+    const checkin = find('checkin');
     const showStatus = () => {
       const result = ShopSync.status();
       status.textContent = result ? `${new Date(result.at).toLocaleString()} · ${result.ok ? 'Success' : 'Failed'} · ${result.message}`
         : 'No sync has run yet.';
+      /* A check-in that cannot reach the website is deliberately silent — no
+         popup, nothing that stops the till — so this line is the only place
+         that says the website's Sync now button will not reach this POS. */
+      const seen = ShopSync.lastCheckIn();
+      checkin.textContent = seen
+        ? `Website check-in: ${new Date(seen.at).toLocaleTimeString()} · ${seen.ok ? 'Reachable' : 'Not reachable'} · ${seen.message}`
+        : 'Website check-in: waiting for the first check-in.';
     };
     window.addEventListener('shop-sync-status', showStatus, { signal: events.signal });
     showStatus();
@@ -3761,9 +3765,7 @@ class SettingsScreen {
         if (rotate) rotate.onclick = async () => {
           setPhotoBusy(true);
           try {
-            const original = new Image();
-            original.src = `data:image/jpeg;base64,${photoBase}`;
-            await original.decode();
+            const original = await Photo.decode(photoBase);
             const turns = (quarterTurns + 1) % 4;
             let rotated = photoBase;
             if (turns) {
@@ -3776,11 +3778,7 @@ class SettingsScreen {
               context.translate(canvas.width / 2, canvas.height / 2);
               context.rotate(turns * Math.PI / 2);
               context.drawImage(original, -width / 2, -height / 2);
-              for (const quality of [0.9, 0.8, 0.7, 0.6, 0.45]) {
-                rotated = canvas.toDataURL('image/jpeg', quality).split(',')[1];
-                if (rotated && rotated.length <= 280000) break;
-              }
-              if (!rotated || rotated.length > 280000) throw new Error('Photo exceeds the storage limit.');
+              rotated = Photo.encode(canvas);
             }
             quarterTurns = turns;
             draftPhoto = rotated === photo ? null : rotated;
