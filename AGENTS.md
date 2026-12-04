@@ -37,7 +37,7 @@ is a Mac (this repo). **Codex cannot run the app** — the user tests on Windows
 - **Must stay in sync with** `electron-app/package.json` `"version"` (that names the installer `.exe`).
 - Shown in-app on the **login screen** and **Settings top-right**.
 - Scheme: `MAJOR.MINOR.PATCH`. Most builds = PATCH bump.
-- **Current source version: 2.1.44**
+- **Current source version: 2.1.45**
 - When making a build, bump both files and note it in the Work Log below.
 
 ---
@@ -164,6 +164,9 @@ pharmacy-pos/
 ---
 
 ## Work Log (newest first — append new entries here)
+
+### 2026-12-04 — Bulk photo review tools (POS 2.1.45)
+- Shows the saved photo alongside the generated preview and supports local rotate, crop and reset before saving.
 
 ### 2026-12-04 — Printed receipt footer image (POS 2.1.44)
 - Receipt Design accepts a PNG, JPEG or WebP footer image for a review or survey QR, with a preview and remove action. An uploaded image prints beneath the receipt footer message.

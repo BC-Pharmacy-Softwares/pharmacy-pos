@@ -2867,12 +2867,32 @@ class SettingsScreen {
     const modal = document.createElement('div');
     modal.className = 'modal-overlay';
     modal.innerHTML = `
-      <div class="modal" style="max-width:650px;">
+      <div class="modal" style="max-width:820px;">
         <div class="modal-header"><h3>Process photos with OpenAI</h3></div>
         <div class="modal-body">
           <p data-photo-status role="status"></p>
-          <img data-photo-preview alt="Generated product photo" hidden
-            style="max-width:100%;max-height:320px;object-fit:contain;" />
+          <div data-photo-comparison style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;">
+            <div>
+              <h4>Saved photo</h4>
+              <img data-photo-original alt="Current saved product photo"
+                style="display:block;max-width:100%;max-height:300px;" />
+            </div>
+            <div>
+              <h4>Generated preview</h4>
+              <div data-photo-stage style="position:relative;width:fit-content;max-width:100%;touch-action:none;" hidden>
+                <img data-photo-preview alt="Generated product photo" draggable="false"
+                  style="display:block;max-width:100%;max-height:300px;" />
+                <div data-photo-selection hidden style="position:absolute;pointer-events:none;border:2px solid #1674c4;
+                  box-sizing:border-box;box-shadow:0 0 0 1px white;"></div>
+              </div>
+              <div data-photo-tools hidden style="margin-top:8px;">
+                <button type="button" class="btn btn-outline btn-sm" data-photo-rotate>Rotate 90°</button>
+                <button type="button" class="btn btn-outline btn-sm" data-photo-crop>Crop</button>
+                <button type="button" class="btn btn-outline btn-sm" data-photo-apply-crop hidden>Apply crop</button>
+                <button type="button" class="btn btn-outline btn-sm" data-photo-reset>Reset edits</button>
+              </div>
+            </div>
+          </div>
         </div>
         <div class="modal-footer">
           <button type="button" class="btn btn-outline" data-photo-close>Close</button>
@@ -2882,14 +2902,128 @@ class SettingsScreen {
       </div>`;
     document.body.appendChild(modal);
     const status = modal.querySelector('[data-photo-status]');
-    const preview = modal.querySelector('[data-photo-preview]');
+    const find = name => modal.querySelector(`[data-photo-${name}]`);
+    const preview = find('preview');
+    const stage = find('stage');
+    const original = find('original');
+    const selection = find('selection');
+    const tools = find('tools');
+    const applyCrop = find('apply-crop');
     const next = modal.querySelector('[data-photo-next]');
     const skip = modal.querySelector('[data-photo-skip]');
     let index = 0;
     let saved = 0;
     let draft = null;
+    let generated = null;
+    let cropping = false;
+    let drag = null;
+    let bounds = null;
+    const endCrop = () => {
+      cropping = false;
+      drag = bounds = null;
+      selection.hidden = applyCrop.hidden = true;
+      stage.style.cursor = '';
+    };
+    const showDraft = data => {
+      draft = data;
+      preview.src = `data:image/jpeg;base64,${draft}`;
+    };
+    const transform = async crop => {
+      if (!draft || next.disabled) return;
+      const controls = tools.querySelectorAll('button');
+      next.disabled = skip.disabled = true;
+      controls.forEach(button => { button.disabled = true; });
+      try {
+        const image = new Image();
+        image.src = `data:image/jpeg;base64,${draft}`;
+        await image.decode();
+        if (!modal.isConnected) return;
+        const width = image.naturalWidth;
+        const height = image.naturalHeight;
+        const canvas = document.createElement('canvas');
+        if (crop) {
+          const left = Math.floor(crop.left * width);
+          const top = Math.floor(crop.top * height);
+          canvas.width = Math.max(1, Math.ceil(crop.right * width) - left);
+          canvas.height = Math.max(1, Math.ceil(crop.bottom * height) - top);
+          canvas.getContext('2d').drawImage(image, left, top, canvas.width, canvas.height,
+            0, 0, canvas.width, canvas.height);
+        } else {
+          canvas.width = height;
+          canvas.height = width;
+          const ctx = canvas.getContext('2d');
+          ctx.translate(height, 0);
+          ctx.rotate(Math.PI / 2);
+          ctx.drawImage(image, 0, 0);
+        }
+        let jpeg;
+        for (const quality of [0.9, 0.8, 0.7, 0.6, 0.45]) {
+          jpeg = canvas.toDataURL('image/jpeg', quality).split(',')[1];
+          if (jpeg && jpeg.length <= 280000) break;
+        }
+        if (!jpeg || jpeg.length > 280000) throw new Error('Preview is too large.');
+        showDraft(jpeg);
+        endCrop();
+        status.textContent = 'Preview updated. Choose Keep this photo to save it.';
+      } catch {
+        status.textContent = 'Could not edit this preview. Your last preview is still available.';
+      } finally {
+        next.disabled = skip.disabled = false;
+        controls.forEach(button => { button.disabled = false; });
+      }
+    };
+    const point = event => {
+      const rect = preview.getBoundingClientRect();
+      const clamp = value => Math.max(0, Math.min(1, value));
+      return { x: clamp((event.clientX - rect.left) / rect.width),
+        y: clamp((event.clientY - rect.top) / rect.height) };
+    };
+    stage.onpointerdown = event => {
+      if (!cropping || next.disabled || event.button !== 0) return;
+      drag = { ...point(event), id: event.pointerId };
+      stage.setPointerCapture(event.pointerId);
+      stage.onpointermove(event);
+    };
+    stage.onpointermove = event => {
+      if (!drag || drag.id !== event.pointerId) return;
+      const cursor = point(event);
+      bounds = { left: Math.min(drag.x, cursor.x), right: Math.max(drag.x, cursor.x),
+        top: Math.min(drag.y, cursor.y), bottom: Math.max(drag.y, cursor.y) };
+      const width = bounds.right - bounds.left;
+      const height = bounds.bottom - bounds.top;
+      selection.hidden = !width || !height;
+      Object.assign(selection.style, { left: bounds.left * 100 + '%', top: bounds.top * 100 + '%',
+        width: width * 100 + '%', height: height * 100 + '%' });
+      applyCrop.hidden = width < 0.02 || height < 0.02;
+    };
+    stage.onpointerup = event => {
+      stage.onpointermove(event);
+      drag = null;
+    };
+    stage.onpointercancel = endCrop;
+    find('rotate').onclick = () => transform();
+    find('crop').onclick = () => {
+      endCrop();
+      cropping = true;
+      stage.style.cursor = 'crosshair';
+      status.textContent = 'Drag a box on the generated preview, then click Apply crop.';
+    };
+    applyCrop.onclick = () => {
+      if (bounds && !applyCrop.hidden) transform(bounds);
+    };
+    find('reset').onclick = () => {
+      endCrop();
+      showDraft(generated);
+      status.textContent = 'Generated preview restored.';
+    };
     const describe = () => {
-      preview.hidden = skip.hidden = true;
+      const current = queue[index];
+      endCrop();
+      stage.hidden = tools.hidden = true;
+      skip.hidden = !current;
+      find('comparison').hidden = !current;
+      find('comparison').style.display = current ? 'grid' : 'none';
+      if (current) original.src = `data:image/jpeg;base64,${current.original}`;
       next.textContent = 'Generate next preview';
       next.hidden = index >= queue.length;
       status.textContent = index < queue.length
@@ -2897,7 +3031,7 @@ class SettingsScreen {
         : `${saved} photos saved. ${selected.length - queue.length} selected products had no photo.`;
     };
     modal.querySelector('[data-photo-close]').onclick = () => modal.remove();
-    skip.onclick = () => { draft = null; index++; describe(); };
+    skip.onclick = () => { draft = generated = null; index++; describe(); };
     next.onclick = async () => {
       if (!Auth.isAdmin()) { status.textContent = 'Sign in as an administrator.'; return; }
       const item = queue[index];
@@ -2921,9 +3055,9 @@ class SettingsScreen {
         if (!modal.isConnected) return;
         skip.hidden = false;
         if (result.error) { status.textContent = result.error; return; }
-        draft = result.photo;
-        preview.src = `data:image/jpeg;base64,${draft}`;
-        preview.hidden = false;
+        generated = result.photo;
+        showDraft(generated);
+        stage.hidden = tools.hidden = false;
         status.textContent = `${item.name || 'Product'} · Review the packaging before saving.`;
         next.textContent = 'Keep this photo';
       } catch {
