@@ -27,6 +27,17 @@ jobs:
     runs-on: windows-latest
     permissions:
       contents: read
+    # Code-signing credentials. While these repository secrets are unset the
+    # signing step below is skipped and the build is byte-for-byte what it was
+    # before — nothing breaks. Set all six and every release is signed.
+    # See docs/defender-false-positive.md for why this exists.
+    env:
+      AZ_TENANT:   ${{ secrets.AZURE_TENANT_ID }}
+      AZ_CLIENT:   ${{ secrets.AZURE_CLIENT_ID }}
+      AZ_SECRET:   ${{ secrets.AZURE_CLIENT_SECRET }}
+      AZ_ENDPOINT: ${{ secrets.AZURE_SIGNING_ENDPOINT }}
+      AZ_ACCOUNT:  ${{ secrets.AZURE_SIGNING_ACCOUNT }}
+      AZ_PROFILE:  ${{ secrets.AZURE_CERT_PROFILE }}
     steps:
       - uses: actions/checkout@v4
 
@@ -72,6 +83,48 @@ jobs:
         run: npx electron-builder --win nsis --x64 --publish never
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+
+      # ── Code signing ──────────────────────────────────────────────────
+      # Windows Defender flags the UNSIGNED installer as Trojan:Win32/Wacatac.B!ml
+      # the moment it is downloaded (an ML/reputation verdict, not a signature
+      # match). Signing is the only thing that removes it for good.
+      #
+      # electron-builder is left out of this deliberately: 24.x has no Azure
+      # Trusted Signing support, and upgrading it would risk a working build of
+      # a pharmacy's production till. The NSIS installer is a complete PE file,
+      # so it is signed here after the build instead.
+      - name: Sign the installer (Azure Trusted Signing)
+        if: env.AZ_CLIENT != ''
+        uses: azure/trusted-signing-action@v0.5.1
+        with:
+          azure-tenant-id:              ${{ env.AZ_TENANT }}
+          azure-client-id:              ${{ env.AZ_CLIENT }}
+          azure-client-secret:          ${{ env.AZ_SECRET }}
+          endpoint:                     ${{ env.AZ_ENDPOINT }}
+          trusted-signing-account-name: ${{ env.AZ_ACCOUNT }}
+          certificate-profile-name:     ${{ env.AZ_PROFILE }}
+          files-folder:                 ${{ github.workspace }}/electron-app/dist
+          files-folder-filter:          exe
+          files-folder-recurse:         false
+          file-digest:                  SHA256
+          timestamp-rfc3161:            http://timestamp.acs.microsoft.com
+          timestamp-digest:             SHA256
+
+      # Says plainly in the build log whether the artifact going out is signed,
+      # so an expired secret cannot quietly ship an unsigned installer again.
+      - name: Report signing status
+        shell: pwsh
+        run: |
+          $exe = Get-ChildItem electron-app/dist/*Setup*.exe | Select-Object -First 1
+          $sig = Get-AuthenticodeSignature $exe.FullName
+          "installer : $($exe.Name)"
+          "sha256    : $((Get-FileHash $exe.FullName -Algorithm SHA256).Hash)"
+          "signature : $($sig.Status)"
+          if ($sig.Status -eq 'Valid') {
+            "signer    : $($sig.SignerCertificate.Subject)"
+          } else {
+            "::warning::Installer is NOT signed - Windows Defender will likely flag it on download. See docs/defender-false-positive.md"
+          }
 
       - name: Upload Windows installer
         uses: actions/upload-artifact@v4
