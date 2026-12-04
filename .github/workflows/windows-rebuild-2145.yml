@@ -1,0 +1,68 @@
+name: Rebuild Windows installer v2.1.45
+
+on:
+  push:
+    branches: ['codex/rebuild-v2.1.45']
+
+permissions:
+  contents: read
+
+jobs:
+  windows-installer:
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 4f8b34604355906bc640136352bdff69a9101151
+
+      - name: Tag must match the app version
+        shell: bash
+        run: |
+          TAG="2.1.45"
+          APP=$(sed -n "s/.*APP_VERSION = '\([^']*\)'.*/\1/p" js/version.js)
+          PKG=$(node -p "require('./electron-app/package.json').version")
+          echo "tag=$TAG  js/version.js=$APP  electron-app/package.json=$PKG"
+          if [ "$TAG" != "$APP" ] || [ "$TAG" != "$PKG" ]; then
+            echo "::error::Tag v$TAG does not match js/version.js ($APP) / electron-app/package.json ($PKG)"
+            exit 1
+          fi
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      # Git-ignored (setup.sh / setup.bat download them), but the app cannot start
+      # without them — same versions as the setup scripts.
+      - name: Download browser libraries (sql.js, bcrypt.js)
+        shell: bash
+        run: |
+          mkdir -p lib
+          curl -fsSL https://cdnjs.cloudflare.com/ajax/libs/sql.js/1.10.2/sql-wasm.js   -o lib/sql-wasm.js
+          curl -fsSL https://cdnjs.cloudflare.com/ajax/libs/sql.js/1.10.2/sql-wasm.wasm -o lib/sql-wasm.wasm
+          curl -fsSL https://cdnjs.cloudflare.com/ajax/libs/bcryptjs/2.4.3/bcrypt.min.js -o lib/bcrypt.min.js
+          ls -l lib
+
+      - name: Install Clover bridge dependencies (bundled into the app)
+        working-directory: clover-local-pay
+        run: npm ci
+
+      - name: Install app dependencies
+        working-directory: electron-app
+        run: npm ci
+
+      # Setup installer only — the portable exe runs the new version WITHOUT
+      # upgrading the installed one, so it must never be what staff download.
+      - name: Build Windows installer
+        working-directory: electron-app
+        run: npx electron-builder --win nsis --x64 --publish never
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+
+      - name: Upload Windows installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: pharmacy-pos-windows-installer
+          path: electron-app/dist/*Setup*.exe
+          if-no-files-found: error
