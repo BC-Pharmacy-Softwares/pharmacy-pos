@@ -257,6 +257,25 @@ const eq = (name, actual, expected) => {
      get("SELECT family_group FROM products WHERE mckesson_item_no='900001'").family_group),
     fg.family_group);
 
+  db.run(`CREATE TABLE product_photos (source TEXT, product_id INTEGER, jpeg TEXT,
+    PRIMARY KEY(source, product_id))`);
+  db.run(`INSERT INTO products (description, mckesson_item_no, qty_on_hand, brand, tags)
+    VALUES ('Filter fixture', 'filters', -2, 'Fixture Brand', 'fixture')`);
+  db.run(`INSERT INTO custom_products (description, qty_on_hand, brand, tags)
+    VALUES ('Filter fixture', -3, '  ', ', ')`);
+  const customId = get("SELECT custom_product_id AS id FROM custom_products WHERE description='Filter fixture'").id;
+  const catalogId = get("SELECT product_id AS id FROM products WHERE mckesson_item_no='filters'").id;
+  db.run("INSERT INTO product_photos VALUES ('custom', ?, 'jpeg')", [customId]);
+  const filters = { term: 'Filter fixture', filter: 'negative' };
+  eq('custom photo matches only the custom product', DB.queryCustomProducts({ ...filters, photos: 'with' }).total, 1);
+  eq('catalog photo filter ignores custom photos', DB.queryCatalogProducts({ ...filters, photos: 'without' }).total, 1);
+  db.run("INSERT INTO product_photos VALUES ('catalog', ?, 'jpeg')", [catalogId]);
+  eq('negative stock, brand, tags, and photo combine',
+    DB.queryCatalogProducts({ ...filters, photos: 'with', hasBrand: true, hasTags: true, pageSize: 1 }).rows[0]?.product_id,
+    catalogId);
+  eq('blank brand and tags do not count as populated',
+    DB.queryCustomProducts({ ...filters, hasBrand: true }).total + DB.queryCustomProducts({ ...filters, hasTags: true }).total, 0);
+
   /* ── The price rule is untouched by any of this ──────────────────────── */
   console.log('\nthe single price rule still holds (1.4.17)');
   eq('a custom price is used',

@@ -33,6 +33,8 @@ const SETTINGS_NAV = [
       about: 'Pull McKesson prices, descriptions and new items into your product list.' },
   ]},
   { icon: '🛒', group: 'Products & Checkout', pages: [
+    { id: 'shop', label: 'Website shop', admin: true, desktop: true,
+      about: 'Sync selected products and import paid website orders.' },
     { id: 'products', label: 'Products',
       about: 'Your custom products — prices, stock levels and tax flags.' },
     { id: 'handheld', label: 'Handheld Inventory', admin: true, desktop: true,
@@ -610,6 +612,7 @@ class SettingsScreen {
   }
 
   _renderTab(tab) {
+    this._shopStatusEvents?.abort();
     const content = this._el.querySelector('#settings-content');
     switch (tab) {
       case 'home':         this._renderHome(content);         break;
@@ -620,6 +623,7 @@ class SettingsScreen {
       case 'mckesson':     this._renderMcKesson(content);     break;
       case 'staff':        this._renderStaff(content);        break;
       case 'products':     this._renderProducts(content);     break;
+      case 'shop':          this._renderShop(content);          break;
       case 'handheld':     this._renderHandheld(content);    break;
       case 'narcotics':    this._renderNarcotics(content);    break;
       case 'shelftags':    this._renderShelfTags(content);    break;
@@ -2776,6 +2780,74 @@ class SettingsScreen {
     refreshPreview();
   }
 
+  async _renderShop(content) {
+    const events = new AbortController();
+    this._shopStatusEvents = events;
+    if (!window.electronAPI?.shopRequest) {
+      content.textContent = 'Website shop sync is available in the Windows POS.';
+      return;
+    }
+    content.innerHTML = `
+      <div class="settings-section">
+        <h3>Website shop</h3>
+        <label><input type="checkbox" id="shop-enabled" /> Enable website sync every five minutes</label>
+        <div class="form-group"><label for="shop-url">Shop URL</label>
+          <input id="shop-url" type="url" /></div>
+        <div class="form-group"><label for="shop-key">Sync key</label>
+          <input id="shop-key" type="password" autocomplete="off" /></div>
+        <button type="button" class="btn btn-primary" id="shop-save" disabled>Save settings</button>
+        <button type="button" class="btn btn-outline" id="shop-sync" disabled>Sync now</button>
+        <p id="shop-feedback" role="status"></p>
+        <p id="shop-status" role="status"></p>
+      </div>`;
+    const find = id => content.querySelector('#shop-' + id);
+    const enabled = find('enabled');
+    const url = find('url');
+    const key = find('key');
+    const save = find('save');
+    const sync = find('sync');
+    const feedback = find('feedback');
+    const status = find('status');
+    const config = await Config.getAll();
+    if (events.signal.aborted) return;
+    enabled.checked = config.shop_enabled === true;
+    url.value = config.shop_url || ShopSync.DEFAULT_URL;
+    key.placeholder = config.shop_key ? 'Key saved. Enter a new key to replace it.' : 'Enter the website sync key';
+    save.disabled = sync.disabled = false;
+    const showStatus = () => {
+      const result = ShopSync.status();
+      status.textContent = result ? `${new Date(result.at).toLocaleString()} · ${result.ok ? 'Success' : 'Failed'} · ${result.message}`
+        : 'No sync has run yet.';
+    };
+    window.addEventListener('shop-sync-status', showStatus, { signal: events.signal });
+    showStatus();
+    const apply = async syncNow => {
+      if (!Auth.isAdmin()) return;
+      save.disabled = sync.disabled = true;
+      try {
+        const shopUrl = ShopSync.shopUrl(url.value.trim());
+        const secret = key.value.trim();
+        if (secret && !/^[!-~]{1,1024}$/.test(secret)) throw new Error('The sync key contains invalid characters.');
+        const saved = await Config.get('shop_key');
+        if (enabled.checked && !secret && !saved) throw new Error('Enter the website sync key.');
+        await Config.setMany({ shop_enabled: enabled.checked, shop_url: shopUrl,
+          ...(secret ? { shop_key: secret } : {}) });
+        if (secret) {
+          key.value = '';
+          key.placeholder = 'Key saved. Enter a new key to replace it.';
+        }
+        feedback.textContent = syncNow ? 'Syncing…' : 'Settings saved.';
+        if (syncNow) feedback.textContent = (await ShopSync.run()).message;
+      } catch (error) {
+        feedback.textContent = error.message;
+      } finally {
+        save.disabled = sync.disabled = false;
+      }
+    };
+    save.onclick = () => apply(false);
+    sync.onclick = () => apply(true);
+  }
+
   _renderProducts(content) {
 
     /* ── 1.4.18 ──────────────────────────────────────────────────────────
@@ -2804,6 +2876,7 @@ class SettingsScreen {
 
     const state = {
       term: '', filter: 'all', category: '', brand: '', tag: '',
+      photos: '', hasBrand: false, hasTags: false,
       pageSize: 50, customPage: 1, catalogPage: 1,
     };
     // Rows currently on screen, so Edit looks the product up directly instead
@@ -2868,11 +2941,15 @@ class SettingsScreen {
       return `<span style="font-family:monospace;font-size:12px;${code ? '' : 'color:var(--text-muted);'}">${esc(code || '—')}</span>`;
     };
 
+    const shopId = (product, source) => source === 'catalog' ? product.product_id : product.custom_product_id;
     const rowHtml = (p, source) => `
       <tr>
+        <td><input type="checkbox" data-shop-source="${source}" data-shop-id="${shopId(p, source)}"
+          aria-label="Select ${esc(p.description)} for bulk shop changes" /></td>
         <td>${itemCell(p, source)}</td>
         <td style="max-width:260px;">
           ${esc(p.description)}
+          ${p.sync_to_shop ? '<small> · Sync to shop</small>' : ''}
           ${tagChips(p.tags)}
         </td>
         <td style="font-size:12px;">${esc(p.brand || '—')}</td>
@@ -2890,14 +2967,18 @@ class SettingsScreen {
         </td>
       </tr>`;
 
-    const COLSPAN = 12;
+    const COLSPAN = 13;
 
+    const productFilters = () => ({
+      term: state.term, filter: state.filter, category: state.category,
+      brand: state.brand, tag: state.tag, photos: state.photos,
+      hasBrand: state.hasBrand, hasTags: state.hasTags,
+    });
     const renderList = () => {
       content.querySelector('#products-modal')?.remove();
-      const opts = {
-        term: state.term, filter: state.filter, category: state.category,
-        brand: state.brand, tag: state.tag, pageSize: state.pageSize,
-      };
+      const opts = { ...productFilters(), pageSize: state.pageSize };
+      const filtering = state.filter !== 'all' || state.term || state.category ||
+        state.brand || state.tag || state.photos || state.hasBrand || state.hasTags;
 
       const custom = DB.queryCustomProducts({ ...opts, page: state.customPage });
       state.customPage = custom.page;
@@ -2905,7 +2986,7 @@ class SettingsScreen {
       content.querySelector('#custom-list').innerHTML = custom.rows.length === 0
         ? `<tr><td colspan="${COLSPAN}" class="text-muted" style="padding:12px;">
              ${state.filter === 'low' ? 'No low-stock custom products.'
-               : (state.term || state.category || state.brand || state.tag)
+               : filtering
                  ? 'No custom products match these filters.' : 'No custom products yet.'}</td></tr>`
         : custom.rows.map(p => rowHtml(p, 'custom')).join('');
       content.querySelector('#custom-pager').innerHTML = pager('custom', custom);
@@ -2915,7 +2996,7 @@ class SettingsScreen {
       shown.catalog = catalog.rows;
       content.querySelector('#catalog-list').innerHTML = catalog.rows.length === 0
         ? `<tr><td colspan="${COLSPAN}" class="text-muted" style="padding:12px;">
-             ${(state.term || state.category || state.brand || state.tag || state.filter === 'low')
+             ${filtering
                ? 'No catalogue products match these filters.'
                : 'The catalogue is empty — sync it from McKesson first.'}</td></tr>`
         : catalog.rows.map(p => rowHtml(p, 'catalog')).join('');
@@ -3252,6 +3333,11 @@ class SettingsScreen {
               </div>
             </div>
 
+            <label title="Restricted and prescription products cannot be synced.">
+              <input type="checkbox" id="mp-shop" ${p?.sync_to_shop ? 'checked' : ''}
+                ${p && !p.sync_to_shop && !DB.canSyncShopProduct(p, photoSource) ? 'disabled' : ''} />
+              Sync to shop
+            </label>
             <div id="mp-err" class="alert alert-danger" style="display:none;"></div>
           </div>
           <div class="modal-footer" style="justify-content:space-between;">
@@ -3464,6 +3550,15 @@ class SettingsScreen {
         const sku          = modal.querySelector('#mp-sku').value.trim();
         const scheduleFlag = modal.querySelector('input[name="mp-schedule"]:checked')?.value || 'none';
         const scheduleSave = scheduleFlag === 'none' ? null : scheduleFlag;
+        const syncToShop = modal.querySelector('#mp-shop').checked;
+        const shopCandidate = { ...p, schedule_flag: scheduleSave, notes, location, category,
+          description: modal.querySelector('#mp-desc').value.trim() || p?.description };
+        if (syncToShop && !DB.canSyncShopProduct(shopCandidate, photoSource)) {
+          errEl.style.display = 'block';
+          errEl.textContent = 'Clear Sync to shop for this restricted product.';
+          return;
+        }
+        let savedProductId = photoId;
 
         if (isCatalog) {
           const desc = modal.querySelector('#mp-desc').value.trim();
@@ -3493,7 +3588,7 @@ class SettingsScreen {
           } else {
             // Before 1.4.17 this passed none of qty / threshold / location / notes,
             // so anything typed into those boxes on ADD was silently discarded.
-            DB.saveCustomProduct({ description: desc, upc, price: price ?? 0, unit_cost: unitCost,
+            savedProductId = DB.saveCustomProduct({ description: desc, upc, price: price ?? 0, unit_cost: unitCost,
               sale_price: salePrice, sale_start: saleStart, sale_end: saleEnd,
               gst_applicable: gst, pst_applicable: pst, created_by: Auth.current()?.name,
               qty_on_hand: qty, qty_threshold: threshold, location, notes,
@@ -3501,6 +3596,7 @@ class SettingsScreen {
               sku, category, brand, tags });
           }
         }
+        DB.setShopProduct(photoSource, savedProductId, syncToShop);
         if (draftPhoto) {
           DB.run('INSERT OR REPLACE INTO product_photos (source, product_id, jpeg) VALUES (?,?,?)',
             [photoSource, photoId, draftPhoto]);
@@ -3517,8 +3613,7 @@ class SettingsScreen {
     /* Exports EVERY row matching the current filters, not just the page on
        screen — a price list with 50 of 312 rows in it is a trap. */
     const exportCSV = () => {
-      const opts = { term: state.term, filter: state.filter, category: state.category,
-                     brand: state.brand, tag: state.tag, pageSize: 1000000, page: 1 };
+      const opts = { ...productFilters(), pageSize: 1000000, page: 1 };
       const customs = DB.queryCustomProducts(opts).rows;
       const catalog = DB.queryCatalogProducts(opts).rows;
       const line = (p, source) => {
@@ -3551,7 +3646,7 @@ class SettingsScreen {
     const lowCount = DB.getLowStockProducts().length;
     const tableHead = `
       <thead><tr>
-        <th>Item #</th><th>Description</th><th>Brand</th><th>Category</th><th>UPC</th><th>Price</th>
+        <th scope="col">Select</th><th>Item #</th><th>Description</th><th>Brand</th><th>Category</th><th>UPC</th><th>Price</th>
         <th style="text-align:center;">GST</th><th style="text-align:center;">PST</th>
         <th style="text-align:center;">On Hand</th><th style="text-align:center;">Thr.</th>
         <th>Location</th><th></th>
@@ -3567,12 +3662,20 @@ class SettingsScreen {
         </div>
         <div style="display:flex;gap:10px;align-items:center;margin-bottom:16px;flex-wrap:wrap;">
           <select id="prod-filter" style="width:170px;">
-            <option value="all">All products</option>
+            <option value="all">Any stock level</option>
+            <option value="negative">Negative stock only</option>
             <option value="low">Low / Out of stock ${lowCount>0?`(${lowCount})`:''}</option>
           </select>
           <select id="prod-category" style="width:170px;"><option value="">All categories</option></select>
           <select id="prod-brand"    style="width:170px;"><option value="">All brands</option></select>
           <select id="prod-tag"      style="width:150px;"><option value="">All tags</option></select>
+          <select id="prod-photos" aria-label="Product photos">
+            <option value="">Any photo status</option>
+            <option value="with">With a photo</option>
+            <option value="without">Without a photo</option>
+          </select>
+          <label><input type="checkbox" id="prod-has-brand" /> Has a brand</label>
+          <label><input type="checkbox" id="prod-has-tags" /> Has tags</label>
           <span style="flex:1;"></span>
           <label style="font-size:12px;color:var(--text-muted);display:flex;align-items:center;gap:6px;">
             Per page
@@ -3583,6 +3686,11 @@ class SettingsScreen {
           <button class="btn btn-outline btn-sm" id="btn-clear-filters">Clear filters</button>
         </div>
 
+        <div style="display:flex;gap:8px;align-items:center;margin-bottom:12px;flex-wrap:wrap;">
+          <button class="btn btn-outline btn-sm" id="shop-enable-selected">Sync selected to shop</button>
+          <button class="btn btn-outline btn-sm" id="shop-disable-selected">Remove selected from shop</button>
+          <span id="shop-bulk-status" role="status"></span>
+        </div>
         ${lowCount > 0 ? `
           <div class="alert alert-warning" style="font-size:13px;margin-bottom:14px;">
             &#9888; <strong>${lowCount} product${lowCount!==1?'s':''}</strong> at or below reorder threshold.
@@ -3637,15 +3745,39 @@ class SettingsScreen {
     content.querySelector('#prod-tag').addEventListener('change', e => {
       state.tag = e.target.value; reset(); renderList();
     });
+    content.querySelector('#prod-photos').addEventListener('change', e => {
+      state.photos = e.target.value; reset(); renderList();
+    });
+    content.querySelector('#prod-has-brand').addEventListener('change', e => {
+      state.hasBrand = e.target.checked; reset(); renderList();
+    });
+    content.querySelector('#prod-has-tags').addEventListener('change', e => {
+      state.hasTags = e.target.checked; reset(); renderList();
+    });
     content.querySelector('#prod-pagesize').addEventListener('change', e => {
       state.pageSize = parseInt(e.target.value, 10) || 50; reset(); renderList();
     });
     content.querySelector('#btn-clear-filters').addEventListener('click', () => {
       state.term = ''; state.filter = 'all'; state.category = ''; state.brand = ''; state.tag = '';
+      state.photos = ''; state.hasBrand = false; state.hasTags = false;
+      content.querySelector('#prod-photos').value = '';
+      content.querySelector('#prod-has-brand').checked = false;
+      content.querySelector('#prod-has-tags').checked = false;
       content.querySelector('#prod-search').value = '';
       content.querySelector('#prod-filter').value = 'all';
       reset(); refreshFacets(); renderList();
     });
+    const setSelectedShopProducts = enabled => {
+      const selected = [...content.querySelectorAll('[data-shop-source]:checked')];
+      const updated = selected.filter(box =>
+        DB.setShopProduct(box.dataset.shopSource, Number(box.dataset.shopId), enabled)).length;
+      content.querySelector('#shop-bulk-status').textContent = selected.length
+        ? `${updated} updated. ${selected.length - updated} unavailable for website sync.`
+        : 'Select products first.';
+      if (selected.length) renderList();
+    };
+    content.querySelector('#shop-enable-selected').onclick = () => setSelectedShopProducts(true);
+    content.querySelector('#shop-disable-selected').onclick = () => setSelectedShopProducts(false);
     content.querySelector('#btn-add-product').addEventListener('click', () => showProductModal(null));
     content.querySelector('#btn-export-products').addEventListener('click', exportCSV);
     content.querySelector('#btn-show-low')?.addEventListener('click', e => {
@@ -5671,6 +5803,7 @@ class SettingsScreen {
   }
 
   detach() {
+    this._shopStatusEvents?.abort();
     this._shelfTagQueueEvents?.abort();
     this._detached = true;
     if (this._narc && this._narc.detach) { try { this._narc.detach(); } catch (_) {} }

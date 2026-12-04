@@ -185,6 +185,7 @@
 
     // Start automated report scheduler (daily + monthly emails)
     Scheduler.start();
+    ShopSync.start();
 
     // Wire auto-lock
     Auth.setLockCallback(() => navigate('login'));

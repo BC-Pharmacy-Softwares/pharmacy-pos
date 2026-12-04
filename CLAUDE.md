@@ -48,7 +48,7 @@ is a Mac (this repo). **Claude cannot run the app** — the user tests on Window
 - **Must stay in sync with** `electron-app/package.json` `"version"` (that names the installer `.exe`).
 - Shown in-app on the **login screen** and **Settings top-right**.
 - Scheme: `MAJOR.MINOR.PATCH`. Most builds = PATCH bump.
-- **Current version: 2.1.27**
+- **Current version: 2.1.40**
 - When making a build, bump both files and note it in the Work Log below.
 
 ---
@@ -392,6 +392,13 @@ pharmacy-pos/
 ---
 
 ## Work Log (newest first — append new entries here)
+
+### 2026-12-04 — Website shop sync (POS 2.1.40)
+- Adds per-product opt-in and bulk controls, plus encrypted shop credentials in Settings.
+- Imports paid orders once as ONLINE sales, confirms local persistence before acknowledgment,
+  then publishes opted-in stock and hides removed listings. The Windows installer needs rebuilding.
+- Uses till retail pricing. McKesson regular_unit_price is a cost field. DIN products stay
+  excluded because the local catalog lacks a reliable prescription classification.
 
 ### 2.1.27 — (current)
 **Owner, in three messages: "narcotic might not have any POS sale history, as if something is

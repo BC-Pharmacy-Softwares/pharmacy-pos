@@ -611,12 +611,15 @@ class ReportsScreen {
     const run = (from, to) => {
       const s    = DB.getSalesSummary(from, to);
       const txns = DB.getTransactionsInRange(from, to);
+      const online = DB.getSalesByMethod(from, to).find(payment => payment.method === 'ONLINE');
+      const onlineTotal = online ? [['Online Payments', Tax.fmt(online.total)]] : [];
       const body = content.querySelector('#summary-body');
       body.innerHTML = `
         <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:12px;margin-bottom:20px;">
           ${[
             ['Transactions', s.txn_count],
             ['Gross Sales',  Tax.fmt(s.gross_sales)],
+            ...onlineTotal,
             ['Subtotal',     Tax.fmt(s.total_subtotal)],
             ['GST Collected',Tax.fmt(s.total_gst)],
             ['PST Collected',Tax.fmt(s.total_pst)],
@@ -679,6 +682,7 @@ class ReportsScreen {
               [`PST Collected (${pstRate}%)`, Tax.fmt(s.total_pst)],
               ['Total Tax',               Tax.fmt(s.total_gst + s.total_pst)],
               ['Gross Revenue (incl. tax)', Tax.fmt(s.gross_sales)],
+              ...onlineTotal,
               ['Voided / Reversed',       `${s.voided_count} txn${s.voided_count!==1?'s':''} / ${Tax.fmt(s.voided_amount)}`],
             ]},
           ...(txns.length ? [{ type: 'table', title: 'Transaction List',
@@ -713,6 +717,7 @@ class ReportsScreen {
                 ['GST Collected',        Tax.fmt(s.total_gst)],
                 ['PST Collected',        Tax.fmt(s.total_pst)],
                 ['Gross Revenue',        Tax.fmt(s.gross_sales)],
+                ...onlineTotal,
                 ['Voided / Reversed',    `${s.voided_count} txn${s.voided_count!==1?'s':''} / ${Tax.fmt(s.voided_amount)}`],
               ]},
           ],
@@ -720,6 +725,7 @@ class ReportsScreen {
         const text = [`SALES SUMMARY — ${name}`,`Period: ${from} to ${to}`,``,
           `Transactions:  ${s.txn_count}`,`Gross Sales:   ${Tax.fmt(s.gross_sales)}`,
           `GST:           ${Tax.fmt(s.total_gst)}`,`PST:           ${Tax.fmt(s.total_pst)}`,
+          ...onlineTotal.map(([label, amount]) => `${label} · ${amount}`),
           `Voided:        ${s.voided_count} / ${Tax.fmt(s.voided_amount)}`,
         ].join('\n');
         _sendEmail({ recipientKey:'email_recipients_sales', subject:`Sales Summary ${from} to ${to}`,

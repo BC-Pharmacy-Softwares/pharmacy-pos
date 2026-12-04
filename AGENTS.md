@@ -37,7 +37,7 @@ is a Mac (this repo). **Codex cannot run the app** — the user tests on Windows
 - **Must stay in sync with** `electron-app/package.json` `"version"` (that names the installer `.exe`).
 - Shown in-app on the **login screen** and **Settings top-right**.
 - Scheme: `MAJOR.MINOR.PATCH`. Most builds = PATCH bump.
-- **Current source version: 2.1.38**
+- **Current source version: 2.1.40**
 - When making a build, bump both files and note it in the Work Log below.
 
 ---
@@ -164,6 +164,16 @@ pharmacy-pos/
 ---
 
 ## Work Log (newest first — append new entries here)
+
+### 2026-12-04 — Website shop sync (POS 2.1.40)
+- Adds per-product opt-in and bulk controls, plus encrypted shop credentials in Settings.
+- Imports paid orders once as ONLINE sales, confirms local persistence before acknowledgment,
+  then publishes opted-in stock and hides removed listings. The Windows installer needs rebuilding.
+- Uses till retail pricing. McKesson regular_unit_price is a cost field. DIN products stay
+  excluded because the local catalog lacks a reliable prescription classification.
+
+### 2026-12-04 — Product filters (POS 2.1.39)
+- Products can combine negative stock, photo presence, brand presence and tag presence with existing search and facets. Both lists and CSV export use the same filters.
 
 ### 2026-12-04 — Product photo rotation (POS 2.1.38)
 - Admins can rotate product photos clockwise in the product card and save the preview. Rotation runs locally.

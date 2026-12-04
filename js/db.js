@@ -283,6 +283,13 @@ const DB = (() => {
       created_by        TEXT,
       created_at        DATETIME DEFAULT (datetime('now'))
     );
+    CREATE TABLE IF NOT EXISTS web_orders (
+      order_id TEXT PRIMARY KEY, order_no TEXT NOT NULL, recorded_at TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS shop_listings (
+      shop_url TEXT NOT NULL, source TEXT NOT NULL, product_id INTEGER NOT NULL,
+      PRIMARY KEY (shop_url, source, product_id)
+    );
     CREATE TABLE IF NOT EXISTS handheld_receipts (
       request_id TEXT PRIMARY KEY,
       request_body TEXT NOT NULL,
@@ -377,6 +384,8 @@ const DB = (() => {
       "ALTER TABLE staff ADD COLUMN license_number TEXT",
       "ALTER TABLE transactions ADD COLUMN rph_signoff TEXT",
       // Phase 3 additions — Schedule flags + BTC log
+      "ALTER TABLE products ADD COLUMN sync_to_shop INTEGER NOT NULL DEFAULT 0",
+      "ALTER TABLE custom_products ADD COLUMN sync_to_shop INTEGER NOT NULL DEFAULT 0",
       "ALTER TABLE products ADD COLUMN schedule_flag TEXT",
       "ALTER TABLE custom_products ADD COLUMN schedule_flag TEXT",
       // Staff designation/title (for name badges; independent of role)
@@ -1443,6 +1452,9 @@ const DB = (() => {
     if (opts.filter === 'low') {
       where.push('qty_threshold IS NOT NULL AND qty_on_hand IS NOT NULL AND qty_on_hand <= qty_threshold');
     }
+    if (opts.filter === 'negative') where.push('qty_on_hand < 0');
+    if (opts.hasBrand) where.push("TRIM(COALESCE(brand,'')) != ''");
+    if (opts.hasTags) where.push("TRIM(COALESCE(tags,''), ', ' || CHAR(9,10,13)) != ''");
     if (opts.category) { where.push('category = ?'); params.push(opts.category); }
     if (opts.brand)    { where.push('brand = ?');    params.push(opts.brand); }
     if (opts.tag) {
@@ -1455,6 +1467,15 @@ const DB = (() => {
 
   function _page(table, opts, cols, extra) {
     const pageSize = Math.max(1, parseInt(opts.pageSize, 10) || 50);
+    if (opts.photos === 'with' || opts.photos === 'without') {
+      const catalog = table === 'products';
+      const source = catalog ? 'catalog' : 'custom';
+      const id = catalog ? 'products.product_id' : 'custom_products.custom_product_id';
+      const exists = `EXISTS (SELECT 1 FROM product_photos AS photo
+        WHERE photo.source='${source}' AND photo.product_id=${id} AND photo.jpeg != '')`;
+      const photoCondition = opts.photos === 'with' ? exists : `NOT ${exists}`;
+      extra = extra ? `${extra} AND ${photoCondition}` : photoCondition;
+    }
     const w = _productWhere(opts, cols, extra);
     const total = get(`SELECT COUNT(*) as c FROM ${table} ${w.sql}`, w.params)?.c || 0;
     const pages = Math.max(1, Math.ceil(total / pageSize));
@@ -1597,18 +1618,114 @@ const DB = (() => {
   function getHandheldProduct(barcode) {
     const catalog = findProductByBarcode(barcode);
     const product = catalog || findCustomProductByBarcode(barcode);
-    if (!product || product.schedule_flag || WebcatParser.narcoticClass(product.narcotic_indicator) ||
-        /CTRL/i.test(product.notes || '') || /\bBTC\b/i.test(product.location || '')) return null;
     const source = catalog ? 'catalog' : 'custom';
+    if (!isHandheldRetail(product, source)) return null;
     const id = catalog ? product.product_id : product.custom_product_id;
-    const linkedColumn = catalog ? 'product_id' : 'custom_product_id';
-    const registered = get(`SELECT 1 FROM narcotic_drugs WHERE ${linkedColumn}=?
-      OR (mckesson_item_no IS NOT NULL AND mckesson_item_no=?)
-      OR (din IS NOT NULL AND din<>'0' AND din=?)`,
-      [id, product.mckesson_item_no ?? null, product.din ? _normDin(product.din) : null]);
-    if (registered) return null;
     return { id, source, description: product.description, quantity: product.qty_on_hand,
       price: effectivePrice(product).price };
+  }
+
+  function isHandheldRetail(product, source) {
+    if (!product || product.schedule_flag || WebcatParser.narcoticClass(product.narcotic_indicator) ||
+        /CTRL/i.test(product.notes || '') || /\bBTC\b/i.test(product.location || '')) return false;
+    const catalog = source === 'catalog';
+    const linkedColumn = catalog ? 'product_id' : 'custom_product_id';
+    return !get(`SELECT 1 FROM narcotic_drugs WHERE ${linkedColumn}=?
+      OR (mckesson_item_no IS NOT NULL AND mckesson_item_no=?)
+      OR (din IS NOT NULL AND din<>'0' AND din=?)`,
+      [(catalog ? product.product_id : product.custom_product_id) ?? null, product.mckesson_item_no ?? null,
+        product.din ? _normDin(product.din) : null]);
+  }
+
+  function canSyncShopProduct(product, source) {
+    // The catalog has no dependable Rx/OTC field for DIN-linked records.
+    const rxLabel = /\b(?:rx|prescription)\b/i;
+    return !!product && product.product_status !== 'D' &&
+      !String(product.din || '').replace(/^0+$/, '').trim() &&
+      ![product.family_group, product.category, product.description].some(value => rxLabel.test(value || '')) &&
+      isHandheldRetail(product, source);
+  }
+
+  function setShopProduct(source, id, enabled) {
+    if (!['catalog', 'custom'].includes(source)) return false;
+    const table = source === 'catalog' ? 'products' : 'custom_products';
+    const column = source === 'catalog' ? 'product_id' : 'custom_product_id';
+    const product = get(`SELECT * FROM ${table} WHERE ${column}=?`, [id]);
+    if (!product) return false;
+    const allowed = enabled && canSyncShopProduct(product, source);
+    run(`UPDATE ${table} SET sync_to_shop=? WHERE ${column}=?`, [allowed ? 1 : 0, id]);
+    return !enabled || allowed;
+  }
+
+  function getShopProducts(url) {
+    const active = new Map();
+    for (const [source, table, column] of [['catalog', 'products', 'product_id'],
+      ['custom', 'custom_products', 'custom_product_id']]) {
+      for (const product of all(`SELECT * FROM ${table} WHERE sync_to_shop=1`)) {
+        const id = product[column];
+        if (!canSyncShopProduct(product, source)) {
+          setShopProduct(source, id, false);
+          continue;
+        }
+        const hasSale = product.sale_price > 0;
+        active.set(`${source}:${id}`, { source, id, sync: true,
+          name: product.description, upc: product.upc || product.upc_unit || product.gtin_unit || null,
+          sku: source === 'custom' ? product.sku || null : null,
+          price_cents: Math.round(effectivePrice(product).regular * 100),
+          sale_price_cents: hasSale ? Math.round(product.sale_price * 100) : null,
+          sale_start: hasSale ? product.sale_start || null : null,
+          sale_end: hasSale ? product.sale_end || null : null,
+          qty_on_hand: product.qty_on_hand == null ? null : Math.trunc(product.qty_on_hand),
+          gst: !!product.gst_applicable, category: product.category || null, brand: product.brand || null });
+      }
+    }
+    const hidden = all('SELECT source, product_id AS id FROM shop_listings WHERE shop_url=?', [url])
+      .filter(item => !active.has(`${item.source}:${item.id}`))
+      .map(item => ({ ...item, sync: false }));
+    return [...active.values(), ...hidden];
+  }
+
+  function rememberShopListings(url, items, published) {
+    for (const { source, id, sync } of items) {
+      if (!published && sync) {
+        run('INSERT OR IGNORE INTO shop_listings VALUES (?,?,?)', [url, source, id]);
+      } else if (published && !sync) {
+        run('DELETE FROM shop_listings WHERE shop_url=? AND source=? AND product_id=?', [url, source, id]);
+      }
+    }
+  }
+
+  function recordWebOrder(order, date) {
+    if (get('SELECT 1 FROM web_orders WHERE order_id=?', [order.id])) return false;
+    const dollars = cents => cents / 100;
+    _db.run('BEGIN');
+    try {
+      const transaction_id = createTransaction({ patient_id: null, transaction_date: date, transaction_type: 'WEB',
+        status: 'PAID', subtotal: dollars(order.subtotal_cents - order.discount_cents + order.shipping_cents),
+        gst_amount: dollars(order.tax_cents), pst_amount: 0, total_amount: dollars(order.total_cents),
+        amount_paid: dollars(order.total_cents), balance_owing: 0, staff_pin: null,
+        notes: `Website order #${order.order_no} · ${order.fulfillment}` });
+      const addLine = (description, quantity, unitCents, gst, upc, itemType = 'CUSTOM') => {
+        addTransactionItem({ transaction_id, item_type: itemType, description, quantity, upc,
+          unit_price: dollars(unitCents), line_total: dollars(unitCents * quantity), gst_applicable: gst });
+      };
+      for (const line of order.lines) {
+        addLine(line.name, line.qty, line.unit_cents, line.gst, line.upc,
+          line.pos_id != null && line.pos_source === 'catalog' ? 'OTC' : 'CUSTOM');
+        if (line.pos_id != null) adjustStock(line.pos_source, line.pos_id, -line.qty);
+      }
+      if (order.shipping_cents) addLine('Shipping', 1, order.shipping_cents, true);
+      if (order.discount_cents) addLine('Website discount', 1, -order.discount_cents, false);
+      addPayment({ transaction_id, payment_date: date, method: 'ONLINE', amount: dollars(order.total_cents),
+        clover_payment_id: order.clover_payment_id,
+        card_details: order.last4 ? { last4: order.last4 } : null });
+      run('INSERT INTO web_orders VALUES (?,?,?)', [order.id, order.order_no, localISOStr()]);
+      _db.run('COMMIT');
+      return true;
+    } catch (error) {
+      _db.run('ROLLBACK');
+      throw error;
+    }
   }
 
   function getHandheldProductPage(barcode) {
@@ -2054,6 +2171,7 @@ const DB = (() => {
     queryCatalogProducts, queryCustomProducts, getProductFacets, splitTags, normTags: _normTags,
     getCategoryCounts, renameCategory,
     exportDb, updateCatalogProduct, adjustStock, getHandheldProduct, recordHandheldCount, getLowStockProducts, searchProducts,
+    canSyncShopProduct, setShopProduct, getShopProducts, rememberShopListings, recordWebOrder,
     getHandheldProductPage, getProductPhoto, saveHandheldProductPage, recordHandheldReceipt,
     queueHandheldShelfTags, getHandheldShelfTags, clearHandheldShelfTags,
     upsertProducts, upsertProductsSelective, getProductCount, getLastSyncTime,

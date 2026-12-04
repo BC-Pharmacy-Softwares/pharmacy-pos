@@ -473,6 +473,32 @@ async function refillRxColumn() {
    IPC handlers — called from Settings → SQL Connection tab
 ------------------------------------------------------------------ */
 function registerIpcHandlers() {
+  ipcMain.handle('shop-request', async (event, origin, key, operation, body) => {
+    if (event.sender !== mainWindow?.webContents) return { error: 'Invalid website request.' };
+    const endpoints = { orders: 'orders', ack: 'orders/ack', products: 'products' };
+    if (!Object.hasOwn(endpoints, operation) || typeof key !== 'string' || !/^[!-~]{1,1024}$/.test(key)) {
+      return { error: 'Check the website sync configuration.' };
+    }
+    try {
+      const base = new URL(origin);
+      if (base.protocol !== 'https:' || base.origin !== origin) return { error: 'An HTTPS shop origin is required.' };
+      const response = await fetch(`${base.origin}/api/v1/pos/${endpoints[operation]}`, {
+        method: operation === 'orders' ? 'GET' : 'POST',
+        headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
+        body: operation === 'orders' ? undefined : JSON.stringify(body),
+        redirect: 'error',
+        signal: AbortSignal.timeout(30000),
+      });
+      if (!response.ok) {
+        return { error: response.status === 401 ? 'The website rejected the sync key.' :
+          `Website ${operation} request failed (HTTP ${response.status}).` };
+      }
+      return { data: await response.json() };
+    } catch {
+      return { error: `Website ${operation} request failed. Check the shop URL and connection.` };
+    }
+  });
+
   const heroKeyPath = path.join(app.getPath('userData'), 'heroshot-key.enc');
   let generatingHero = false;
   ipcMain.handle('heroshot', async (event, action, value) => {

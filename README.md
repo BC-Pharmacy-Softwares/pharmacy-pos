@@ -71,6 +71,24 @@ The WinRx drug inventory is maintained separately. The PDA receives into the POS
 database, and the WinRx drug connection is read-only. See the
 [PharmAid POS PDA guide](android-handheld/README.md).
 
+### Website shop
+
+In the Windows POS, an admin can open **Settings → Products & Checkout → Website shop**,
+enter the shop URL and sync key, then enable sync. Use **Sync now** to run a cycle
+and see the result. The POS runs another cycle every five minutes while open.
+Use one POS database as the shop's inventory source.
+
+Under **Products**, use **Sync to shop** on a product card or select rows and choose
+**Sync selected to shop**. New listings arrive as drafts. Publish them in the
+website admin after adding a description and photo. To hide listings, clear the
+flag or choose **Remove selected from shop**. The change takes effect on the next
+successful sync. Restricted and prescription items are excluded, including
+catalog items with a DIN because the catalog lacks a reliable Rx / OTC field.
+
+The POS imports and acknowledges paid orders before sending stock. Imported sales
+appear under the **ONLINE** payment method in sales and tax reporting. Website-only
+items are recorded without a stock change. The website admin handles online refunds.
+
 ### Patient privacy
 
 Medication names are **never shown on screen or on the customer receipt**. The cart,
