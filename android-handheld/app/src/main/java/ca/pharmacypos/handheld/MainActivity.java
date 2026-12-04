@@ -82,6 +82,7 @@ public final class MainActivity extends ComponentActivity {
         status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         panel.addView(status, PdaStyle.row(this, 10));
         pair = button(panel, "Pair with Windows POS", false, () -> startScan(true));
+        button(panel, "Help & setup", false, this::showHelp);
         LinearLayout products = section(panel, "Product lookup", "Find an item, edit its details or photo, or add a new barcode.");
         scan = button(products, "Scan product", true, () -> startScan(false));
         barcode = input(products, "Product barcode");
@@ -117,6 +118,35 @@ public final class MainActivity extends ComponentActivity {
         quantity = input(counts, "Counted quantity");
         save = button(counts, "Save shelf count", true, this::save);
         refresh();
+    }
+
+    private void showHelp() {
+        ScrollView scroll = new ScrollView(this);
+        LinearLayout guide = new LinearLayout(this);
+        guide.setOrientation(LinearLayout.VERTICAL);
+        int pad = PdaStyle.dp(this, 16);
+        guide.setPadding(pad, 0, pad, pad);
+        scroll.addView(guide);
+        section(guide, "Pair with your till",
+                "Connect to staff Wi-Fi. On Windows, sign in as an Admin and open Settings → Products & Checkout → Handheld Inventory. "
+                + "Select the staff-network address, then tap Show pairing QR. Tap Pair with Windows POS on the phone and scan it within two minutes.");
+        section(guide, "Look up a product",
+                "Tap Scan product, or enter a barcode and tap Look up barcode. A match in the till’s catalogue or custom products shows the product details. "
+                + "Use Edit product to change details or a photo. An unused barcode offers Add product.");
+        section(guide, "Count a shelf",
+                "Look up the product. Enter the total physically on the shelf and tap Save shelf count. "
+                + "This sets the total on hand.");
+        section(guide, "Receive an order",
+                "Tap Receive order and scan each retail unit. Use Back in the camera to review, tap a line to adjust the quantity, then choose Review & confirm → Confirm & post. "
+                + "This adds units to front-shop POS stock. Receive dispensing stock in WinRx.");
+        section(guide, "Print shelf tags",
+                "Tap Shelf tags / price stickers, scan products, then review and send the batch. "
+                + "On Windows, open Settings → Printing → Shelf Tags, add the batch to products, then print.");
+        section(guide, "Troubleshoot a connection",
+                "Keep the POS open and use staff Wi-Fi. If the session ends, pair again with a fresh QR. "
+                + "If a receipt is awaiting confirmation, reconnect to the same till with the same administrator and retry that receipt.");
+        new android.app.AlertDialog.Builder(this).setTitle("Help & setup")
+                .setView(scroll).setPositiveButton("Done", null).show();
     }
 
     @Override protected void onSaveInstanceState(Bundle state) {

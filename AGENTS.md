@@ -37,7 +37,7 @@ is a Mac (this repo). **Codex cannot run the app** — the user tests on Windows
 - **Must stay in sync with** `electron-app/package.json` `"version"` (that names the installer `.exe`).
 - Shown in-app on the **login screen** and **Settings top-right**.
 - Scheme: `MAJOR.MINOR.PATCH`. Most builds = PATCH bump.
-- **Current source version: 2.1.35**
+- **Current source version: 2.1.36**
 - When making a build, bump both files and note it in the Work Log below.
 
 ---
@@ -164,6 +164,9 @@ pharmacy-pos/
 ---
 
 ## Work Log (newest first — append new entries here)
+
+### 2026-12-03 — PDA Help & setup (POS 2.1.36, Android 0.1.6)
+- Added an offline in-app guide for pairing, product lookup, shelf counts, receiving and shelf tags. Updated both READMEs to explain which inventory the PDA changes and how catalogue matching works.
 
 ### 2026-12-03 — Branded PDA interface (POS 2.1.35, Android 0.1.5)
 - Applied the POS green, cream and gold palette and added the PharmAid mark and connection status to the PDA header. Grouped the existing workflows in cards and styled the buttons, text fields and scan lists for touch.

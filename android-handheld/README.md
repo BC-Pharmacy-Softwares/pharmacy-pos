@@ -4,6 +4,9 @@ The Android pilot shows the product description, retail price, on-hand
 quantity and photo. Staff can enter a physical count and confirm it. It supports the phone
 camera and scanners that enter the barcode followed by Enter.
 
+Open **Help & setup** in the app for pairing, product lookup, counts, receiving,
+printing, and connection troubleshooting.
+
 ## Build the APK
 
 Open this directory in Android Studio with JDK 17 and Android SDK 35. Select
@@ -24,13 +27,13 @@ and pair again.
 
 ## Pair with a Windows till
 
-1. Rebuild the Windows installer from the same checkout and update the till.
+1. Install the current Windows POS on the till.
 2. Connect the phone to the staff Wi-Fi. Keep the Windows POS open on the same network.
 3. As an Admin, open **Settings → Products & Checkout → Handheld Inventory**.
    Select the Windows address for the staff network and choose **Show pairing QR**.
    If Windows Firewall blocks the connection, allow inbound TCP 38443 on the staff
    network. Keep the port closed to inbound internet traffic.
-4. In **PharmAid POS PDA**, choose **Scan POS pairing QR** and scan the code from Settings.
+4. In **PharmAid POS PDA**, choose **Pair with Windows POS** and scan the code from Settings.
 5. Scan a front-shop barcode, enter the counted units, and confirm the change.
 
 The QR lasts two minutes. A paired session lasts one hour, is held in memory
@@ -54,6 +57,8 @@ photo from the phone. An unused barcode offers **Add product** and creates a cus
 retail product. Use a separate shelf count to set on-hand quantity. Photos are stored
 with the POS database and included in database exports. Editing requires the updated
 Windows POS and remains limited to eligible front-shop products.
+Lookup uses the barcode in the till's synced catalogue or custom products.
+Import the supplier catalogue into the POS first if it has not been synced.
 
 ## Receive an order
 
@@ -66,6 +71,8 @@ Choose **Review & confirm → Confirm & post** to add all quantities to POS stoc
 together. Unknown and restricted items must be resolved before they can be
 included. If confirmation is lost, use **Retry same receipt** on the original
 till with the same administrator. The POS applies a receipt only once.
+Receiving increases POS retail stock. Use WinRx for receiving into the
+dispensing drug inventory.
 
 Individual handheld staff login and offline count entry are future work.
 

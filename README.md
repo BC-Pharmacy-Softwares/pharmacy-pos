@@ -4,7 +4,7 @@ A point-of-sale system for pharmacies. It rings up prescriptions and OTC product
 takes payments, keeps compliance records, tracks patient accounts, talks to WinRx and
 McKesson, and prints receipts, shelf tags, and reports — all from one Windows app.
 
-> **Version 2.1.28.** The installed version is shown on the login screen and at the
+> The installed version is shown on the login screen and at the
 > top-right of Settings. Check it before reporting a problem.
 >
 > **Download the latest installer:**
@@ -52,11 +52,24 @@ McKesson, and prints receipts, shelf tags, and reports — all from one Windows 
 | **Printing** | Receipts, shelf price tags, staff name badges |
 | **Back office** | Nightly backups, manual export and restore, opt-in Google Local Listings, update checks |
 
-### Android handheld inventory pilot
+### PharmAid POS PDA for Android
 
-A companion Android app pairs with the Windows POS over the staff network to
-look up front-shop products and save shelf counts. See the
-[handheld build and pairing guide](android-handheld/README.md).
+Open **Settings → Products & Checkout → Handheld Inventory → Install the
+Android app** on the Windows POS and scan the download QR with the phone's
+camera. Open the installed app and choose **Help & setup** for the on-device
+guide. To pair, sign in to Windows POS as an Admin, choose the staff-network
+address, and scan a fresh **Show pairing QR** code from inside the app.
+
+| PDA action | What it does |
+|---|---|
+| **Product lookup** | Finds an eligible barcode in the till's synced catalogue or custom products. Shows the saved details and photo when available. An unused barcode can be added as a custom product. |
+| **Shelf count** | Sets POS stock to the total physically counted. |
+| **Receive order** | Adds the confirmed delivery quantities to front-shop POS stock. Review the whole batch before posting. |
+| **Shelf tags / price stickers** | Sends a label batch to **Settings → Printing → Shelf Tags** on the Windows till for review and printing. |
+
+The WinRx drug inventory is maintained separately. The PDA receives into the POS
+database, and the WinRx drug connection is read-only. See the
+[PharmAid POS PDA guide](android-handheld/README.md).
 
 ### Patient privacy
 
