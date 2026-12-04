@@ -38,7 +38,7 @@ const ShopSync = (() => {
     return new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0, 19);
   }
 
-  async function run() {
+  async function run({ manual = false } = {}) {
     if (running) return { message: 'Website sync is already running.' };
     running = true;
     let recorded = 0;
@@ -46,7 +46,7 @@ const ShopSync = (() => {
     let hidden = 0;
     try {
       const config = await Config.getAll();
-      if (config.shop_enabled !== true) return { message: 'Enable website sync first.' };
+      if (!manual && config.shop_enabled !== true) return { message: 'Automatic website sync is off.' };
       if (!config.shop_key) throw new Error('Enter the website sync key first.');
       const url = shopUrl(config.shop_url);
       const request = async (operation, body) => {

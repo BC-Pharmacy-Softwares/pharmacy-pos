@@ -74,8 +74,8 @@ database, and the WinRx drug connection is read-only. See the
 ### Website shop
 
 In the Windows POS, an admin can open **Settings → Products & Checkout → Website shop**,
-enter the shop URL and sync key, then enable sync. Use **Sync now** to run a cycle
-and see the result. The POS runs another cycle every five minutes while open.
+enter the shop URL and sync key, then click **Sync now** to run a cycle and see
+the result. The optional automatic schedule runs every five minutes while open.
 Use one POS database as the shop's inventory source.
 
 Under **Products**, use **Sync to shop** on a product card or select rows and choose

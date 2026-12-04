@@ -54,16 +54,18 @@ test('shop retries acknowledgment without repeating the sale and hides opted-out
     const syncSource = fs.readFileSync(path.join(__dirname, '../js/utils/shop-sync.js'), 'utf8');
     const ShopSync = vm.runInNewContext(syncSource + '\nShopSync;', {
       DB, URL, Event, console: { warn() {} },
-      Config: { getAll: async () => ({ shop_enabled: true, shop_key: 'test-key' }) },
+      Config: { getAll: async () => ({ shop_enabled: false, shop_key: 'test-key' }) },
       localStorage: { getItem: key => storage.get(key), setItem: (key, value) => storage.set(key, value) },
       window: { electronAPI: api, dispatchEvent() {} },
     });
-    assert.equal((await ShopSync.run()).ok, false);
+    await ShopSync.run();
+    assert.equal(requests.length, 0);
+    assert.equal((await ShopSync.run({ manual: true })).ok, false);
     assert.deepEqual(requests.map(result => result.action), ['orders', 'ack']);
     assert.equal(DB.get('SELECT qty_on_hand FROM products WHERE product_id=1').qty_on_hand, 8);
 
     failAck = false;
-    assert.equal((await ShopSync.run()).ok, true);
+    assert.equal((await ShopSync.run({ manual: true })).ok, true);
     assert.deepEqual(requests.slice(2).map(result => result.action), ['orders', 'ack', 'orders', 'products']);
     assert.equal(DB.get('SELECT qty_on_hand FROM products WHERE product_id=1').qty_on_hand, 8);
     assert.equal(DB.get('SELECT COUNT(*) AS count FROM transactions').count, 1);
@@ -74,9 +76,9 @@ test('shop retries acknowledgment without repeating the sale and hides opted-out
     assert.equal(outgoing.qty_on_hand, 8);
 
     DB.setShopProduct('catalog', 1, false);
-    assert.equal((await ShopSync.run()).ok, true);
+    assert.equal((await ShopSync.run({ manual: true })).ok, true);
     assert.equal(JSON.stringify(requests.at(-1).body.items), '[{"source":"catalog","id":1,"sync":false}]');
-    await ShopSync.run();
+    await ShopSync.run({ manual: true });
     assert.equal(requests.at(-1).action, 'orders');
   } finally {
     sql.close();

@@ -2790,7 +2790,7 @@ class SettingsScreen {
     content.innerHTML = `
       <div class="settings-section">
         <h3>Website shop</h3>
-        <label><input type="checkbox" id="shop-enabled" /> Enable website sync every five minutes</label>
+        <label><input type="checkbox" id="shop-enabled" /> Automatically sync every five minutes</label>
         <div class="form-group"><label for="shop-url">Shop URL</label>
           <input id="shop-url" type="url" /></div>
         <div class="form-group"><label for="shop-key">Sync key</label>
@@ -2829,7 +2829,7 @@ class SettingsScreen {
         const secret = key.value.trim();
         if (secret && !/^[!-~]{1,1024}$/.test(secret)) throw new Error('The sync key contains invalid characters.');
         const saved = await Config.get('shop_key');
-        if (enabled.checked && !secret && !saved) throw new Error('Enter the website sync key.');
+        if ((enabled.checked || syncNow) && !secret && !saved) throw new Error('Enter the website sync key.');
         await Config.setMany({ shop_enabled: enabled.checked, shop_url: shopUrl,
           ...(secret ? { shop_key: secret } : {}) });
         if (secret) {
@@ -2837,7 +2837,7 @@ class SettingsScreen {
           key.placeholder = 'Key saved. Enter a new key to replace it.';
         }
         feedback.textContent = syncNow ? 'Syncing…' : 'Settings saved.';
-        if (syncNow) feedback.textContent = (await ShopSync.run()).message;
+        if (syncNow) feedback.textContent = (await ShopSync.run({ manual: true })).message;
       } catch (error) {
         feedback.textContent = error.message;
       } finally {

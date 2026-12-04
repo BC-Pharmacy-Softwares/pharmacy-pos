@@ -37,7 +37,7 @@ is a Mac (this repo). **Codex cannot run the app** — the user tests on Windows
 - **Must stay in sync with** `electron-app/package.json` `"version"` (that names the installer `.exe`).
 - Shown in-app on the **login screen** and **Settings top-right**.
 - Scheme: `MAJOR.MINOR.PATCH`. Most builds = PATCH bump.
-- **Current source version: 2.1.40**
+- **Current source version: 2.1.41**
 - When making a build, bump both files and note it in the Work Log below.
 
 ---
@@ -164,6 +164,9 @@ pharmacy-pos/
 ---
 
 ## Work Log (newest first — append new entries here)
+
+### 2026-12-04 — Manual website sync (POS 2.1.41)
+- Sync now runs on demand with the automatic five-minute schedule off.
 
 ### 2026-12-04 — Website shop sync (POS 2.1.40)
 - Adds per-product opt-in and bulk controls, plus encrypted shop credentials in Settings.
