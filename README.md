@@ -801,17 +801,25 @@ till charges — including a running in-house sale.
 
 ### 13c. How the file reaches Google
 
-The POS **writes** the files; it does not upload them. Two files, with the same names every run so
-an upload always replaces the last one:
+The POS writes two files to the configured feed folder.
 
 | File | What it is |
 |------|-----------|
 | `pos_inventory.txt` | One row per product: store code, id, barcode, availability, price, quantity |
 | `pos_store.txt` | One row: your store code and its postal address |
 
-In Merchant Center go to **Data sources → Point of sale sources**, use **Add inventory** (and
-**Add store data** the first time), and send the files using the details on the **SFTP and Google
-Cloud Storage** tab.
+1. In Merchant Center, open **Data sources → Point of sale sources → Add inventory** and
+   register `pos_inventory.txt` for SFTP. Find the username, password and SHA256 fingerprint
+   under **SFTP and Google Cloud Storage**.
+2. In POS, open **Settings → Products & Checkout → Google Local Listings**. Enter your
+   Merchant Center ID and exact Store code from **Business Profile settings → Advanced settings**.
+   Enter the Google SFTP details and click **Save settings**.
+3. Click **Test saved connection**, then **Sync inventory now**. Verify processing in Merchant Center.
+   A successful POS upload confirms the transfer to Google.
+4. Enable **Rebuild the feed automatically every day** and **Upload inventory after each daily
+   feed build**, set the time and save. The POS catches up after the scheduled time and retries
+   failures while it runs. If you register a store data source, upload `pos_store.txt` manually
+   for first-time setup and store-detail changes.
 
 > **Confirm this with Google before relying on it.** Google documents the Point of sale route for POS
 > **vendors** submitting on behalf of their retailers, and does not say anywhere whether a single shop
@@ -827,7 +835,7 @@ Cloud Storage** tab.
 | A lot of "no barcode" | Custom products usually have none. Only catalogue items carry a manufacturer GTIN. |
 | A lot of "stock not tracked" | `qty_on_hand` is empty for those products — set stock levels on Products. |
 | A lot of "no retail price" | The product has no selling price. McKesson's **cost** is never used as one. |
-| Feed written but nothing on Google | The files still have to be uploaded to Merchant Center. Check the store code matches the Business Profile, case included. |
+| Feed written but nothing on Google | Check the last upload in POS and the source processing results in Merchant Center. The store code is case-sensitive. |
 | Products rejected in Merchant Center | Most often the store code, or a healthcare-policy category. Merchant Center names the reason per product. |
 
 ---

@@ -37,7 +37,7 @@ is a Mac (this repo). **Codex cannot run the app** — the user tests on Windows
 - **Must stay in sync with** `electron-app/package.json` `"version"` (that names the installer `.exe`).
 - Shown in-app on the **login screen** and **Settings top-right**.
 - Scheme: `MAJOR.MINOR.PATCH`. Most builds = PATCH bump.
-- **Current source version: 2.1.45**
+- **Current source version: 2.1.47**
 - When making a build, bump both files and note it in the Work Log below.
 
 ---
@@ -164,6 +164,16 @@ pharmacy-pos/
 ---
 
 ## Work Log (newest first — append new entries here)
+
+### 2026-12-05 — Daily Google SFTP inventory sync (POS 2.1.47)
+- Google Local Listings can test a saved SFTP connection and upload inventory on demand or
+  after the daily feed build. The app encrypts the password with the OS credential store,
+  checks Google's SSH fingerprint, and retries failed scheduled runs while the till is running.
+- Register the inventory filename in Merchant Center. The optional store file stays a manual upload.
+  The Windows installer and a live Merchant Center upload still need verification.
+
+### 2026-12-04 — Website photos and sync requests (POS 2.1.46)
+- Website sync sends saved product photos to the shop and accepts sync requests from the website.
 
 ### 2026-12-04 — Bulk photo review tools (POS 2.1.45)
 - Shows the saved photo alongside the generated preview and supports local rotate, crop and reset before saving.

@@ -7,6 +7,7 @@
 const Scheduler = (() => {
 
   let _timer = null;
+  let nextGoogleAttempt = 0;
 
   /* ── Report builders ───────────────────────────────────────── */
 
@@ -229,24 +230,22 @@ const Scheduler = (() => {
       console.error('Scheduler: backup error:', e.message);
     }
 
-    /* ── Google Local Listings feed ──
-       Google asks for local inventory daily. Writing the file is all this
-       does — uploading it to Merchant Center is still a manual SFTP step. */
+    /* ── Google Local Listings feed ── */
     try {
-      if ((await Config.get('google_feed_enabled')) === 'true') {
-        const feedTime = (await Config.get('google_feed_time')) || '05:00';
-        const lastDone = (await Config.get('google_last_feed')) || '';
-        if (hhmm === feedTime && lastDone !== today) {
-          const res = await GoogleFeed.runNow();
-          if (res && res.ok) {
-            await Config.set('google_last_feed', today);
-            console.log(`✓ Scheduler: Google feed written — ${res.rows} products — ${res.inventoryPath}`);
-          } else {
-            // Deliberately not marked done: a fault should retry tomorrow,
-            // and the Settings page reports the same reason on demand.
-            console.error('Scheduler: Google feed failed:', res && res.error);
-          }
-        }
+      const google = await Config.getAll();
+      const upload = google.google_sftp_enabled === 'true';
+      const feedTime = google.google_feed_time || '05:00';
+      const lastUpload = GoogleFeed.syncStatus().lastSuccess;
+      const lastDone = upload
+        ? (lastUpload ? localDateStr(new Date(lastUpload)) : '')
+        : google.google_last_feed;
+      if (google.google_feed_enabled === 'true' && hhmm >= feedTime &&
+          lastDone !== today && Date.now() >= nextGoogleAttempt) {
+        nextGoogleAttempt = Date.now() + 15 * 60 * 1000;
+        const res = upload ? await GoogleFeed.syncNow() : await GoogleFeed.runNow();
+        const error = res.ok ? res.upload?.error : res.error;
+        if (res.ok && !upload) await Config.set('google_last_feed', today);
+        if (error) console.error('Scheduler: Google feed failed:', error);
       }
     } catch (e) {
       console.error('Scheduler: Google feed error:', e.message);

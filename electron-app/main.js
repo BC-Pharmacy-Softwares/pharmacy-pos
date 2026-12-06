@@ -505,6 +505,104 @@ function registerIpcHandlers() {
     }
   });
 
+  const googleSftpPath = path.join(app.getPath('userData'), 'google-sftp.enc');
+  let googleSftpBusy = false;
+  ipcMain.handle('google-sftp', async (event, action, value) => {
+    if (event.senderFrame !== mainWindow?.webContents.mainFrame) {
+      return { ok: false, error: 'Invalid Google SFTP request.' };
+    }
+    try {
+      const configured = fs.existsSync(googleSftpPath);
+      if (!configured && action === 'status') return { ok: true, configured: false };
+      if (!safeStorage.isEncryptionAvailable() || safeStorage.getSelectedStorageBackend?.() === 'basic_text') {
+        return { ok: false, error: 'The OS encrypted credential store is unavailable.' };
+      }
+      const saved = configured
+        ? JSON.parse(safeStorage.decryptString(fs.readFileSync(googleSftpPath)))
+        : null;
+      if (action === 'status') {
+        return { ok: true, configured, username: saved.username, fingerprint: saved.fingerprint };
+      }
+      if (action === 'save') {
+        if (googleSftpBusy) return { ok: false, error: 'Wait for the current Google SFTP request to finish.' };
+        const { username, fingerprint, password } = value || {};
+        if (typeof username !== 'string' || !/^mc-sftp-[a-z0-9-]{1,80}$/i.test(username)) {
+          return { ok: false, error: 'Enter the SFTP username from Merchant Center.' };
+        }
+        if (typeof fingerprint !== 'string' || !/^(?:SHA256:\s*)?[A-Za-z0-9+/]{43}=?$/.test(fingerprint)) {
+          return { ok: false, error: 'Paste the SHA256 fingerprint from Merchant Center.' };
+        }
+        const secret = password || (username === saved?.username ? saved.password : '');
+        if (typeof secret !== 'string' || !secret || secret.length > 1024) {
+          return { ok: false, error: 'Enter the SFTP password from Merchant Center.' };
+        }
+        const credentials = { username, fingerprint: fingerprint.replace(/^SHA256:\s*|=$/g, ''), password: secret };
+        fs.writeFileSync(googleSftpPath + '.tmp', safeStorage.encryptString(JSON.stringify(credentials)), { mode: 0o600 });
+        fs.renameSync(googleSftpPath + '.tmp', googleSftpPath);
+        return { ok: true };
+      }
+      if (action !== 'test' && action !== 'upload') return { ok: false, error: 'Unknown Google SFTP request.' };
+      if (!saved) return { ok: false, error: 'Save the Google SFTP connection first.' };
+      if (action === 'upload' && (typeof value !== 'string' || !value)) {
+        return { ok: false, error: 'Build the inventory feed before uploading.' };
+      }
+      if (googleSftpBusy) return { ok: false, error: 'A Google SFTP request is already running.' };
+      googleSftpBusy = true;
+      try {
+        const { Client } = require('ssh2');
+        const client = new Client();
+        return await new Promise(resolve => {
+          let finished = false;
+          const finish = error => {
+            if (finished) return;
+            finished = true;
+            clearTimeout(timeout);
+            client.end();
+            resolve(error ? { ok: false, error } : { ok: true });
+          };
+          const timeout = setTimeout(() => finish('Google SFTP timed out.'), 90000);
+          let hostMismatch = false;
+          client.on('error', error => {
+            finish(hostMismatch ? 'Google SFTP host fingerprint did not match.'
+              : error.level === 'client-authentication' ? 'Google rejected the SFTP username or password.'
+              : 'Could not connect to Google SFTP.');
+          });
+          client.on('close', () => finish('Google closed the SFTP connection.'));
+          client.once('ready', () => {
+            client.sftp((error, sftp) => {
+              if (error) return finish('Could not open the Google SFTP session.');
+              if (action === 'test') return finish();
+              sftp.writeFile('pos_inventory.txt', Buffer.from(value, 'base64'), error => {
+                finish(error ? 'Google SFTP could not write pos_inventory.txt.' : null);
+              });
+            });
+          });
+          try {
+            client.connect({
+              host: 'partnerupload.google.com',
+              port: 19321,
+              username: saved.username,
+              password: saved.password,
+              readyTimeout: 20000,
+              algorithms: { serverHostKey: ['rsa-sha2-512', 'rsa-sha2-256'] },
+              hostVerifier: key => {
+                const fingerprint = crypto.createHash('sha256').update(key).digest('base64').replace(/=$/, '');
+                hostMismatch = fingerprint !== saved.fingerprint;
+                return !hostMismatch;
+              },
+            });
+          } catch (_) {
+            finish('Could not start the Google SFTP connection.');
+          }
+        });
+      } finally {
+        googleSftpBusy = false;
+      }
+    } catch (_) {
+      return { ok: false, error: 'Google SFTP could not load or save its settings, or the SFTP library is unavailable.' };
+    }
+  });
+
   const heroKeyPath = path.join(app.getPath('userData'), 'heroshot-key.enc');
   let generatingHero = false;
   ipcMain.handle('heroshot', async (event, action, value) => {

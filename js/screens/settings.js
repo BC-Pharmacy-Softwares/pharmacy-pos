@@ -4907,6 +4907,13 @@ class SettingsScreen {
     try { picked = JSON.parse(c.google_feed_categories || '[]'); } catch (_) { picked = []; }
     const esc    = s => String(s ?? '').replace(/[&<>"]/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[ch]));
     const folder = c.google_feed_folder || '';
+    const sftp = await window.electronAPI?.googleSftp?.('status').catch(() => ({
+      error: 'Google SFTP status is unavailable.',
+    })) || { error: 'Google SFTP needs the updated desktop app.' };
+    const syncStatus = GoogleFeed.syncStatus();
+    const lastUpload = syncStatus.lastSuccess
+      ? new Date(syncStatus.lastSuccess).toLocaleString()
+      : 'None yet';
 
     content.innerHTML = `
       <div class="settings-section">
@@ -4920,7 +4927,7 @@ class SettingsScreen {
 
         <div style="background:#fff3cd;color:#664d03;border-radius:var(--radius);padding:10px 14px;
               font-size:13px;max-width:780px;line-height:1.6;margin-bottom:18px;">
-          <strong>Nothing is published until you tick a category below.</strong> Google's healthcare
+          <strong>Choose categories below or opt in individual products in Products.</strong> Google's healthcare
           rules for Canada are written around accredited online pharmacies and say nothing about a
           shop counter, so start with ordinary front-shop goods. Prescription items, anything
           behind the counter and anything flagged narcotic or controlled are
@@ -4942,7 +4949,8 @@ class SettingsScreen {
                  placeholder="e.g. 0001" style="max-width:260px;" />
           <div style="font-size:12px;color:var(--text-muted);margin-top:4px;max-width:700px;">
             Must match the store code on your Google Business Profile exactly &mdash;
-            <strong>it is case-sensitive</strong>. Your Business Profile has to be claimed and verified
+            <strong>it is case-sensitive</strong>. Find it under Business Profile settings &rarr; Advanced settings &rarr; Store code.
+            Your Business Profile has to be claimed and verified
             first, and Google can take up to 24 hours to pass a new or changed code to Merchant Center.
           </div>
         </div>
@@ -4997,27 +5005,42 @@ class SettingsScreen {
 
         <div id="gf-status" style="font-size:13px;min-height:18px;margin-bottom:8px;"></div>
         <div style="display:flex;gap:8px;flex-wrap:wrap;">
-          <button class="btn btn-primary" id="gf-save">Save</button>
           <button class="btn btn-outline" id="gf-run">Build the feed now</button>
         </div>
         <div id="gf-result" style="font-size:13px;margin-top:12px;max-width:780px;"></div>
 
-        <div style="margin-top:24px;border:1px solid var(--border);border-radius:var(--radius);
-              padding:12px 14px;max-width:780px;">
-          <div style="font-weight:700;font-size:14px;">How the file reaches Google</div>
-          <div style="font-size:13px;color:var(--text-muted);margin-top:6px;line-height:1.7;">
-            The POS writes the files; <strong>it does not upload them yet</strong>. In Merchant Center go to
-            <strong>Data sources &rarr; Point of sale sources</strong>, use <strong>Add inventory</strong>
-            (and <strong>Add store data</strong> the first time), and send the files with the SFTP details on
-            the <strong>SFTP and Google Cloud Storage</strong> tab. The names stay the same every run, so an
-            upload always replaces the previous one.
-            <br/><br/>
-            <strong>One thing to settle before relying on this:</strong> Google documents the Point of sale
-            route for POS <em>vendors</em> acting for their retailers, and does not say whether a single shop
-            may send its own. The buttons are in your account, so ask Merchant Center support to confirm
-            before this becomes part of the routine. Google also asks for at least 50 identifiable products
-            in the store.
+        <div style="margin-top:24px;max-width:780px;">
+          <h4>Google SFTP upload</h4>
+          <p>In Merchant Center, register <code>pos_inventory.txt</code> under Point of sale
+            sources &rarr; Add inventory. Copy the credentials from SFTP and Google Cloud Storage.
+            The POS connects to <code>partnerupload.google.com:19321</code>.</p>
+          <div class="form-group">
+            <label for="gf-sftp-user">SFTP username</label>
+            <input id="gf-sftp-user" type="text" autocomplete="off" value="${esc(sftp.username || '')}" />
           </div>
+          <div class="form-group">
+            <label for="gf-sftp-password">SFTP password</label>
+            <input id="gf-sftp-password" type="password" autocomplete="new-password"
+                   placeholder="${sftp.configured ? 'Leave blank to keep saved password' : 'Enter SFTP password'}" />
+          </div>
+          <div class="form-group">
+            <label for="gf-sftp-fingerprint">Server fingerprint (SHA256)</label>
+            <input id="gf-sftp-fingerprint" type="text" autocomplete="off" value="${esc(sftp.fingerprint || '')}" />
+          </div>
+          <label>
+            <input type="checkbox" id="gf-sftp-enabled" ${c.google_sftp_enabled === 'true' ? 'checked' : ''} />
+            Upload inventory after each daily feed build
+          </label>
+          <p>Save settings before testing or syncing. If you register a store data source,
+            upload <code>pos_store.txt</code> when you set it up or change store details.</p>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <button class="btn btn-primary" id="gf-save">Save settings</button>
+            <button class="btn btn-outline" id="gf-test">Test saved connection</button>
+            <button class="btn btn-outline" id="gf-sync">Sync inventory now</button>
+          </div>
+          <p id="gf-sftp-status" role="status"></p>
+          <div id="gf-last-upload">Last successful upload: ${esc(lastUpload)}</div>
+          ${syncStatus.error ? `<div id="gf-sync-error">Last sync failed: ${esc(syncStatus.error)}</div>` : ''}
         </div>
       </div>`;
 
@@ -5025,22 +5048,86 @@ class SettingsScreen {
     const resultEl = content.querySelector('#gf-result');
     const chosen   = () => Array.from(content.querySelectorAll('.gf-cat:checked')).map(el => el.value);
 
-    content.querySelector('#gf-save').addEventListener('click', async () => {
-      statusEl.innerHTML = 'Saving…';
-      // One write, not six — concurrent Config.set calls race (gotcha 4).
-      await Config.setMany({
-        google_merchant_id:      content.querySelector('#gf-merchant').value.trim(),
-        google_store_code:       content.querySelector('#gf-store').value.trim(),
-        google_feed_categories:  JSON.stringify(chosen()),
-        google_feed_enabled:     content.querySelector('#gf-enabled').checked ? 'true' : 'false',
-        google_feed_time:        content.querySelector('#gf-time').value || '05:00',
+    const sftpStatus = content.querySelector('#gf-sftp-status');
+    sftpStatus.textContent = sftp.error || '';
+    const sftpUser = content.querySelector('#gf-sftp-user');
+    const sftpPassword = content.querySelector('#gf-sftp-password');
+    const sftpFingerprint = content.querySelector('#gf-sftp-fingerprint');
+    const save = content.querySelector('#gf-save');
+    const test = content.querySelector('#gf-test');
+    const sync = content.querySelector('#gf-sync');
+    const run = content.querySelector('#gf-run');
+    const buttons = [save, test, sync, run];
+    let savedConnection = sftp.configured;
+    let savedUser = sftpUser.value;
+    let savedFingerprint = sftpFingerprint.value;
+    const connectionChanged = () => sftpPassword.value ||
+      sftpUser.value.trim() !== savedUser || sftpFingerprint.value.trim() !== savedFingerprint;
+
+    function withGoogleStatus(button, status, working, action) {
+      button.addEventListener('click', async () => {
+        buttons.forEach(el => { el.disabled = true; });
+        status.textContent = working;
+        try {
+          status.textContent = await action();
+        } catch (e) {
+          status.textContent = e.message;
+        } finally {
+          buttons.forEach(el => { el.disabled = false; });
+        }
       });
-      const n = chosen().length;
-      statusEl.innerHTML = `<span style="color:var(--success);">&#10003; Saved &mdash; ` +
-        (n ? `${n} categor${n === 1 ? 'y is' : 'ies are'} published.` : 'nothing is published yet.') + '</span>';
+    }
+
+    withGoogleStatus(save, statusEl, 'Saving…', async () => {
+      const rebuildDaily = content.querySelector('#gf-enabled').checked;
+      const uploadDaily = content.querySelector('#gf-sftp-enabled').checked;
+      if (uploadDaily && !rebuildDaily) throw new Error('Enable daily feed rebuilding to schedule daily uploads.');
+      if (connectionChanged()) {
+        const value = {
+          username: sftpUser.value.trim(),
+          fingerprint: sftpFingerprint.value.trim(),
+          password: sftpPassword.value,
+        };
+        const result = await window.electronAPI?.googleSftp?.('save', value);
+        if (!result?.ok) throw new Error(result?.error || 'Google SFTP needs the updated desktop app.');
+        savedConnection = true;
+        savedUser = value.username;
+        savedFingerprint = value.fingerprint;
+        sftpPassword.value = '';
+        sftpPassword.placeholder = 'Leave blank to keep saved password';
+        sftpStatus.textContent = 'SFTP connection saved.';
+      }
+      if (uploadDaily && !savedConnection) throw new Error('Enter the Google SFTP connection details before enabling uploads.');
+      await Config.setMany({
+        google_merchant_id:     content.querySelector('#gf-merchant').value.trim(),
+        google_store_code:      content.querySelector('#gf-store').value.trim(),
+        google_feed_categories: JSON.stringify(chosen()),
+        google_feed_enabled:    String(rebuildDaily),
+        google_feed_time:       content.querySelector('#gf-time').value || '05:00',
+        google_sftp_enabled:    String(uploadDaily),
+      });
+      return 'Google Local Listings settings saved.';
     });
 
-    content.querySelector('#gf-run').addEventListener('click', async () => {
+    withGoogleStatus(test, sftpStatus, 'Testing SFTP connection…', async () => {
+      if (connectionChanged() || !savedConnection) throw new Error('Save the SFTP connection first.');
+      const result = await window.electronAPI.googleSftp('test');
+      if (!result.ok) throw new Error(result.error);
+      return 'Connected to Google SFTP.';
+    });
+
+    withGoogleStatus(sync, sftpStatus, 'Building and uploading inventory…', async () => {
+      if (connectionChanged() || !savedConnection) throw new Error('Save the SFTP connection first.');
+      const result = await GoogleFeed.syncNow();
+      const error = result.ok ? result.upload.error : result.error;
+      content.querySelector('#gf-sync-error')?.remove();
+      if (error) throw new Error(error);
+      content.querySelector('#gf-last-upload').textContent = 'Last successful upload: ' + new Date().toLocaleString();
+      return `Uploaded ${result.rows} inventory rows. Check the source in Merchant Center for processing results.`;
+    });
+
+    run.addEventListener('click', async () => {
+      buttons.forEach(el => { el.disabled = true; });
       resultEl.innerHTML = 'Building…';
       let res;
       try {
@@ -5051,6 +5138,8 @@ class SettingsScreen {
         });
       } catch (e) {
         res = { ok: false, error: e.message };
+      } finally {
+        buttons.forEach(el => { el.disabled = false; });
       }
       if (!res.ok) {
         const left = res.skipped ? Object.entries(res.skipped)

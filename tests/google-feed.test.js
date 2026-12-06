@@ -260,7 +260,7 @@ ok('and says nothing at all until the pharmacy starts setting it up',
 ok('"Settings → Google Local Listings" becomes a link (gotcha 11)',
   healthSrc.includes("['Settings → Google Local Listings',"));
 ok('the scheduler can write the feed daily', /GoogleFeed\.runNow\(\)/.test(schedSrc));
-ok('a failed run is not marked done, so it retries tomorrow',
+ok('a failed run stays due for a retry',
   /Google feed failed/.test(schedSrc) &&
   slice(schedSrc, 'Google Local Listings feed', 'Daily report', 'feed block')
     .indexOf("Config.set('google_last_feed'") <
@@ -276,5 +276,63 @@ ok('the feed never reads regular_unit_price', !feedCode.includes('regular_unit_p
 ok('the feed asks DB.effectivePrice for every price', feedCode.includes('DB.effectivePrice('));
 check('and only once', (feedCode.match(/DB\.effectivePrice\(/g) || []).length, 1);
 
-console.log(`\n${passed} passed, ${failed} failed\n`);
-process.exit(failed ? 1 : 0);
+async function checkSyncFlow() {
+  const settings = {
+    google_merchant_id: '112339909',
+    google_store_code: '000123456789012345678901',
+    google_feed_folder: 'test-folder',
+    google_feed_categories: '["Skin"]',
+  };
+  FAKE_DB = {
+    queryCatalogProducts: () => ({ rows: [base({ category: 'Skin' })], pages: 1 }),
+  };
+  const writes = [];
+  const uploads = [];
+  const storage = new Map();
+  let writeError = false;
+  let uploadError = false;
+  const app = new Function('DB', 'WebcatParser', 'Config', 'window', 'localStorage',
+    feedSrc + '; return GoogleFeed;')(
+    { ...DB, getGoogleSelectedProducts: () => [] }, WebcatParser, { getAll: async () => settings },
+    { electronAPI: {
+      savePdfFile: async file => {
+        writes.push(file);
+        return writeError ? { ok: false, error: 'Folder unavailable' } : { ok: true, path: file.filename };
+      },
+      googleSftp: async (action, data) => {
+        uploads.push({ action, data });
+        return uploadError ? { ok: false, error: 'Network unavailable' } : { ok: true };
+      },
+    }},
+    { getItem: key => storage.get(key), setItem: (key, value) => storage.set(key, value) },
+  );
+
+  check('ordinary export still writes both files without uploading', (await app.runNow()).ok, true);
+  check('ordinary export never opens SFTP', uploads.length, 0);
+  writeError = true;
+  check('a failed inventory write stops the sync', (await app.syncNow()).ok, false);
+  check('a failed write never opens SFTP', uploads.length, 0);
+  writeError = false;
+  uploadError = true;
+  check('a failed upload keeps the feed export available', (await app.syncNow()).ok, true);
+  check('a failed first upload does not mark a success', app.syncStatus().lastSuccess, undefined);
+  check('a failed upload records the error', app.syncStatus().error, 'Network unavailable');
+  uploadError = false;
+  const sync = await app.syncNow();
+  check('a retry can upload the inventory', sync.upload.ok, true);
+  check('only the exact generated inventory bytes are uploaded', uploads.at(-1), {
+    action: 'upload', data: writes.findLast(file => file.filename === 'pos_inventory.txt').base64,
+  });
+  ok('store code keeps every digit and leading zero',
+    Buffer.from(uploads.at(-1).data, 'base64').toString('utf8').includes(settings.google_store_code));
+  ok('successful retry records an upload time', app.syncStatus().lastSuccess > 0);
+  check('successful retry clears the previous error', app.syncStatus().error, '');
+}
+
+checkSyncFlow().then(() => {
+  console.log(`\n${passed} passed, ${failed} failed\n`);
+  process.exitCode = failed ? 1 : 0;
+}).catch(error => {
+  console.error(error);
+  process.exitCode = 1;
+});

@@ -1,6 +1,6 @@
 {
   "name": "pharmacy-pos",
-  "version": "2.1.46",
+  "version": "2.1.47",
   "description": "Pharmacy POS",
   "main": "main.js",
   "author": "Pharmacy POS",
@@ -13,7 +13,8 @@
     "mssql": "^10.0.4",
     "nodemailer": "^8.0.7",
     "qrcode": "^1.5.4",
-    "selfsigned": "^3.0.1"
+    "selfsigned": "^3.0.1",
+    "ssh2": "1.17.0"
   },
   "devDependencies": {
     "electron": "^29.0.0",

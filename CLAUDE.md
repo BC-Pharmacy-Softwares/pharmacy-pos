@@ -48,7 +48,7 @@ is a Mac (this repo). **Claude cannot run the app** — the user tests on Window
 - **Must stay in sync with** `electron-app/package.json` `"version"` (that names the installer `.exe`).
 - Shown in-app on the **login screen** and **Settings top-right**.
 - Scheme: `MAJOR.MINOR.PATCH`. Most builds = PATCH bump.
-- **Current version: 2.1.46**
+- **Current version: 2.1.47**
 - When making a build, bump both files and note it in the Work Log below.
 
 ---
@@ -419,6 +419,11 @@ pharmacy-pos/
 ---
 
 ## Work Log (newest first — append new entries here)
+
+### 2026-12-05 — Daily Google SFTP inventory sync (POS 2.1.47)
+- Configure and test Google SFTP in Google Local Listings. The POS can upload inventory on demand
+  or after the daily feed build, with retry and last-upload status.
+- The packaged build includes the new Electron IPC and SFTP library.
 
 ### 2026-12-04 — Website shop photos + website-started sync (POS 2.1.46)
 **Two specs from the website side, shipped together.** The website endpoints were already

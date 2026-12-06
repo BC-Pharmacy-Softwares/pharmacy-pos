@@ -241,8 +241,9 @@ const GoogleFeed = (() => {
       return { ok: false, error: 'Nothing qualified for the feed — no opted-in product has a barcode, a price and a stock figure.', skipped: built.skipped, considered: built.considered };
     }
 
+    const inventory = _b64(toDelimited(INVENTORY_COLUMNS, built.rows));
     const inv = await window.electronAPI.savePdfFile({
-      base64:     _b64(toDelimited(INVENTORY_COLUMNS, built.rows)),
+      base64:     inventory,
       filename:   INVENTORY_FILE,
       folderPath: folder,
     });
@@ -259,8 +260,12 @@ const GoogleFeed = (() => {
       folderPath: folder,
     });
 
+    const upload = opts.upload
+      ? await window.electronAPI.googleSftp('upload', inventory)
+      : null;
     return {
       ok: true,
+      upload,
       inventoryPath: inv.path,
       storePath:     store && store.ok ? store.path : null,
       storeError:    store && store.ok ? null : ((store && store.error) || 'not written'),
@@ -270,9 +275,36 @@ const GoogleFeed = (() => {
     };
   }
 
+  const SYNC_STATUS_KEY = 'pos_google_sync_status';
+  function syncStatus() {
+    try { return JSON.parse(localStorage.getItem(SYNC_STATUS_KEY)) || {}; }
+    catch (_) { return {}; }
+  }
+
+  let syncing = false;
+  async function syncNow() {
+    if (syncing) return { ok: false, error: 'Google inventory sync is already running.' };
+    syncing = true;
+    try {
+      let result;
+      try {
+        if (!window.electronAPI?.googleSftp) throw new Error('Google SFTP needs the updated desktop app.');
+        result = await runNow({ upload: true });
+      } catch (e) {
+        result = { ok: false, error: e.message };
+      }
+      const error = result.ok ? (result.upload.ok ? '' : result.upload.error) : result.error;
+      const lastSuccess = error ? syncStatus().lastSuccess : Date.now();
+      localStorage.setItem(SYNC_STATUS_KEY, JSON.stringify({ error, lastSuccess }));
+      return result;
+    } finally {
+      syncing = false;
+    }
+  }
+
   return {
     INVENTORY_COLUMNS, STORE_COLUMNS, INVENTORY_FILE, STORE_FILE,
     localTimestamp, availabilityFor, productId, gtinFor, excludedReason,
-    feedRow, buildInventory, buildStore, toDelimited, runNow,
+    feedRow, buildInventory, buildStore, toDelimited, runNow, syncNow, syncStatus,
   };
 })();
