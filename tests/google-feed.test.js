@@ -488,6 +488,13 @@ ok('the result names both files, so half a sync cannot read as a whole one',
   /rows to pos_products\.txt and \$\{result\.rows\} to pos_inventory\.txt/.test(setSrc));
 ok('an empty product feed says so rather than printing a tick',
   /Product feed: nothing/.test(setSrc));
+/* buildProducts returns rows as an ARRAY. Printing it straight into the
+   result line gave the owner a screen full of "[object Object]" where the
+   count should have been (2.1.54). Nothing may interpolate .rows itself. */
+ok('the product count is the length, never the array',
+  /\$\{p\.rows\.length\} product/.test(setSrc) &&
+  !/\$\{p\.rows\} /.test(setSrc) &&
+  !/\$\{(res|result)\.products\.rows\}/.test(setSrc));
 
 console.log('\n11. the one builder, not two');
 ok('only google-feed.js builds a feed row (naming it in help text is not building one)',

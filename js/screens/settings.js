@@ -5339,7 +5339,7 @@ class SettingsScreen {
           : '') + `.</div>`;
       const left = Object.entries(p.skipped || {}).map(([why, n]) => `${n} ${esc(why)}`).join(' &middot; ');
       return `<div style="margin-top:8px;"><span style="color:var(--success);">&#10003; ` +
-        `${p.rows} product${p.rows === 1 ? '' : 's'} in the product feed</span>` +
+        `${p.rows.length} product${p.rows.length === 1 ? '' : 's'} in the product feed</span>` +
         ` of ${p.considered} looked at.` +
         `<div style="color:var(--text-muted);">${esc(p.path || '')}</div>` +
         (left ? `<div style="color:var(--text-muted);">Left out: ${left}</div>` : '') +

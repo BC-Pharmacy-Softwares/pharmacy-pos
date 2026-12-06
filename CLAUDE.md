@@ -48,7 +48,7 @@ is a Mac (this repo). **Claude cannot run the app** — the user tests on Window
 - **Must stay in sync with** `electron-app/package.json` `"version"` (that names the installer `.exe`).
 - Shown in-app on the **login screen** and **Settings top-right**.
 - Scheme: `MAJOR.MINOR.PATCH`. Most builds = PATCH bump.
-- **Current version: 2.1.53**
+- **Current version: 2.1.54**
 - When making a build, bump both files and note it in the Work Log below.
 
 ---
@@ -441,6 +441,22 @@ pharmacy-pos/
 ---
 
 ## Work Log (newest first — append new entries here)
+
+### 2026-12-06 — The product count printed the array (POS 2.1.54)
+**Reported with a screenshot of the result line reading
+"✓ [object Object],[object Object],… products in the product feed of 41 looked at".**
+One-line display fault; the files themselves were correct. No `main.js`/`preload.js` change, but
+**rebuild** so `resources/app/` keeps up.
+
+- `buildProducts` returns `rows` as an **array**, and the result line interpolated `${p.rows}`
+  instead of `${p.rows.length}` — so forty-one objects were stringified across six lines of the
+  settings page. The sync line above it had it right (`p.rows.length`), which is how the two came
+  to disagree. A test now fails if `${p.rows}` is interpolated anywhere.
+- **Nothing was wrong with the feed.** The same run wrote 41 rows to `pos_inventory.txt` in the
+  local inventory format and 41 to `pos_products.txt`, and reported 41 with no brand — all of
+  which is true and useful.
+- **Tests — `tests/google-feed.test.js` 229.** All 17 suites green.
+- `?v=`: `version.js`(83), `settings.js`(106).
 
 ### 2026-12-06 — 42 products went to Google with "{hash16}" in the URL (POS 2.1.53)
 **The owner downloaded the file Merchant Center had actually received and sent it.** It is the
