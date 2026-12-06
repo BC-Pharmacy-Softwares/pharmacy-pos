@@ -5054,16 +5054,23 @@ class SettingsScreen {
         <div class="form-group">
           <label for="gf-image">Product photo address (product feed)</label>
           <input type="text" id="gf-image" value="${esc(c.google_product_image || '')}"
-                 placeholder="https://www.example.com/photo/{source}/{pid}.jpg" style="max-width:520px;" />
+                 placeholder="https://host/product-images/pos/{source}-{pid}-{hash16}.jpg" style="max-width:520px;" />
           <div style="font-size:12px;color:var(--text-muted);margin-top:4px;max-width:700px;">
             Fill this in to write <code>pos_products.txt</code> as well &mdash; the
             <strong>product feed</strong> Google needs before any local stock figure means
             anything. Google will not take a product without a picture, so this is the web address
-            of each product's photo. Use <code>{source}</code> (catalog or custom),
-            <code>{pid}</code> (the POS row number &mdash; the same pair the website shop is sent
-            photos under), <code>{id}</code> (the feed id, e.g. MK-002845), <code>{gtin}</code> or
-            <code>{sku}</code>. Products with no photo in the POS are left out and counted.
-            Leave blank and no product feed is written.
+            of each product's photo. Substituted:
+            <code>{source}</code> (catalog or custom) and <code>{pid}</code> (the POS row number)
+            &mdash; the pair the website shop is sent photos under;
+            <code>{hash16}</code> and <code>{hash}</code> (the first 16 characters of the photo's
+            hash, and all 64 &mdash; many sites put it in the file name so a changed photo gets a
+            new address); and <code>{id}</code> (the feed id, e.g. MK-002845),
+            <code>{gtin}</code>, <code>{sku}</code>.
+            <strong>Build the feed, then paste one address from
+            <code>pos_products.txt</code> into a browser before you register anything</strong>
+            &mdash; if the picture does not load, Google will reject every row.
+            Products with no photo in the POS are left out and counted. Leave blank and no
+            product feed is written.
           </div>
         </div>
 

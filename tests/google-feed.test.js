@@ -284,8 +284,8 @@ console.log('\n12. the product feed (the PRIMARY source, 2.1.48)');
 check('product columns, in order', GF.PRODUCT_COLUMNS,
   ['id', 'title', 'description', 'image_link', 'availability', 'price', 'brand', 'gtin', 'condition']);
 check('the product file has its own name', GF.PRODUCT_FILE, 'pos_products.txt');
-const PCTX = { imageTemplate: 'https://shop.example.com/p/{source}/{pid}.jpg', currency: 'CAD',
-  photoKeys: new Set(['catalog:7', 'custom:3']) };
+const PCTX = { imageTemplate: 'https://shop.example.com/p/{source}-{pid}-{hash16}.jpg', currency: 'CAD',
+  photoHashes: new Map([['catalog:7', 'de652c622c235822aaaabbbbccccdddd'], ['custom:3', '0123456789abcdef0000']]) };
 const pbase = extra => base(Object.assign({ product_id: 7, description: 'Vitamin D 1000 IU' }, extra));
 
 const prow = GF.productRow(pbase(), PCTX).row;
@@ -295,7 +295,7 @@ ok('a good product yields a product row', !!prow);
 check('the id is the SAME id the inventory row uses', prow.id, GF.feedRow(pbase(), CTX).row.id);
 check('the gtin is the same too', prow.gtin, GF.feedRow(pbase(), CTX).row.gtin);
 check('the photo address is built from the template',
-  prow.image_link, 'https://shop.example.com/p/catalog/7.jpg');
+  prow.image_link, 'https://shop.example.com/p/catalog-7-de652c622c235822.jpg');
 check('the price is the till price, never a cost', prow.price, '12.99 CAD');
 check("McKesson's cost alone is still not a price",
   GF.productRow(pbase({ suggested_retail: null, regular_unit_price: 7 }), PCTX).skip, 'no retail price');
@@ -313,7 +313,7 @@ check('a narcotic is refused here too',
   GF.productRow(pbase({ narcotic_indicator: 'N' }), PCTX).skip, 'narcotic or controlled');
 check('a custom product is keyed on its own row id',
   GF.productRow(base({ custom_product_id: 3, mckesson_item_no: null, description: 'Soap', sku: 'SOAP1' }),
-    PCTX).row.image_link, 'https://shop.example.com/p/custom/3.jpg');
+    PCTX).row.image_link, 'https://shop.example.com/p/custom-3-0123456789abcdef.jpg');
 
 console.log('\n   the URL template refuses to guess');
 check('a blank template yields nothing', GF.fillTemplate('', { id: 'MK-1' }), '');
@@ -328,25 +328,33 @@ check('every placeholder is filled',
   GF.fillTemplate('https://x.test/{source}/{pid}/{id}/{gtin}/{sku}',
     { source: 'catalog', pid: '7', id: 'MK-1', gtin: '009', sku: 'S1' }),
   'https://x.test/catalog/7/MK-1/009/S1');
+/* A host that names a photo with its hash, so a changed picture gets a new
+   address, cannot be addressed without the hash. */
+check('the hash and its first 16 characters are available',
+  GF.fillTemplate('https://x.test/{hash16}-{hash}.jpg',
+    { hash: 'abcdef0123456789aaaa', hash16: 'abcdef0123456789' }),
+  'https://x.test/abcdef0123456789-abcdef0123456789aaaa.jpg');
+check('the real shape of a Supabase-style photo URL comes out right',
+  GF.productRow(pbase(), PCTX).row.image_link.endsWith('catalog-7-de652c622c235822.jpg'), true);
 
 console.log('\n   the link column appears only when every row has one');
 FAKE_DB = { queryCatalogProducts: () => ({ rows: [pbase({ category: 'Skin' })], pages: 1 }) };
 const withLink = GF.buildProducts({ categories: ['Skin'], imageTemplate: PCTX.imageTemplate,
-  linkTemplate: 'https://shop.example.com/product/{id}', photoKeys: PCTX.photoKeys });
+  linkTemplate: 'https://shop.example.com/product/{id}', photoHashes: PCTX.photoHashes });
 ok('link is a column when it is set', withLink.columns.includes('link'));
 check('and it is the last column', withLink.columns.at(-1), 'link');
 check('the row carries it', withLink.rows[0].link, 'https://shop.example.com/product/MK-123456');
 const noLink = GF.buildProducts({ categories: ['Skin'], imageTemplate: PCTX.imageTemplate,
-  photoKeys: PCTX.photoKeys });
+  photoHashes: PCTX.photoHashes });
 ok('and never a column when it is not', !noLink.columns.includes('link'));
 check('no photo address means no product feed at all, with a reason',
   GF.buildProducts({ categories: ['Skin'] }).error,
   'No photo address is set, and Google will not take a product without a picture.');
 check('nothing is published that nobody ticked',
-  GF.buildProducts({ categories: [], imageTemplate: PCTX.imageTemplate, photoKeys: PCTX.photoKeys }).rows.length, 0);
+  GF.buildProducts({ categories: [], imageTemplate: PCTX.imageTemplate, photoHashes: PCTX.photoHashes }).rows.length, 0);
 FAKE_DB = { queryCatalogProducts: () => ({ rows: [pbase({ category: 'Skin', brand: '' })], pages: 1 }) };
 check('a missing brand is counted, not a reason to drop the product',
-  GF.buildProducts({ categories: ['Skin'], imageTemplate: PCTX.imageTemplate, photoKeys: PCTX.photoKeys }).noBrand, 1);
+  GF.buildProducts({ categories: ['Skin'], imageTemplate: PCTX.imageTemplate, photoHashes: PCTX.photoHashes }).noBrand, 1);
 
 console.log('\n13. the rejection is on the screen, not only in Merchant Center');
 ok('the page names the error Google actually returns',
@@ -374,10 +382,14 @@ ok('the SFTP handler takes a named file and allows only the two it writes',
   /uploadName !== 'pos_inventory\.txt' && uploadName !== 'pos_products\.txt'/.test(mainSrc));
 ok('and writes that name, not a hard-coded one',
   /sftp\.writeFile\(uploadName,/.test(mainSrc));
-ok('photos are looked up in one query, not one per product (gotcha 21)',
-  /function productPhotoKeys\(\)/.test(dbSrc) &&
-  (dbSrc.match(/SELECT source, product_id FROM product_photos/g) || []).length === 1);
-ok('productPhotoKeys is exported', /productPhotoKeys,/.test(dbSrc));
+ok('photos are listed in one query, not one per product (gotcha 21)',
+  /function productPhotoHashes\(\)/.test(dbSrc) &&
+  (dbSrc.match(/SELECT source, product_id FROM product_photos/g) || []).length === 2);
+ok('productPhotoHashes is exported', /productPhotoHashes,/.test(dbSrc));
+ok('and it hashes through the one digest, so a URL cannot name another photo (gotcha 22a)',
+  /await productPhotoHash\(row\.source, row\.product_id\)/.test(dbSrc));
+ok('the feed asks for the hashes, not just which products have a photo',
+  /photoHashes: await DB\.productPhotoHashes\(\)/.test(feedCode));
 
 console.log('\n15. the two routes write different column sets (2.1.50)');
 /* Local inventory data specification (answer/3061342): id, store_code and
@@ -492,7 +504,7 @@ async function checkSyncFlow() {
   const app = new Function('DB', 'WebcatParser', 'Config', 'window', 'localStorage',
     feedSrc + '; return GoogleFeed;')(
     { ...DB, getGoogleSelectedProducts: () => [],
-      productPhotoKeys: () => new Set(['catalog:7']) },
+      productPhotoHashes: async () => new Map([['catalog:7', 'de652c622c235822aaaabbbbccccdddd']]) },
     WebcatParser, { getAll: async () => settings },
     { electronAPI: {
       savePdfFile: async file => {

@@ -1832,6 +1832,21 @@ const DB = (() => {
       .map(row => `${row.source}:${row.product_id}`));
   }
 
+  /* Every photo's hash, keyed 'source:id', in ONE pass. A website that stores
+     a photo under a name containing its hash — which is how a static host
+     makes a changed photo a new URL — cannot be addressed without it, so the
+     Google product feed needs the hash as well as the fact a photo exists.
+     Same digest as productPhotoHash: one rule, so a URL built here can never
+     name a different photo from the one the shop was sent (gotcha 22a). */
+  async function productPhotoHashes() {
+    const out = new Map();
+    for (const row of all('SELECT source, product_id FROM product_photos')) {
+      const hash = await productPhotoHash(row.source, row.product_id);
+      if (hash) out.set(`${row.source}:${row.product_id}`, hash);
+    }
+    return out;
+  }
+
   function getProductPhoto(source, id) {
     return get('SELECT jpeg FROM product_photos WHERE source=? AND product_id=?', [source, id])?.jpeg ?? null;
   }
@@ -2217,7 +2232,7 @@ const DB = (() => {
     queryCatalogProducts, queryCustomProducts, getProductFacets, splitTags, normTags: _normTags,
     getCategoryCounts, renameCategory,
     exportDb, updateCatalogProduct, adjustStock, getHandheldProduct, recordHandheldCount, getLowStockProducts, searchProducts,
-    setGoogleProduct, getGoogleSelectedProducts, canSyncShopProduct, setShopProduct, getShopProducts, productPhotoHash, productPhotoKeys, rememberShopListings, recordWebOrder,
+    setGoogleProduct, getGoogleSelectedProducts, canSyncShopProduct, setShopProduct, getShopProducts, productPhotoHash, productPhotoKeys, productPhotoHashes, rememberShopListings, recordWebOrder,
     getHandheldProductPage, getProductPhoto, saveHandheldProductPage, recordHandheldReceipt,
     queueHandheldShelfTags, getHandheldShelfTags, clearHandheldShelfTags,
     upsertProducts, upsertProductsSelective, getProductCount, getLastSyncTime,

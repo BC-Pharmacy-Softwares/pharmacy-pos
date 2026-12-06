@@ -176,7 +176,7 @@ const GoogleFeed = (() => {
   function fillTemplate(tpl, info) {
     const t = String(tpl || '').trim();
     if (!t) return '';
-    const out = t.replace(/\{(id|gtin|sku|source|pid)\}/g,
+    const out = t.replace(/\{(id|gtin|sku|source|pid|hash|hash16)\}/g,
       (_, k) => encodeURIComponent(String(info[k] ?? '').trim()));
     if (/\{[a-z_]+\}/i.test(out)) return '';
     if (!/^https:\/\/[^\s"']+$/i.test(out)) return '';
@@ -316,10 +316,14 @@ const GoogleFeed = (() => {
     const info = { id, gtin, source: key.source, pid: key.pid,
       sku: p.sku || p.mckesson_item_no || '' };
 
-    // "If you have no image of the item, you cannot submit the item."
-    if (ctx.photoKeys && !ctx.photoKeys.has(`${key.source}:${key.pid}`)) {
-      return { skip: 'no photo in the POS' };
-    }
+    /* "If you have no image of the item, you cannot submit the item." The
+       hash is here because a host that stores a photo under a name containing
+       it — the usual way a changed picture becomes a new URL — cannot be
+       addressed without it. */
+    const photoHash = ctx.photoHashes ? ctx.photoHashes.get(`${key.source}:${key.pid}`) : undefined;
+    if (ctx.photoHashes && !photoHash) return { skip: 'no photo in the POS' };
+    info.hash = photoHash || '';
+    info.hash16 = (photoHash || '').slice(0, 16);
     const image = fillTemplate(ctx.imageTemplate, info);
     if (!image) return { skip: 'no photo address' };
 
@@ -355,7 +359,7 @@ const GoogleFeed = (() => {
       imageTemplate: opts.imageTemplate || '',
       linkTemplate:  opts.linkTemplate  || '',
       currency:      opts.currency || 'CAD',
-      photoKeys:     opts.photoKeys,
+      photoHashes:   opts.photoHashes,
     };
     const out = { columns: PRODUCT_COLUMNS.slice(), rows: [], considered: 0, skipped: {}, noBrand: 0 };
     if (!ctx.imageTemplate) {
@@ -455,7 +459,7 @@ const GoogleFeed = (() => {
     let products = null;
     if (imageTpl) {
       products = buildProducts({ categories, selected, imageTemplate: imageTpl,
-        linkTemplate: linkTpl, photoKeys: DB.productPhotoKeys() });
+        linkTemplate: linkTpl, photoHashes: await DB.productPhotoHashes() });
       if (!products.error && products.rows.length) {
         const file = await window.electronAPI.savePdfFile({
           base64:     _b64(toDelimited(products.columns, products.rows)),

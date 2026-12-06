@@ -820,8 +820,12 @@ description and a photograph** for everything sold in a store — a brand and a 
 product, a price, and a landing page **only** if you want "product page with in-store
 availability". The POS has all of that except the **web address of each photo**, which is why
 there is a **Product photo address** box on the settings page: fill in the pattern your website
-serves photos at (`{source}`, `{pid}`, `{id}`, `{gtin}`, `{sku}` are substituted), and
-`pos_products.txt` is written alongside the inventory file. A product with **no photo in the POS
+serves photos at, and `pos_products.txt` is written alongside the inventory file. Substituted:
+`{source}` and `{pid}` (the pair the website shop is sent photos under), `{hash16}` and `{hash}`
+(the first 16 characters of the photo's hash, and all 64 — many hosts put it in the file name so
+a changed photo gets a new address), `{id}`, `{gtin}` and `{sku}`. **Build the feed and paste one
+address from `pos_products.txt` into a browser before registering anything** — if the picture
+does not load, Google rejects every row. A product with **no photo in the POS
 is left out and counted** — Google will not take a product without a picture.
 
 Both files use the **same id** for a product, which is what lets Google join them. Uploads go
@@ -1133,4 +1137,4 @@ Copy it from the old account to the new one.
 
 ---
 
-*Pharmacy POS — User & Setup Guide · v2.1.51*
+*Pharmacy POS — User & Setup Guide · v2.1.52*
