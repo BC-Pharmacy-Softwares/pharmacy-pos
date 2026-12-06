@@ -110,6 +110,7 @@ const SETTINGS_SEARCH = [
   { t: 'Google has accepted the feed',      tab: 'google', sel: '#gf-authorized',    k: 'google invalid target customer no permission upload data provider authorised rejected' },
   { t: 'Google product photo address',      tab: 'google', sel: '#gf-image',         k: 'google product feed image link photo address primary source picture' },
   { t: 'Google product page address',       tab: 'google', sel: '#gf-link',          k: 'google product feed link landing page url' },
+  { t: 'Google feed route (who submits)',   tab: 'google', sel: '#gf-route-merchant', k: 'google point of sale supplemental source route provider merchant local inventory format' },
   { t: 'Google feed folder',                tab: 'folders', sel: '#fd-google',       k: 'google local inventory feed file folder merchant center' },
   { t: 'Add a staff member',                tab: 'staff', sel: '#new-staff-name',      k: 'employee new user person' },
   { t: 'Staff PIN / change PIN',            tab: 'staff', sel: '#new-staff-pin',       k: 'password login code' },
@@ -4950,18 +4951,32 @@ class SettingsScreen {
           customer&rdquo;</em> and publishes nothing. If you see that under
           <strong>Data sources</strong>, nothing is wrong with the file this POS writes: every row
           was read and then refused on permission.
-          <div style="margin-top:8px;">Two ways forward, and both are done in Merchant Center, not
-            here:
-            <ul style="margin:6px 0 0 18px;padding:0;">
-              <li>Have one of the data providers Google already lists submit for you, and put the
-                Merchant Center ID Google gives them in the box below.</li>
-              <li>Or submit your own stock as a <strong>supplemental source</strong>
-                (Data sources &rarr; Supplemental sources &rarr; add local inventory). That needs
-                no provider &mdash; but it only tops up a <strong>primary product feed</strong>,
-                and a primary feed needs a <strong>photograph of every product</strong>, which a
-                plain-text wholesaler catalogue does not have.</li>
-            </ul>
+          <div style="margin-top:8px;">So pick the route you are actually on. It changes the
+            columns the POS writes, because the two routes use different file formats:</div>
+          <div style="margin-top:8px;">
+            <label style="display:flex;align-items:flex-start;gap:8px;padding:3px 0;">
+              <input type="radio" name="gf-route" value="merchant" id="gf-route-merchant"
+                     ${c.google_feed_route === 'provider' ? '' : 'checked'} />
+              <span><strong>I submit my own stock</strong> &mdash; Data sources &rarr;
+                <strong>Supplemental sources</strong> &rarr; add local inventory. No provider
+                needed. Writes <code>store_code, id, availability, price, quantity</code>,
+                which is what Google's local inventory specification asks for &mdash; and
+                <strong>no <code>target_customer_id</code></strong>, the column that is being
+                refused. This route tops up a <strong>product feed</strong>, so register
+                <code>pos_products.txt</code> first.</span>
+            </label>
+            <label style="display:flex;align-items:flex-start;gap:8px;padding:3px 0;">
+              <input type="radio" name="gf-route" value="provider"
+                     ${c.google_feed_route === 'provider' ? 'checked' : ''} />
+              <span><strong>A data provider submits for me</strong> &mdash; Point of sale
+                sources. Only choose this if Google has authorised an account for your Merchant
+                Center ID; otherwise it is refused, as above. Writes the eight-column POS
+                inventory format, plus <code>pos_store.txt</code>.</span>
+            </label>
           </div>
+          <div style="margin-top:8px;">Register the stock file under <strong>one</strong> source,
+            not both &mdash; the file name is what links it, so two sources sharing a name would
+            both read the same upload.</div>
           <label style="display:flex;align-items:flex-start;gap:8px;margin-top:10px;">
             <input type="checkbox" id="gf-authorized" ${c.google_feed_authorized === 'true' ? 'checked' : ''} />
             <span>Merchant Center has accepted this feed &mdash; it reports no
@@ -4979,6 +4994,8 @@ class SettingsScreen {
             Merchant Center ID of the <strong>retailer the data is for</strong>. If a data provider
             submits for you, use the ID Google gave them. Your own ID is top right in Merchant
             Center beside the account name &mdash; but on its own it authorises nothing.
+            <strong>Not used at all on the &ldquo;I submit my own stock&rdquo; route</strong>,
+            which has no such column.
           </div>
         </div>
 
@@ -4991,6 +5008,8 @@ class SettingsScreen {
             <strong>it is case-sensitive</strong>. Find it under Business Profile settings &rarr; Advanced settings &rarr; Store code.
             Your Business Profile has to be claimed and verified
             first, and Google can take up to 24 hours to pass a new or changed code to Merchant Center.
+            If what is in this box is a long number you did not choose yourself, check it: a store
+            code is the short code you set on the profile, not the listing's id.
           </div>
         </div>
 
@@ -5098,8 +5117,9 @@ class SettingsScreen {
             <tr>
               <td style="padding:6px 8px 6px 0;"><code>pos_inventory.txt</code> &mdash; how many of
                 each are on the shelf</td>
-              <td style="padding:6px 8px 6px 0;">The source that matches your route &mdash;
-                <strong>read the red note at the top of this page first</strong></td>
+              <td style="padding:6px 8px 6px 0;">The source for the route picked at the top of
+                this page: <strong>Supplemental sources &rarr; add local inventory</strong>, or
+                Point of sale sources if a provider submits for you</td>
             </tr>
           </table>
           <p>Products are uploaded <strong>before</strong> stock figures, because a stock row for a
@@ -5199,6 +5219,7 @@ class SettingsScreen {
         google_feed_authorized: String(content.querySelector('#gf-authorized').checked),
         google_product_image:   content.querySelector('#gf-image').value.trim(),
         google_product_link:    content.querySelector('#gf-link').value.trim(),
+        google_feed_route:      content.querySelector('input[name="gf-route"]:checked').value,
       });
       return 'Google Local Listings settings saved.';
     });
@@ -5242,6 +5263,7 @@ class SettingsScreen {
           categories:    chosen(),
           imageTemplate: content.querySelector('#gf-image').value.trim(),
           linkTemplate:  content.querySelector('#gf-link').value.trim(),
+          route:         content.querySelector('input[name="gf-route"]:checked').value,
         });
       } catch (e) {
         res = { ok: false, error: e.message };
@@ -5260,10 +5282,12 @@ class SettingsScreen {
         .map(([why, n]) => `${n} ${esc(why)}`).join(' &middot; ');
       resultEl.innerHTML =
         `<span style="color:var(--success);">&#10003; ${res.rows} product${res.rows === 1 ? '' : 's'} written</span>` +
-        ` of ${res.considered} looked at.` +
+        ` of ${res.considered} looked at, in the ` +
+        `${res.route === 'provider' ? 'POS inventory' : 'local inventory'} format.` +
         `<div style="color:var(--text-muted);margin-top:4px;">${esc(res.inventoryPath || '')}</div>` +
         (left ? `<div style="color:var(--text-muted);margin-top:4px;">Left out: ${left}</div>` : '') +
-        (res.storeError ? `<div style="color:#664d03;margin-top:4px;">The store file was not written: ${esc(res.storeError)}</div>` : '') +
+        (res.storeError && res.route === 'provider'
+          ? `<div style="color:#664d03;margin-top:4px;">The store file was not written: ${esc(res.storeError)}</div>` : '') +
         productLine(res.products);
     });
 

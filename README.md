@@ -805,7 +805,7 @@ The POS writes two files to the configured feed folder.
 
 | File | What it is | Which Merchant Center source reads it |
 |------|-----------|----------------------------------------|
-| `pos_inventory.txt` | One row per product: store code, id, barcode, availability, price, quantity | Point of sale sources, **or** Supplemental sources → local inventory (see 13d) |
+| `pos_inventory.txt` | How many of each are on the shelf. Columns depend on the route picked in 13d. | Supplemental sources → add local inventory, **or** Point of sale sources if a provider submits for you |
 | `pos_products.txt` | The **product feed**: id, name, description, photo address, availability, price, brand, barcode, condition. Written only when a product photo address is set. | Product sources → Add product source (a **primary** source) |
 | `pos_store.txt` | One row: your store code and its postal address | Point of sale sources, store data |
 
@@ -870,10 +870,16 @@ can type into the POS changes that — the fix is in Merchant Center, not here.
 
 **The two ways forward, both outside the POS:**
 
-| Option | What it involves | Does the POS help? |
-|--------|------------------|--------------------|
-| Use a listed data provider | Pick one of the providers Google lists, have them submit for you. Google emails them the Merchant Center ID to use. | Yes — put that ID in **Merchant Center ID** and the feed is already the right shape. |
-| Submit your own local inventory | **Data sources → Supplemental sources → add local inventory**. No provider needed, and no `target_customer_id`. | Not yet. It only tops up a **primary product feed**, and a primary feed needs **a photograph for every product** — which the McKesson catalogue, plain fixed-width text, does not have. |
+**Pick your route at the top of the Google Local Listings page.** It changes the columns the POS
+writes, because the two routes use different file formats:
+
+| Route | What it involves | What the POS writes |
+|-------|------------------|---------------------|
+| **I submit my own stock** (the default) | **Data sources → Supplemental sources → add local inventory**. No provider needed. Tops up a product feed, so register `pos_products.txt` first. | `store_code, id, availability, price, quantity` — Google's local inventory specification, and **no `target_customer_id`**, the column being refused. No store file. |
+| **A data provider submits for me** | Point of sale sources. Only if Google has authorised an account for your Merchant Center ID. | The eight-column POS inventory format, plus `pos_store.txt`. |
+
+Register the stock file under **one** source, not both: the file name is what links a file to a
+data source, so two sources sharing a name would both read the same upload.
 
 Until one of those is in place, leave **Upload inventory after each daily feed build** switched
 off: the POS will otherwise deliver a refused file every night. Once Merchant Center does report
@@ -1123,4 +1129,4 @@ Copy it from the old account to the new one.
 
 ---
 
-*Pharmacy POS — User & Setup Guide · v2.1.49*
+*Pharmacy POS — User & Setup Guide · v2.1.50*

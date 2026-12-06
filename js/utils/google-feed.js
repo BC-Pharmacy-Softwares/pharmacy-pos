@@ -63,6 +63,24 @@ const GoogleFeed = (() => {
     'availability', 'price', 'quantity', 'timestamp',
   ];
 
+  /* THE SAME STOCK, IN THE OTHER ROUTE'S SHAPE. A merchant sending its own
+     figures registers a supplemental local inventory source, and the LOCAL
+     INVENTORY DATA SPECIFICATION (answer/3061342) is a different and shorter
+     list: id, store_code and availability required, price and quantity
+     optional — and it documents **no target_customer_id, no gtin and no
+     timestamp** at all. Sending the provider shape to that source is sending
+     a column Google never asked for, carrying the very value it refused us.
+     The rows are identical; only the columns written differ. */
+  const LOCAL_INVENTORY_COLUMNS = ['store_code', 'id', 'availability', 'price', 'quantity'];
+
+  /* 'merchant' = your own supplemental local inventory source (the default:
+     it is the only one of the two a single shop can use). 'provider' = Point
+     of sale sources, for a pharmacy whose approved data provider submits on
+     its behalf — see gotcha 20 before choosing it. */
+  function inventoryColumns(route) {
+    return route === 'provider' ? INVENTORY_COLUMNS : LOCAL_INVENTORY_COLUMNS;
+  }
+
   /* Store feed (answer/7677622) — maps a store code to a postal address.
      Only needed when the store code is ours rather than the one already in
      the Business Profile, but it is cheap to write and harmless to send. */
@@ -228,9 +246,15 @@ const GoogleFeed = (() => {
       currency:   opts.currency || 'CAD',
       timestamp:  opts.timestamp || localTimestamp(new Date()),
     };
-    const out = { rows: [], considered: 0, skipped: {}, categories: categories.slice() };
-    if (!ctx.merchantId) { out.error = 'No Merchant Center ID is set.'; return out; }
-    if (!ctx.storeCode)  { out.error = 'No store code is set.';         return out; }
+    const route = opts.route === 'provider' ? 'provider' : 'merchant';
+    const out = { rows: [], considered: 0, skipped: {}, categories: categories.slice(),
+      route, columns: inventoryColumns(route) };
+    /* A Merchant Center ID is a column of the PROVIDER shape only. Demanding
+       one on the merchant route would block the one route a shop can use. */
+    if (route === 'provider' && !ctx.merchantId) {
+      out.error = 'No Merchant Center ID is set.'; return out;
+    }
+    if (!ctx.storeCode) { out.error = 'No store code is set.'; return out; }
     const selected = opts.selected || [];
     if (!categories.length && !selected.length && !opts.allowEmpty) {
       out.error = 'No categories are ticked and no products are selected for Google.';
@@ -394,13 +418,15 @@ const GoogleFeed = (() => {
     if (!window.electronAPI?.savePdfFile) return { ok: false, error: 'Writing the feed needs the desktop app.' };
 
     const selected = DB.getGoogleSelectedProducts();
-    const built = buildInventory({ merchantId, storeCode, categories, selected, allowEmpty: opts.allowEmpty });
+    const route = (opts.route ?? c.google_feed_route) === 'provider' ? 'provider' : 'merchant';
+    const built = buildInventory({ merchantId, storeCode, categories, selected, route,
+      allowEmpty: opts.allowEmpty });
     if (built.error) return { ok: false, error: built.error };
     if (!built.rows.length && !opts.allowEmpty) {
       return { ok: false, error: 'Nothing qualified for the feed — no opted-in product has a barcode, a price and a stock figure.', skipped: built.skipped, considered: built.considered };
     }
 
-    const inventory = _b64(toDelimited(INVENTORY_COLUMNS, built.rows));
+    const inventory = _b64(toDelimited(built.columns, built.rows));
     const inv = await window.electronAPI.savePdfFile({
       base64:     inventory,
       filename:   INVENTORY_FILE,
@@ -408,7 +434,10 @@ const GoogleFeed = (() => {
     });
     if (!inv || !inv.ok) return { ok: false, error: (inv && inv.error) || 'The inventory file could not be written.' };
 
-    const store = await window.electronAPI.savePdfFile({
+    /* The store feed carries target_customer_id and exists to map a
+       provider's own store code to an address. On the merchant route the shop
+       comes from the linked Business Profile, so there is nothing to send. */
+    const store = route === 'provider' ? await window.electronAPI.savePdfFile({
       base64:   _b64(toDelimited(STORE_COLUMNS, buildStore({
         merchantId, storeCode,
         address: c.pharmacy_address || '',
@@ -417,7 +446,7 @@ const GoogleFeed = (() => {
       }))),
       filename:   STORE_FILE,
       folderPath: folder,
-    });
+    }) : { ok: true, path: null, skipped: true };
 
     /* The primary product feed, written only when a photo address is set:
        a product source is a separate thing to register in Merchant Center
@@ -450,6 +479,7 @@ const GoogleFeed = (() => {
       upload,
       products,
       inventoryPath: inv.path,
+      route,
       storePath:     store && store.ok ? store.path : null,
       storeError:    store && store.ok ? null : ((store && store.error) || 'not written'),
       rows:          built.rows.length,
@@ -494,7 +524,7 @@ const GoogleFeed = (() => {
   }
 
   return {
-    INVENTORY_COLUMNS, STORE_COLUMNS, PRODUCT_COLUMNS,
+    INVENTORY_COLUMNS, LOCAL_INVENTORY_COLUMNS, STORE_COLUMNS, PRODUCT_COLUMNS, inventoryColumns,
     INVENTORY_FILE, STORE_FILE, PRODUCT_FILE,
     localTimestamp, availabilityFor, productId, productKey, gtinFor, excludedReason,
     fillTemplate, priceFor, feedRow, productRow, buildInventory, buildProducts,

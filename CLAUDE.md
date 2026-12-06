@@ -48,7 +48,7 @@ is a Mac (this repo). **Claude cannot run the app** — the user tests on Window
 - **Must stay in sync with** `electron-app/package.json` `"version"` (that names the installer `.exe`).
 - Shown in-app on the **login screen** and **Settings top-right**.
 - Scheme: `MAJOR.MINOR.PATCH`. Most builds = PATCH bump.
-- **Current version: 2.1.49**
+- **Current version: 2.1.50**
 - When making a build, bump both files and note it in the Work Log below.
 
 ---
@@ -441,6 +441,53 @@ pharmacy-pos/
 ---
 
 ## Work Log (newest first — append new entries here)
+
+### 2026-12-06 — The merchant route writes the merchant's columns (POS 2.1.50)
+**Said, after deleting the refused Point of sale source: "i deleted the source would again test
+with latest updates".** Re-registering it would have failed the same way, and re-registering it
+as a *supplemental* source would have failed differently — because the POS was writing the wrong
+column set for that source. No `main.js`/`preload.js` change, but **rebuild** so `resources/app/`
+keeps up.
+
+- **The two routes are two file FORMATS, which 2.1.48 said in prose and did not implement.** The
+  local inventory data specification (answer/3061342) is a different and shorter list from the
+  POS inventory one: **`id`, `store_code` and `availability` required, `price` and `quantity`
+  optional — and it documents no `target_customer_id`, no `gtin` and no `timestamp` at all.**
+  So pointing a supplemental source at the file the POS wrote would have sent it five columns it
+  wanted and three it has never heard of, one of them carrying the exact value Google refused.
+  Reading that spec before the owner tested is the whole value of this release.
+- **New `LOCAL_INVENTORY_COLUMNS` and a route switch.** `google_feed_route` is `merchant`
+  (default) or `provider`; the rows are **identical** either way and only the columns written
+  differ, so there is still one row builder and one price rule. The merchant route no longer
+  demands a Merchant Center ID — that is a provider-route column, and requiring one would block
+  the only route a single shop can use. `pos_store.txt` is provider-only too: it maps a
+  provider's own store code to an address, and on the merchant route the shop comes from the
+  linked Business Profile.
+- **The default is `merchant`, deliberately, and that changes behaviour for this install.** The
+  provider shape is the one being refused, so carrying it forward as the default would be
+  preserving a known failure. `SettingsHealth` now warns while the provider route is selected,
+  and the radio buttons say in full what each route costs.
+- **The store code is the next thing likely to fail, and the page now says so.** This install's is
+  `18023747254945183290` — a store code is the short code set on the Business Profile
+  (Google's own example is `A2B4`, max 64 characters, case-sensitive), not the listing's id. The
+  field's help now says to check a long number you did not choose yourself. **Not asserted as a
+  fault** — Google's "Invalid store code" page says only that it must match the profile, and 0
+  stores were flagged, though a permission refusal may stop store validation running at all.
+- **Tests — `tests/google-feed.test.js` 215** (was 189): the five documented columns and their
+  order, `target_customer_id`/`gtin`/`timestamp` absent from the merchant shape, the provider
+  shape unchanged at eight, an unknown route value falling to merchant, the merchant route
+  building without a Merchant Center ID while the provider route still demands one, a store code
+  still required on both, the same rows either way, and the page's radio buttons, default, save,
+  result wording and health warnings. All 17 suites green.
+- **Two of my own older assertions described the pre-2.1.50 rule** and were rewritten rather than
+  deleted (no-merchant-id is now provider-only), and one new regex of mine was wrong because I
+  had added an `id` attribute between the two things it matched. Ninth time.
+- **Not run on Windows.** **First thing on the till:** Settings → Products & Checkout → Google
+  Local Listings → leave the route on **I submit my own stock** → **Build the feed now** → open
+  `pos_inventory.txt` in Notepad. The header must read
+  `store_code  id  availability  price  quantity` and nothing else. Only then register it as a
+  supplemental source — and register `pos_products.txt` as a product source first.
+- `?v=`: `version.js`(79), `google-feed.js`(5), `settings-health.js`(15), `settings.js`(103).
 
 ### 2026-12-06 — Both feeds up the one SFTP connection (POS 2.1.49)
 **Said, with a screenshot of Point of sale sources showing `pos_inventory.txt` / POS inventory /

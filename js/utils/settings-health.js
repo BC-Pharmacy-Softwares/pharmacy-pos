@@ -188,7 +188,7 @@ const SettingsHealth = (() => {
     if (c.google_merchant_id || c.google_feed_enabled === 'true') {
       let gCats = [];
       try { gCats = JSON.parse(c.google_feed_categories || '[]'); } catch (_) {}
-      if (!c.google_merchant_id)
+      if (!c.google_merchant_id && c.google_feed_route === 'provider')
         add('google', 'warn', 'Google Local Listings has no Merchant Center ID — nothing can be published.', '#gf-merchant');
       if (!c.google_store_code)
         add('google', 'warn', 'Google Local Listings has no store code — Google cannot tell which shop the stock is in.', '#gf-store');
@@ -204,7 +204,11 @@ const SettingsHealth = (() => {
          silent failure (1.4.10 / 2.1.1). Clears when the owner confirms Merchant
          Center has accepted it, so it is not a badge that is lit for ever. */
       if (c.google_sftp_enabled === 'true' && c.google_feed_authorized !== 'true')
-        add('google', 'warn', 'Google has not been confirmed as accepting the inventory feed — Point of sale sources needs an approved data provider, so the upload may be publishing nothing.', '#gf-authorized');
+        add('google', 'warn', 'Google has not been confirmed as accepting the inventory feed — nothing may be published yet.', '#gf-authorized');
+      /* The provider route is the one Google refuses a shop outright, so
+         choosing it is worth saying out loud rather than only in the red box. */
+      if (c.google_feed_route === 'provider')
+        add('google', 'warn', 'Google Local Listings is set to the Point of sale route, which Google only accepts from an approved data provider.', '#gf-route-merchant');
     }
 
     if (c.auto_backup_enabled !== 'true') add('backup', 'warn', 'Nightly backup is off.', '#auto-backup-enabled');

@@ -73,7 +73,8 @@ const GF = new Function('DB', 'WebcatParser',
   `; return { INVENTORY_COLUMNS, STORE_COLUMNS, PRODUCT_COLUMNS, INVENTORY_FILE, STORE_FILE,
               PRODUCT_FILE, localTimestamp, availabilityFor, productId, productKey, gtinFor,
               fillTemplate, priceFor, excludedReason, feedRow, productRow, buildInventory,
-              buildProducts, buildStore, toDelimited };`)(DB, WebcatParser);
+              buildProducts, buildStore, toDelimited, LOCAL_INVENTORY_COLUMNS,
+              inventoryColumns };`)(DB, WebcatParser);
 
 const CTX = { merchantId: '112339909', storeCode: '0001', currency: 'CAD', timestamp: '2026-11-30T05:00:00-08:00' };
 const base = extra => Object.assign({
@@ -178,8 +179,13 @@ FAKE_DB = { queryCatalogProducts: o => cat(o.category, STOCK) };
 const none = GF.buildInventory({ merchantId: '1', storeCode: '1', categories: [] });
 check('no categories ticked is an error, not a full dump', none.rows.length, 0);
 ok('and says so', /No categories are ticked/.test(none.error));
-ok('no merchant id is refused', /Merchant Center ID/.test(
-  GF.buildInventory({ storeCode: '1', categories: ['Vitamins'] }).error));
+/* Since 2.1.50 the Merchant Center ID is a PROVIDER-route column, so it is
+   demanded there and nowhere else — the merchant route has no such column,
+   and requiring one would block the only route a single shop can use. */
+ok('no merchant id is refused on the provider route', /Merchant Center ID/.test(
+  GF.buildInventory({ storeCode: '1', categories: ['Vitamins'], route: 'provider' }).error));
+ok('but not on the merchant route',
+  !GF.buildInventory({ storeCode: '1', categories: ['Vitamins'] }).error);
 ok('no store code is refused', /store code/.test(
   GF.buildInventory({ merchantId: '1', categories: ['Vitamins'] }).error));
 
@@ -349,7 +355,7 @@ ok('and says the file itself is not at fault', /nothing is wrong with the file t
 ok('the Merchant Center ID box says whose ID it is',
   /target_customer_id<\/code>, which Google defines as the/.test(setSrc));
 ok('the page offers the merchant-own route as well',
-  /Supplemental sources/.test(setSrc) && /primary product feed/.test(setSrc));
+  /Supplemental sources/.test(setSrc) && /product feed/.test(setSrc));
 ok('there is a box to confirm Merchant Center accepted it', setSrc.includes('id="gf-authorized"'));
 ok('it is saved with the rest, in one write (gotcha 4)',
   /Config\.setMany\(\{[\s\S]{0,600}google_feed_authorized/.test(setSrc));
@@ -372,6 +378,60 @@ ok('photos are looked up in one query, not one per product (gotcha 21)',
   /function productPhotoKeys\(\)/.test(dbSrc) &&
   (dbSrc.match(/SELECT source, product_id FROM product_photos/g) || []).length === 1);
 ok('productPhotoKeys is exported', /productPhotoKeys,/.test(dbSrc));
+
+console.log('\n15. the two routes write different column sets (2.1.50)');
+/* Local inventory data specification (answer/3061342): id, store_code and
+   availability required, price and quantity optional — and it documents no
+   target_customer_id, no gtin and no timestamp at all. */
+check('the merchant route\'s columns', GF.LOCAL_INVENTORY_COLUMNS,
+  ['store_code', 'id', 'availability', 'price', 'quantity']);
+ok('the merchant route never sends target_customer_id',
+  !GF.LOCAL_INVENTORY_COLUMNS.includes('target_customer_id'));
+['gtin', 'timestamp'].forEach(c => ok(`nor ${c}, which that spec does not document`,
+  !GF.LOCAL_INVENTORY_COLUMNS.includes(c)));
+check('the provider route is unchanged', GF.inventoryColumns('provider'), GF.INVENTORY_COLUMNS);
+check('anything else means the merchant route', GF.inventoryColumns(undefined), GF.LOCAL_INVENTORY_COLUMNS);
+check('including a junk value', GF.inventoryColumns('nonsense'), GF.LOCAL_INVENTORY_COLUMNS);
+
+FAKE_DB = { queryCatalogProducts: () => ({ rows: [base({ category: 'Skin' })], pages: 1 }) };
+const asMerchant = GF.buildInventory({ storeCode: '0001', categories: ['Skin'] });
+check('the merchant route needs no Merchant Center ID', asMerchant.rows.length, 1);
+check('and says which shape it built', asMerchant.route, 'merchant');
+const merchantFile = GF.toDelimited(asMerchant.columns, asMerchant.rows);
+check('the file has exactly the five documented columns',
+  merchantFile.split('\n')[0], 'store_code\tid\tavailability\tprice\tquantity');
+ok('and the refused column appears nowhere in it', !merchantFile.includes('target_customer_id'));
+check('a store code is still required',
+  GF.buildInventory({ categories: ['Skin'] }).error, 'No store code is set.');
+const asProvider = GF.buildInventory({ storeCode: '0001', categories: ['Skin'], route: 'provider' });
+check('the provider route still demands a Merchant Center ID',
+  GF.buildInventory({ storeCode: '0001', categories: ['Skin'], route: 'provider', merchantId: '' }).error,
+  'No Merchant Center ID is set.');
+check('the provider route still writes all eight columns', asProvider.columns.length, 8);
+check('the rows themselves are identical either way',
+  GF.buildInventory({ storeCode: '0001', categories: ['Skin'], merchantId: '1', route: 'provider' }).rows[0].id,
+  asMerchant.rows[0].id);
+
+console.log('\n   the page lets you pick, and says what changes');
+ok('both routes are offered', /name="gf-route" value="merchant"/.test(setSrc) &&
+  /name="gf-route" value="provider"/.test(setSrc));
+/* The default has to be the merchant route: it is the only one of the two a
+   single shop can use, and the provider shape is the one being refused. */
+ok('the merchant route is the default',
+  /value="merchant"[\s\S]{0,60}\$\{c\.google_feed_route === 'provider' \? '' : 'checked'\}/.test(setSrc));
+ok('and the provider route is only checked when it was chosen',
+  /value="provider"[\s\S]{0,60}\$\{c\.google_feed_route === 'provider' \? 'checked' : ''\}/.test(setSrc));
+ok('the choice is saved with the rest (gotcha 4)', /google_feed_route:\s*content/.test(setSrc));
+ok('Build the feed now uses the chosen route', /route:\s*content\.querySelector\('input\[name="gf-route"\]:checked'\)/.test(setSrc));
+ok('the result says which format it wrote', /local inventory'\} format/.test(setSrc));
+ok('the page warns against registering the file twice',
+  /not both/.test(setSrc) && /the file name is what links it/.test(setSrc));
+ok('SettingsHealth calls out the provider route',
+  /c\.google_feed_route === 'provider'/.test(healthSrc));
+ok('and stops demanding a Merchant Center ID the merchant route has no use for',
+  /!c\.google_merchant_id && c\.google_feed_route === 'provider'/.test(healthSrc));
+ok('search can find the route', setSrc.includes("sel: '#gf-route-merchant'") &&
+  setSrc.includes('id="gf-route-merchant"'));
 
 console.log('\n14. both feeds go up the one SFTP connection');
 ok('the page says one connection serves every feed',
