@@ -4911,6 +4911,7 @@ class SettingsScreen {
     try { picked = JSON.parse(c.google_feed_categories || '[]'); } catch (_) { picked = []; }
     const esc    = s => String(s ?? '').replace(/[&<>"]/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[ch]));
     const folder = c.google_feed_folder || '';
+    const provider = c.google_feed_route === 'provider';
     const sftp = await window.electronAPI?.googleSftp?.('status').catch(() => ({
       error: 'Google SFTP status is unavailable.',
     })) || { error: 'Google SFTP needs the updated desktop app.' };
@@ -4938,45 +4939,57 @@ class SettingsScreen {
           <strong>never</strong> sent, whatever you tick.
         </div>
 
-        <div style="background:#f8d7da;color:#58151c;border-radius:var(--radius);padding:10px 14px;
-              font-size:13px;max-width:780px;line-height:1.6;margin-bottom:18px;">
-          <strong>Google has to authorise this feed before a single row is published, and that is
-          not automatic.</strong> These files use Merchant Center's <em>Point of sale sources</em>
-          route, which Google documents for an <strong>approved point-of-sale / inventory data
-          provider</strong> sending data on behalf of its retailer customers. The
-          <code>target_customer_id</code> column is that retailer's Merchant Center ID, and Google
-          emails it to the provider once the retailer picks them. A shop uploading for itself has
-          no such authorisation, so Merchant Center answers
-          <em>&ldquo;Invalid target customer &mdash; No permission to upload data for this
-          customer&rdquo;</em> and publishes nothing. If you see that under
-          <strong>Data sources</strong>, nothing is wrong with the file this POS writes: every row
-          was read and then refused on permission.
-          <div style="margin-top:8px;">So pick the route you are actually on. It changes the
-            columns the POS writes, because the two routes use different file formats:</div>
-          <div style="margin-top:8px;">
-            <label style="display:flex;align-items:flex-start;gap:8px;padding:3px 0;">
-              <input type="radio" name="gf-route" value="merchant" id="gf-route-merchant"
-                     ${c.google_feed_route === 'provider' ? '' : 'checked'} />
-              <span><strong>I submit my own stock</strong> &mdash; Data sources &rarr;
-                <strong>Supplemental sources</strong> &rarr; add local inventory. No provider
-                needed. Writes <code>store_code, id, availability, price, quantity</code>,
-                which is what Google's local inventory specification asks for &mdash; and
-                <strong>no <code>target_customer_id</code></strong>, the column that is being
-                refused. This route tops up a <strong>product feed</strong>, so register
-                <code>pos_products.txt</code> first.</span>
-            </label>
-            <label style="display:flex;align-items:flex-start;gap:8px;padding:3px 0;">
-              <input type="radio" name="gf-route" value="provider"
-                     ${c.google_feed_route === 'provider' ? 'checked' : ''} />
-              <span><strong>A data provider submits for me</strong> &mdash; Point of sale
-                sources. Only choose this if Google has authorised an account for your Merchant
-                Center ID; otherwise it is refused, as above. Writes the eight-column POS
-                inventory format, plus <code>pos_store.txt</code>.</span>
-            </label>
+        <div class="form-group">
+          <label>Who sends your stock to Google?</label>
+          <div style="font-size:12px;color:var(--text-muted);margin-bottom:6px;max-width:700px;">
+            The two routes use different file formats, so this changes the columns the POS writes.
           </div>
-          <div style="margin-top:8px;">Register the stock file under <strong>one</strong> source,
-            not both &mdash; the file name is what links it, so two sources sharing a name would
-            both read the same upload.</div>
+          <label style="display:flex;align-items:flex-start;gap:8px;padding:3px 0;font-size:13px;max-width:780px;">
+            <input type="radio" name="gf-route" value="merchant" id="gf-route-merchant"
+                   ${provider ? '' : 'checked'} />
+            <span><strong>I do &mdash; my own stock</strong>. Data sources &rarr;
+              <strong>Supplemental sources</strong> &rarr; add local inventory. No provider
+              needed. Writes <code>store_code, id, availability, price, quantity</code>, which is
+              what Google's local inventory specification asks for.</span>
+          </label>
+          <label style="display:flex;align-items:flex-start;gap:8px;padding:3px 0;font-size:13px;max-width:780px;">
+            <input type="radio" name="gf-route" value="provider" id="gf-route-provider"
+                   ${provider ? 'checked' : ''} />
+            <span><strong>An approved data provider does, for me</strong>. Point of sale sources.
+              Writes the eight-column POS inventory format plus <code>pos_store.txt</code>.</span>
+          </label>
+        </div>
+
+        <!-- Shown only on the merchant route. Short, and not a warning: on this
+             route there is no target_customer_id and so no refusal to explain.
+             A red panel about an error that cannot happen is the badge that is
+             always lit, which nobody reads (gotcha 11). -->
+        <div id="gf-note-merchant" style="display:${provider ? 'none' : 'block'};
+              background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);
+              padding:10px 14px;font-size:13px;max-width:780px;line-height:1.6;margin-bottom:18px;">
+          <strong>Two things Google needs on this route.</strong> Stock figures only top up a
+          <strong>product feed</strong>, so register <code>pos_products.txt</code> as a product
+          source <em>first</em> &mdash; set a product photo address below and the POS writes it.
+          And register the stock file under <strong>one</strong> source, not two: the file name is
+          what links a file to a data source.
+        </div>
+
+        <!-- Shown only on the provider route, which is the one Google refuses a
+             shop outright. Everything about target_customer_id lives here, so
+             it is off the screen entirely for a pharmacy not on that route. -->
+        <div id="gf-note-provider" style="display:${provider ? 'block' : 'none'};
+              background:#f8d7da;color:#58151c;border-radius:var(--radius);padding:10px 14px;
+              font-size:13px;max-width:780px;line-height:1.6;margin-bottom:18px;">
+          <strong>Google has to authorise this route before a single row is published, and that
+          is not automatic.</strong> Point of sale sources is what Google documents for an
+          <strong>approved point-of-sale / inventory data provider</strong> sending data on behalf
+          of its retailer customers. The <code>target_customer_id</code> column is that retailer's
+          Merchant Center ID, and Google emails it to the provider once the retailer picks them.
+          A shop uploading for itself has no such authorisation, so Merchant Center answers
+          <em>&ldquo;Invalid target customer &mdash; No permission to upload data for this
+          customer&rdquo;</em> and publishes nothing &mdash; every row read, then refused on
+          permission, with nothing wrong with the file. <strong>If that is what you are seeing,
+          switch to &ldquo;I do &mdash; my own stock&rdquo; above.</strong>
           <label style="display:flex;align-items:flex-start;gap:8px;margin-top:10px;">
             <input type="checkbox" id="gf-authorized" ${c.google_feed_authorized === 'true' ? 'checked' : ''} />
             <span>Merchant Center has accepted this feed &mdash; it reports no
@@ -4994,8 +5007,6 @@ class SettingsScreen {
             Merchant Center ID of the <strong>retailer the data is for</strong>. If a data provider
             submits for you, use the ID Google gave them. Your own ID is top right in Merchant
             Center beside the account name &mdash; but on its own it authorises nothing.
-            <strong>Not used at all on the &ldquo;I submit my own stock&rdquo; route</strong>,
-            which has no such column.
           </div>
         </div>
 
@@ -5008,8 +5019,11 @@ class SettingsScreen {
             <strong>it is case-sensitive</strong>. Find it under Business Profile settings &rarr; Advanced settings &rarr; Store code.
             Your Business Profile has to be claimed and verified
             first, and Google can take up to 24 hours to pass a new or changed code to Merchant Center.
-            If what is in this box is a long number you did not choose yourself, check it: a store
-            code is the short code you set on the profile, not the listing's id.
+            <strong>It is the Store code field, not the Business Profile ID.</strong> Both sit on
+            Business Profile &rarr; Advanced settings; the Business Profile ID is a long number
+            Google generated for support, and it is <em>not</em> a store code. If the Store code
+            field there is empty, type a short code of your own (for example
+            <code>PILL4ME</code>), save it, and put the same text here.
           </div>
         </div>
 
@@ -5154,6 +5168,18 @@ class SettingsScreen {
           ${syncStatus.error ? `<div id="gf-sync-error">Last sync failed: ${esc(syncStatus.error)}</div>` : ''}
         </div>
       </div>`;
+
+    /* Switching route swaps the notes in place rather than re-rendering the
+       page, so nothing half-typed in the boxes below is lost. */
+    const merchantRow = content.querySelector('#gf-merchant').closest('.form-group');
+    content.querySelectorAll('input[name="gf-route"]').forEach(radio =>
+      radio.addEventListener('change', () => {
+        const isProvider = radio.value === 'provider' && radio.checked;
+        content.querySelector('#gf-note-provider').style.display = isProvider ? 'block' : 'none';
+        content.querySelector('#gf-note-merchant').style.display = isProvider ? 'none' : 'block';
+        merchantRow.style.display = isProvider ? '' : 'none';
+      }));
+    if (!provider) merchantRow.style.display = 'none';
 
     const statusEl = content.querySelector('#gf-status');
     const resultEl = content.querySelector('#gf-result');

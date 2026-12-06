@@ -351,7 +351,7 @@ check('a missing brand is counted, not a reason to drop the product',
 console.log('\n13. the rejection is on the screen, not only in Merchant Center');
 ok('the page names the error Google actually returns',
   /Invalid target customer/.test(setSrc) && /No permission to upload data for this/.test(setSrc));
-ok('and says the file itself is not at fault', /nothing is wrong with the file this POS writes/.test(setSrc));
+ok('and says the file itself is not at fault', /with nothing wrong with the file/.test(setSrc));
 ok('the Merchant Center ID box says whose ID it is',
   /target_customer_id<\/code>, which Google defines as the/.test(setSrc));
 ok('the page offers the merchant-own route as well',
@@ -359,10 +359,10 @@ ok('the page offers the merchant-own route as well',
 ok('there is a box to confirm Merchant Center accepted it', setSrc.includes('id="gf-authorized"'));
 ok('it is saved with the rest, in one write (gotcha 4)',
   /Config\.setMany\(\{[\s\S]{0,600}google_feed_authorized/.test(setSrc));
-ok('SettingsHealth warns while the upload runs unconfirmed',
-  /google_sftp_enabled === 'true' && c\.google_feed_authorized !== 'true'/.test(healthSrc));
-ok('and it clears, so it is not a badge that is lit for ever (gotcha 11)',
-  /#gf-authorized'\)/.test(healthSrc));
+ok('SettingsHealth warns on the route Google actually refuses',
+  /c\.google_feed_route === 'provider' && c\.google_feed_authorized !== 'true'/.test(healthSrc));
+ok('and says nothing on the merchant route, which has no such refusal (gotcha 11)',
+  !/google_sftp_enabled === 'true' && c\.google_feed_authorized/.test(healthSrc));
 ok('a successful upload is no longer reported as acceptance',
   !/Uploaded \$\{result\.rows\} inventory rows\./.test(setSrc) &&
   /Delivery is not acceptance/.test(setSrc));
@@ -418,16 +418,30 @@ ok('both routes are offered', /name="gf-route" value="merchant"/.test(setSrc) &&
 /* The default has to be the merchant route: it is the only one of the two a
    single shop can use, and the provider shape is the one being refused. */
 ok('the merchant route is the default',
-  /value="merchant"[\s\S]{0,60}\$\{c\.google_feed_route === 'provider' \? '' : 'checked'\}/.test(setSrc));
+  /value="merchant"[\s\S]{0,80}\$\{provider \? '' : 'checked'\}/.test(setSrc) &&
+  /const provider = c\.google_feed_route === 'provider';/.test(setSrc));
 ok('and the provider route is only checked when it was chosen',
-  /value="provider"[\s\S]{0,60}\$\{c\.google_feed_route === 'provider' \? 'checked' : ''\}/.test(setSrc));
+  /value="provider"[\s\S]{0,80}\$\{provider \? 'checked' : ''\}/.test(setSrc));
 ok('the choice is saved with the rest (gotcha 4)', /google_feed_route:\s*content/.test(setSrc));
 ok('Build the feed now uses the chosen route', /route:\s*content\.querySelector\('input\[name="gf-route"\]:checked'\)/.test(setSrc));
 ok('the result says which format it wrote', /local inventory'\} format/.test(setSrc));
 ok('the page warns against registering the file twice',
-  /not both/.test(setSrc) && /the file name is what links it/.test(setSrc));
+  /under <strong>one<\/strong> source, not two/.test(setSrc) &&
+  /the file name is\s*\n?\s*what links a file to a data source/.test(setSrc));
 ok('SettingsHealth calls out the provider route',
   /c\.google_feed_route === 'provider'/.test(healthSrc));
+ok('the refusal note is shown only on the provider route',
+  /id="gf-note-provider" style="display:\$\{provider \? 'block' : 'none'\}/.test(setSrc));
+ok('and a short, non-alarming note takes its place on the merchant route',
+  /id="gf-note-merchant" style="display:\$\{provider \? 'none' : 'block'\}/.test(setSrc));
+ok('target_customer_id is explained inside the provider note, not on the page at large',
+  slice(setSrc, 'id="gf-note-provider"', '<label for="gf-merchant">', 'provider note')
+    .includes('target_customer_id'));
+ok('switching route swaps the notes without re-rendering the page',
+  /input\[name="gf-route"\]'\)\.forEach\(radio =>/.test(setSrc) &&
+  !/_openTab\('google'/.test(setSrc));
+ok('the Merchant Center ID row is hidden on the merchant route',
+  /if \(!provider\) merchantRow\.style\.display = 'none';/.test(setSrc));
 ok('and stops demanding a Merchant Center ID the merchant route has no use for',
   /!c\.google_merchant_id && c\.google_feed_route === 'provider'/.test(healthSrc));
 ok('search can find the route', setSrc.includes("sel: '#gf-route-merchant'") &&

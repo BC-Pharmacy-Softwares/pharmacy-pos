@@ -203,12 +203,14 @@ const SettingsHealth = (() => {
          Center's processing results, so uploading nightly into a refusal is
          silent failure (1.4.10 / 2.1.1). Clears when the owner confirms Merchant
          Center has accepted it, so it is not a badge that is lit for ever. */
-      if (c.google_sftp_enabled === 'true' && c.google_feed_authorized !== 'true')
-        add('google', 'warn', 'Google has not been confirmed as accepting the inventory feed — nothing may be published yet.', '#gf-authorized');
-      /* The provider route is the one Google refuses a shop outright, so
-         choosing it is worth saying out loud rather than only in the red box. */
-      if (c.google_feed_route === 'provider')
-        add('google', 'warn', 'Google Local Listings is set to the Point of sale route, which Google only accepts from an approved data provider.', '#gf-route-merchant');
+      /* Only the PROVIDER route is warned about, and only while it is in use.
+         It is the one Google refuses a shop outright, and the tick box clears
+         it once Merchant Center really has accepted the feed. On the merchant
+         route there is no target_customer_id and no refusal to warn about, so
+         warning there would be a badge that is always lit (gotcha 11) — a run
+         that fails is still reported on the page and in the sync result. */
+      if (c.google_feed_route === 'provider' && c.google_feed_authorized !== 'true')
+        add('google', 'warn', 'Google Local Listings is on the Point of sale route, which Google accepts only from an approved data provider — it may be publishing nothing.', '#gf-route-merchant');
     }
 
     if (c.auto_backup_enabled !== 'true') add('backup', 'warn', 'Nightly backup is off.', '#auto-backup-enabled');

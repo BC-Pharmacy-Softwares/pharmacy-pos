@@ -48,7 +48,7 @@ is a Mac (this repo). **Claude cannot run the app** — the user tests on Window
 - **Must stay in sync with** `electron-app/package.json` `"version"` (that names the installer `.exe`).
 - Shown in-app on the **login screen** and **Settings top-right**.
 - Scheme: `MAJOR.MINOR.PATCH`. Most builds = PATCH bump.
-- **Current version: 2.1.50**
+- **Current version: 2.1.51**
 - When making a build, bump both files and note it in the Work Log below.
 
 ---
@@ -441,6 +441,50 @@ pharmacy-pos/
 ---
 
 ## Work Log (newest first — append new entries here)
+
+### 2026-12-06 — The warning only appears on the route it applies to (POS 2.1.51)
+**Asked, with a screenshot of the red panel: "why we still need this?" — and separately, with
+Business Profile → Advanced settings open: "store code would be which one?"** Both were fair:
+the panel was describing a failure that cannot happen on the route 2.1.50 made the default. No
+`main.js`/`preload.js` change, but **rebuild** so `resources/app/` keeps up.
+
+- **The panel is now the provider route's, and nothing else's.** On the merchant route the POS
+  writes no `target_customer_id` at all, so "Invalid target customer" is impossible — and a
+  permanent red block explaining an impossible error is the badge that is always lit, which
+  nobody reads (gotcha 11). The route radios moved out into an ordinary form row of their own;
+  the red panel, everything it says about `target_customer_id`, **and the "Merchant Center has
+  accepted this feed" tick box** are now inside `#gf-note-provider`, shown only when that route
+  is selected. The merchant route gets `#gf-note-merchant` instead: four lines, not a warning —
+  register the product source first, register the stock file under one source only.
+- **The Merchant Center ID row hides itself on the merchant route**, since that route has no such
+  column. Switching route swaps the notes in place rather than re-rendering, so nothing
+  half-typed in the boxes below is lost.
+- **`SettingsHealth` follows the same rule.** The "not confirmed as accepting" warn fired whenever
+  the daily upload was on; it now fires only on the **provider** route and still clears with the
+  tick box. On the merchant route there is no known refusal to warn about, and a failed run is
+  still reported on the page and in the sync result — which is transient and contextual, where a
+  badge is neither.
+- **The store code question is answered, and the owner's screenshot answered it.** Business
+  Profile → Advanced settings carries **two** things: *Business Profile ID* ("You may be asked for
+  this if you contact Support") and *Store code* ("Add unique codes to your Business Profiles to
+  use when uploading changes in bulk"). The value this install had in the POS,
+  `18023747254945183290`, is the **Business Profile ID**; the Store code field was **empty**. So
+  every row would have failed store-code validation as soon as the permission refusal stopped
+  masking it. The field's help and README §13a now name both and say which is which.
+- **Tests — `tests/google-feed.test.js` 220** (was 215): the refusal note renders only on the
+  provider route, a short non-alarming note takes its place, `target_customer_id` is explained
+  inside the provider note rather than on the page at large, the route swap does not re-render,
+  the Merchant Center ID row hides itself, and the health warn is provider-only. All 17 suites
+  green.
+- **Four older assertions pinned the wording I had just rewritten** and were updated rather than
+  deleted, and one used `slice` with an end anchor (`<div class="form-group">`) that occurs
+  earlier in the file, so the slice threw — the same `indexOf` trap as 2.1.20 and 2.1.21, caught
+  this time because the helper asserts its slice. Tenth time an expectation of mine was the thing
+  that was wrong.
+- **Not run on Windows.** **First thing on the till:** set a real **Store code** on the Business
+  Profile (the empty field, not the ID), wait for it to reach Merchant Center, and put the same
+  text in the POS. Nothing will validate until that is done.
+- `?v=`: `version.js`(80), `settings-health.js`(16), `settings.js`(104).
 
 ### 2026-12-06 — The merchant route writes the merchant's columns (POS 2.1.50)
 **Said, after deleting the refused Point of sale source: "i deleted the source would again test

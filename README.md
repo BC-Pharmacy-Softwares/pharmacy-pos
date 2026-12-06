@@ -765,9 +765,13 @@ tick a category.
 
 1. **Folders & Backup → Save Folders → Google Local Listings Feed** — pick a folder for the two
    files the POS writes.
-2. **Products & Checkout → Google Local Listings** — enter your **Merchant Center ID** (top right in
-   Merchant Center) and your **store code**. The store code must match the Business Profile exactly
-   and **is case-sensitive**. Google can take up to 24 hours to pass a new or changed code through.
+2. **Products & Checkout → Google Local Listings** — pick who submits your stock (see 13d), then
+   enter your **store code**. It is the **Store code** field on Business Profile → Advanced
+   settings, **not** the Business Profile ID on the same page — that long number is for Google
+   support and is not a store code. If Store code is empty, type a short code of your own (for
+   example `PILL4ME`) and save it there first. It must match exactly and **is case-sensitive**,
+   and Google can take up to 24 hours to pass a new or changed code through. A Merchant Center
+   ID is needed only on the data-provider route.
 3. Tick the **categories** you want published. The list is the categories already on your products —
    set them on **Products** first if the list is empty.
 4. **Save**, then **Build the feed now**. It reports how many products were written, out of how many
@@ -1129,4 +1133,4 @@ Copy it from the old account to the new one.
 
 ---
 
-*Pharmacy POS — User & Setup Guide · v2.1.50*
+*Pharmacy POS — User & Setup Guide · v2.1.51*
