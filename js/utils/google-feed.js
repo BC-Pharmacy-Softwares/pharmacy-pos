@@ -7,6 +7,24 @@
    the one that used to be branded Pointy: Google identifies the product
    from its GTIN, so the feed carries no image, title or description.
 
+   WHO MAY ACTUALLY SEND THIS FILE (answered 2026-12-06, 2.1.48). Google's
+   Merchant API says it plainly: "Use the LFP sub-API if you are an approved
+   third-party data provider submitting local data on behalf of merchants. If
+   you are a merchant submitting your own local inventory directly, use the
+   Inventories sub-API instead." Point of sale sources IS the provider route:
+   target_customer_id is the RETAILER's Merchant Center ID, and Google emails
+   it to the provider once that retailer picks them in Merchant Center. A shop
+   uploading for itself holds no such authorisation, and Merchant Center
+   answers "Invalid target customer — No permission to upload data for this
+   customer" and publishes nothing — which is exactly what this pharmacy got
+   on all 41 rows. NOTHING IN THIS FILE IS WRONG, and no value of
+   target_customer_id fixes it; the fix is an authorisation in Merchant
+   Center. The merchant's own route (Supplemental sources → local inventory)
+   carries no target_customer_id, but it only supplements a PRIMARY product
+   feed, and a primary feed requires image_link for every item — which a
+   fixed-width wholesaler catalogue with no pictures cannot satisfy. Read
+   gotcha 20 before changing a column here.
+
    GoogleFeed.buildInventory() is the ONLY place a feed row is built — the
    same rule as AR (gotcha 12) and the narcotic balance (gotcha 19). A second
    row builder is how the feed and the till come to disagree about a price.
@@ -52,8 +70,28 @@ const GoogleFeed = (() => {
     'target_customer_id', 'store_code', 'store_address', 'store_name', 'phone_number',
   ];
 
+  /* The PRIMARY product data source, for a merchant submitting its own
+     stock (Data sources → Product sources → Add product source). Columns
+     from Google's LOCAL product data specification (answer/14779112), which
+     is a shorter list than the online one: id, title, description and
+     image_link are required for everything sold in a store; gtin is required
+     for a new product that has one; brand is required for a new product;
+     price is recommended here and required in the local inventory source;
+     and LINK IS OPTIONAL for free local listings — it is required only for
+     "product page with in-store availability". So the column is written only
+     when a link template is set, rather than being filled with a guess.
+
+     The id is the SAME id as the inventory file's: "Use the same ID values
+     in both your product data and local inventory data." That is why both
+     files ask productId() and neither builds its own. */
+  const PRODUCT_COLUMNS = [
+    'id', 'title', 'description', 'image_link', 'availability', 'price',
+    'brand', 'gtin', 'condition',
+  ];
+
   const INVENTORY_FILE = 'pos_inventory.txt';
   const STORE_FILE     = 'pos_store.txt';
+  const PRODUCT_FILE   = 'pos_products.txt';
 
   /* ISO 8601 with a real UTC offset, built from LOCAL parts.
      Deliberately not toISOString(): that is UTC, and an evening upload would
@@ -102,6 +140,31 @@ const GoogleFeed = (() => {
     return null;
   }
 
+  /* Which row in which table a product came from, in the shape the website
+     shop uses for photos ({source, id}) — so an image URL template can name
+     the same photo the shop was sent in 2.1.46. */
+  function productKey(p) {
+    if (p.custom_product_id != null) return { source: 'custom',  pid: String(p.custom_product_id) };
+    if (p.product_id != null)        return { source: 'catalog', pid: String(p.product_id) };
+    return null;
+  }
+
+  /* A URL built from the owner's template. The POS cannot know the address of
+     a photo on somebody else's website, so it does not guess one: a template
+     that is blank, that still holds an unfilled placeholder, or that does not
+     come out as an https URL yields '' and the row is skipped and counted.
+     Values are percent-encoded — an id with a space in it would otherwise
+     produce a URL Google rejects for every row at once. */
+  function fillTemplate(tpl, info) {
+    const t = String(tpl || '').trim();
+    if (!t) return '';
+    const out = t.replace(/\{(id|gtin|sku|source|pid)\}/g,
+      (_, k) => encodeURIComponent(String(info[k] ?? '').trim()));
+    if (/\{[a-z_]+\}/i.test(out)) return '';
+    if (!/^https:\/\/[^\s"']+$/i.test(out)) return '';
+    return out;
+  }
+
   /* Products that must never be published, whatever category they sit in.
      This runs AFTER the category opt-in, as a second net — not instead of it.
      Returns a reason, or '' when the product may be published. */
@@ -113,6 +176,15 @@ const GoogleFeed = (() => {
     if (WebcatParser.isNarcotic(p.narcotic_indicator)) return 'narcotic or controlled';
     if (String(p.product_status || '').trim().toUpperCase() === 'D') return 'discontinued';
     return '';
+  }
+
+  /* Rule 2, in ONE function so the file holds a single call to the till's
+     price rule however many feeds are built from it. Returns Google's
+     "8.59 CAD" shape, or '' when no retail price has been set — McKesson's
+     cost must never stand in for one (gotcha 13). */
+  function priceFor(p, currency) {
+    const price = Number(DB.effectivePrice(p).price || 0);
+    return price > 0 ? `${price.toFixed(2)} ${currency || 'CAD'}` : '';
   }
 
   /* THE row builder. Returns { row } or { skip: '<reason>' } — never a row
@@ -130,10 +202,8 @@ const GoogleFeed = (() => {
     const avail = availabilityFor(p.qty_on_hand);
     if (!avail) return { skip: 'stock not tracked' };
 
-    // Rule 2: the single price rule. 0 means no retail price has been set —
-    // McKesson's cost must never stand in for one.
-    const price = Number(DB.effectivePrice(p).price || 0);
-    if (!(price > 0)) return { skip: 'no retail price' };
+    const price = priceFor(p, ctx.currency);
+    if (!price) return { skip: 'no retail price' };
 
     return { row: {
       target_customer_id: ctx.merchantId,
@@ -141,7 +211,7 @@ const GoogleFeed = (() => {
       id,
       gtin,
       availability:       avail,
-      price:              `${price.toFixed(2)} ${ctx.currency || 'CAD'}`,
+      price,
       quantity:           String(Math.max(0, Math.floor(Number(p.qty_on_hand)))),
       timestamp:          ctx.timestamp,
     }};
@@ -167,30 +237,116 @@ const GoogleFeed = (() => {
       return out;
     }
 
-    const note = why => { out.skipped[why] = (out.skipped[why] || 0) + 1; };
-
-    const includedIds = new Set();
-    const include = product => {
-      const id = productId(product);
-      if (id && includedIds.has(id)) return;
-      if (id) includedIds.add(id);
+    eachSelectedProduct(categories, selected, product => {
       out.considered++;
       const result = feedRow(product, ctx);
-      if (result.row) out.rows.push(result.row); else note(result.skip);
-    };
+      if (result.row) out.rows.push(result.row);
+      else out.skipped[result.skip] = (out.skipped[result.skip] || 0) + 1;
+    });
+    return out;
+  }
 
+  /* ONE walk over the ticked categories and the individually selected
+     products, de-duplicated by feed id, shared by both builders. Two copies
+     of this is how the product file and the inventory file would come to
+     disagree about which products exist — and Google matches them by id. */
+  function eachSelectedProduct(categories, selected, fn) {
+    const seen = new Set();
+    const visit = product => {
+      const id = productId(product);
+      if (id) { if (seen.has(id)) return; seen.add(id); }
+      fn(product);
+    };
     for (const category of categories) {
       for (const q of ['queryCatalogProducts', 'queryCustomProducts']) {
         let page = 1, pages = 1;
         do {
           const res = DB[q]({ category, page, pageSize: 250 });
           pages = res.pages || 1;
-          for (const product of res.rows) include(product);
+          for (const product of res.rows) visit(product);
           page++;
         } while (page <= pages);
       }
     }
-    for (const product of selected) include(product);
+    for (const product of selected || []) visit(product);
+  }
+
+  /* A row of the PRIMARY product feed. Same exclusions, same id, same price
+     rule and the same GTIN as the inventory row — deliberately, because the
+     two files describe the same products to the same account and Google
+     joins them on id. */
+  function productRow(p, ctx) {
+    const why = excludedReason(p);
+    if (why) return { skip: why };
+
+    const id = productId(p);
+    if (!id) return { skip: 'no product id' };
+
+    const gtin = gtinFor(p);
+    if (!gtin) return { skip: 'no barcode (GTIN/UPC)' };
+
+    const title = String(p.description || '').trim();
+    if (!title) return { skip: 'no product name' };
+
+    const key = productKey(p) || { source: '', pid: '' };
+    const info = { id, gtin, source: key.source, pid: key.pid,
+      sku: p.sku || p.mckesson_item_no || '' };
+
+    // "If you have no image of the item, you cannot submit the item."
+    if (ctx.photoKeys && !ctx.photoKeys.has(`${key.source}:${key.pid}`)) {
+      return { skip: 'no photo in the POS' };
+    }
+    const image = fillTemplate(ctx.imageTemplate, info);
+    if (!image) return { skip: 'no photo address' };
+
+    const price = priceFor(p, ctx.currency);
+    if (!price) return { skip: 'no retail price' };
+
+    const avail = availabilityFor(p.qty_on_hand);
+    if (!avail) return { skip: 'stock not tracked' };
+
+    const row = {
+      id,
+      title:       title.slice(0, 150),
+      description: String(p.notes || '').trim() || title,
+      image_link:  image,
+      availability: avail,
+      price,
+      brand:       String(p.brand || '').trim(),
+      gtin,
+      condition:   'new',
+    };
+    const link = fillTemplate(ctx.linkTemplate, info);
+    if (link) row.link = link;
+    return { row };
+  }
+
+  /* The primary product feed. Returns { columns, rows, considered, skipped,
+     noBrand } or { error }. 'link' only becomes a column when every written
+     row has one, so an optional attribute is never sent blank. */
+  function buildProducts(opts = {}) {
+    const categories = (opts.categories || []).filter(c => String(c || '').trim());
+    const selected   = opts.selected || [];
+    const ctx = {
+      imageTemplate: opts.imageTemplate || '',
+      linkTemplate:  opts.linkTemplate  || '',
+      currency:      opts.currency || 'CAD',
+      photoKeys:     opts.photoKeys,
+    };
+    const out = { columns: PRODUCT_COLUMNS.slice(), rows: [], considered: 0, skipped: {}, noBrand: 0 };
+    if (!ctx.imageTemplate) {
+      out.error = 'No photo address is set, and Google will not take a product without a picture.';
+      return out;
+    }
+    eachSelectedProduct(categories, selected, product => {
+      out.considered++;
+      const result = productRow(product, ctx);
+      if (!result.row) { out.skipped[result.skip] = (out.skipped[result.skip] || 0) + 1; return; }
+      if (!result.row.brand) out.noBrand++;
+      out.rows.push(result.row);
+    });
+    if (out.rows.length && out.rows.every(r => r.link)) out.columns.push('link');
+    else out.rows.forEach(r => { delete r.link; });
     return out;
   }
 
@@ -227,6 +383,8 @@ const GoogleFeed = (() => {
     const merchantId = (opts.merchantId ?? c.google_merchant_id) || '';
     const storeCode  = (opts.storeCode  ?? c.google_store_code)  || '';
     const folder     = (opts.folder     ?? c.google_feed_folder) || '';
+    const imageTpl   = (opts.imageTemplate ?? c.google_product_image) || '';
+    const linkTpl    = (opts.linkTemplate  ?? c.google_product_link)  || '';
     let categories   = opts.categories;
     if (!categories) {
       try { categories = JSON.parse(c.google_feed_categories || '[]'); } catch (_) { categories = []; }
@@ -235,7 +393,8 @@ const GoogleFeed = (() => {
     if (!folder) return { ok: false, error: 'No feed folder is set — there is nowhere to write the file.' };
     if (!window.electronAPI?.savePdfFile) return { ok: false, error: 'Writing the feed needs the desktop app.' };
 
-    const built = buildInventory({ merchantId, storeCode, categories, selected: DB.getGoogleSelectedProducts(), allowEmpty: opts.allowEmpty });
+    const selected = DB.getGoogleSelectedProducts();
+    const built = buildInventory({ merchantId, storeCode, categories, selected, allowEmpty: opts.allowEmpty });
     if (built.error) return { ok: false, error: built.error };
     if (!built.rows.length && !opts.allowEmpty) {
       return { ok: false, error: 'Nothing qualified for the feed — no opted-in product has a barcode, a price and a stock figure.', skipped: built.skipped, considered: built.considered };
@@ -260,12 +419,36 @@ const GoogleFeed = (() => {
       folderPath: folder,
     });
 
+    /* The primary product feed, written only when a photo address is set:
+       a product source is a separate thing to register in Merchant Center
+       and most installs will not have one. A failure here never stops the
+       inventory file, which is the one that changes every day. */
+    let products = null;
+    if (imageTpl) {
+      products = buildProducts({ categories, selected, imageTemplate: imageTpl,
+        linkTemplate: linkTpl, photoKeys: DB.productPhotoKeys() });
+      if (!products.error && products.rows.length) {
+        const file = await window.electronAPI.savePdfFile({
+          base64:     _b64(toDelimited(products.columns, products.rows)),
+          filename:   PRODUCT_FILE,
+          folderPath: folder,
+        });
+        products.path  = file && file.ok ? file.path : null;
+        products.error = file && file.ok ? null : ((file && file.error) || 'not written');
+        if (products.path && opts.upload) {
+          products.upload = await window.electronAPI.googleSftp('upload',
+            { name: PRODUCT_FILE, data: _b64(toDelimited(products.columns, products.rows)) });
+        }
+      }
+    }
+
     const upload = opts.upload
-      ? await window.electronAPI.googleSftp('upload', inventory)
+      ? await window.electronAPI.googleSftp('upload', { name: INVENTORY_FILE, data: inventory })
       : null;
     return {
       ok: true,
       upload,
+      products,
       inventoryPath: inv.path,
       storePath:     store && store.ok ? store.path : null,
       storeError:    store && store.ok ? null : ((store && store.error) || 'not written'),
@@ -293,7 +476,15 @@ const GoogleFeed = (() => {
       } catch (e) {
         result = { ok: false, error: e.message };
       }
-      const error = result.ok ? (result.upload.ok ? '' : result.upload.error) : result.error;
+      /* A product feed that failed to upload is reported too. It is a
+         separate file and a separate Merchant Center source, so letting it
+         fail behind a green inventory upload is the silent-success trap. */
+      const productError = result.ok && result.products && result.products.upload &&
+        !result.products.upload.ok ? `Product feed: ${result.products.upload.error}` : '';
+      const error = result.ok
+        ? (result.upload.ok ? productError : result.upload.error)
+        : result.error;
+      result.syncError = error;
       const lastSuccess = error ? syncStatus().lastSuccess : Date.now();
       localStorage.setItem(SYNC_STATUS_KEY, JSON.stringify({ error, lastSuccess }));
       return result;
@@ -303,8 +494,10 @@ const GoogleFeed = (() => {
   }
 
   return {
-    INVENTORY_COLUMNS, STORE_COLUMNS, INVENTORY_FILE, STORE_FILE,
-    localTimestamp, availabilityFor, productId, gtinFor, excludedReason,
-    feedRow, buildInventory, buildStore, toDelimited, runNow, syncNow, syncStatus,
+    INVENTORY_COLUMNS, STORE_COLUMNS, PRODUCT_COLUMNS,
+    INVENTORY_FILE, STORE_FILE, PRODUCT_FILE,
+    localTimestamp, availabilityFor, productId, productKey, gtinFor, excludedReason,
+    fillTemplate, priceFor, feedRow, productRow, buildInventory, buildProducts,
+    buildStore, toDelimited, runNow, syncNow, syncStatus,
   };
 })();

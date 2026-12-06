@@ -803,30 +803,85 @@ till charges — including a running in-house sale.
 
 The POS writes two files to the configured feed folder.
 
-| File | What it is |
-|------|-----------|
-| `pos_inventory.txt` | One row per product: store code, id, barcode, availability, price, quantity |
-| `pos_store.txt` | One row: your store code and its postal address |
+| File | What it is | Which Merchant Center source reads it |
+|------|-----------|----------------------------------------|
+| `pos_inventory.txt` | One row per product: store code, id, barcode, availability, price, quantity | Point of sale sources, **or** Supplemental sources → local inventory (see 13d) |
+| `pos_products.txt` | The **product feed**: id, name, description, photo address, availability, price, brand, barcode, condition. Written only when a product photo address is set. | Product sources → Add product source (a **primary** source) |
+| `pos_store.txt` | One row: your store code and its postal address | Point of sale sources, store data |
 
-1. In Merchant Center, open **Data sources → Point of sale sources → Add inventory** and
-   register `pos_inventory.txt` for SFTP. Find the username, password and SHA256 fingerprint
-   under **SFTP and Google Cloud Storage**.
+**The product feed is the one Google needs first.** A local inventory row says *how many of
+product X are in this shop*; without a product source telling Google what product X **is**, there
+is nothing for it to attach to. Google's local product data specification asks for **id, name,
+description and a photograph** for everything sold in a store — a brand and a barcode for a new
+product, a price, and a landing page **only** if you want "product page with in-store
+availability". The POS has all of that except the **web address of each photo**, which is why
+there is a **Product photo address** box on the settings page: fill in the pattern your website
+serves photos at (`{source}`, `{pid}`, `{id}`, `{gtin}`, `{sku}` are substituted), and
+`pos_products.txt` is written alongside the inventory file. A product with **no photo in the POS
+is left out and counted** — Google will not take a product without a picture.
+
+Both files use the **same id** for a product, which is what lets Google join them. Uploads go
+products first, then inventory, for the same reason.
+
+**One SFTP connection serves every feed.** A Merchant Center account has a single SFTP account,
+and **the file name is what links an uploaded file to a data source** — so each file the POS
+writes needs its own source registered under that exact name, and the one set of credentials in
+POS covers both.
+
+1. In Merchant Center, register each file against the source that is to read it:
+   - `pos_products.txt` → **Data sources → Product sources → Add product source**, as a file
+     with that name. **Register this one first** — a stock row for a product Google has not been
+     told about has nothing to attach to, which is why the POS uploads products before stock.
+   - `pos_inventory.txt` → the source that matches your route (read section 13d first).
+
+   Then take the username, password and SHA256 fingerprint from
+   **Data sources → SFTP and Google Cloud Storage**. The POS connects to
+   `partnerupload.google.com:19321`.
 2. In POS, open **Settings → Products & Checkout → Google Local Listings**. Enter your
    Merchant Center ID and exact Store code from **Business Profile settings → Advanced settings**.
    Enter the Google SFTP details and click **Save settings**.
-3. Click **Test saved connection**, then **Sync inventory now**. Verify processing in Merchant Center.
-   A successful POS upload confirms the transfer to Google.
+3. Click **Test saved connection**, then **Sync inventory now**. A successful POS upload confirms
+   only that the file reached Google — **it does not mean Google accepted it**. Open the source in
+   Merchant Center and read its processing results. See section 13d before relying on any of this.
 4. Enable **Rebuild the feed automatically every day** and **Upload inventory after each daily
    feed build**, set the time and save. The POS catches up after the scheduled time and retries
    failures while it runs. If you register a store data source, upload `pos_store.txt` manually
    for first-time setup and store-detail changes.
 
-> **Confirm this with Google before relying on it.** Google documents the Point of sale route for POS
-> **vendors** submitting on behalf of their retailers, and does not say anywhere whether a single shop
-> may submit its own data. The buttons appear in your account, which suggests it is allowed — but ask
-> Merchant Center support to confirm before this becomes part of the daily routine.
+### 13d. Read this before you rely on it: Google must authorise the feed
 
-### 13d. If something is wrong
+**A successful upload is not acceptance, and this route is not open to every shop.** Merchant
+Center's **Point of sale sources** is Google's route for an **approved point-of-sale / inventory
+data provider** submitting on behalf of its retailer customers. The `target_customer_id` column in
+the file is **that retailer's** Merchant Center ID, and Google emails it to the provider once the
+retailer picks them as its data provider. Google's own Merchant API says it outright: *use the
+local-feeds-partnership route if you are an approved third-party data provider submitting on
+behalf of merchants; a merchant submitting its own local inventory directly should use the
+inventories route instead*.
+
+A shop uploading for itself holds no such authorisation, so Merchant Center reads the file, counts
+the rows, and refuses every one:
+
+> **Invalid target customer** — No permission to upload data for this customer.
+
+If you see that on **Data sources → your POS inventory file**, **nothing is wrong with the file the
+POS writes**. The rows parsed; the account is not permitted to send them. No Merchant Center ID you
+can type into the POS changes that — the fix is in Merchant Center, not here.
+
+**The two ways forward, both outside the POS:**
+
+| Option | What it involves | Does the POS help? |
+|--------|------------------|--------------------|
+| Use a listed data provider | Pick one of the providers Google lists, have them submit for you. Google emails them the Merchant Center ID to use. | Yes — put that ID in **Merchant Center ID** and the feed is already the right shape. |
+| Submit your own local inventory | **Data sources → Supplemental sources → add local inventory**. No provider needed, and no `target_customer_id`. | Not yet. It only tops up a **primary product feed**, and a primary feed needs **a photograph for every product** — which the McKesson catalogue, plain fixed-width text, does not have. |
+
+Until one of those is in place, leave **Upload inventory after each daily feed build** switched
+off: the POS will otherwise deliver a refused file every night. Once Merchant Center does report
+the source as accepted, tick **Merchant Center has accepted this feed** on the settings page — that
+is what clears the ⚠ warning, because the POS cannot read Merchant Center's processing results for
+itself.
+
+### 13e. If something is wrong
 
 | What you see | What it means |
 |--------------|---------------|
@@ -836,6 +891,8 @@ The POS writes two files to the configured feed folder.
 | A lot of "stock not tracked" | `qty_on_hand` is empty for those products — set stock levels on Products. |
 | A lot of "no retail price" | The product has no selling price. McKesson's **cost** is never used as one. |
 | Feed written but nothing on Google | Check the last upload in POS and the source processing results in Merchant Center. The store code is case-sensitive. |
+| **"Invalid target customer" / "No permission to upload data for this customer"** | **Not a file fault.** Point of sale sources is Google's route for an approved data provider submitting for its retailers — see section 13d. Nothing is published until Google authorises it. |
+| ⚠ "Google has not been confirmed as accepting the inventory feed" | The daily upload is on and nobody has confirmed Merchant Center accepts it. Read the source's processing results, then tick the box on the settings page or switch the daily upload off. |
 | Products rejected in Merchant Center | Most often the store code, or a healthcare-policy category. Merchant Center names the reason per product. |
 
 ---
@@ -957,7 +1014,8 @@ Keep these handy when setting up a pharmacy:
 | Sign-off (shift records) folder | any folder you create | Settings → Folders & Backup → Save Folders |
 | Sign-off email recipients | who should receive them | Settings → Email & Reports |
 | Nightly backup folder | OneDrive / network / encrypted drive | Settings → Folders & Backup → Save Folders |
-| Google Merchant Center ID | top right in Merchant Center | Settings → Products & Checkout → Google Local Listings |
+| Google Merchant Center ID | top right in Merchant Center — but read section 13d first | Settings → Products & Checkout → Google Local Listings |
+| Google product photo address | the address your website serves product photos at | Settings → Products & Checkout → Google Local Listings |
 | Google store code | your Google Business Profile | Settings → Products & Checkout → Google Local Listings |
 | Google feed folder | any folder you create | Settings → Folders & Backup → Save Folders |
 | Thermal printer | Windows installed printer | Settings → Printing → Receipt Printer |
@@ -1065,4 +1123,4 @@ Copy it from the old account to the new one.
 
 ---
 
-*Pharmacy POS — User & Setup Guide · v2.1.46*
+*Pharmacy POS — User & Setup Guide · v2.1.49*

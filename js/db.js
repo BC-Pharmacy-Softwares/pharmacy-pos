@@ -1822,6 +1822,16 @@ const DB = (() => {
     return getHandheldProductPage(body.barcode);
   }
 
+  /* Which products have a photo at all, as ONE query. Google's local product
+     data spec is blunt about it — "If you have no image of the item, you
+     cannot submit the item" — so the product feed has to know, for every
+     product it is about to write, whether a photo exists. Asking per product
+     would be a query per row on a table the catalogue fills (gotcha 21). */
+  function productPhotoKeys() {
+    return new Set(all('SELECT source, product_id FROM product_photos')
+      .map(row => `${row.source}:${row.product_id}`));
+  }
+
   function getProductPhoto(source, id) {
     return get('SELECT jpeg FROM product_photos WHERE source=? AND product_id=?', [source, id])?.jpeg ?? null;
   }
@@ -2207,7 +2217,7 @@ const DB = (() => {
     queryCatalogProducts, queryCustomProducts, getProductFacets, splitTags, normTags: _normTags,
     getCategoryCounts, renameCategory,
     exportDb, updateCatalogProduct, adjustStock, getHandheldProduct, recordHandheldCount, getLowStockProducts, searchProducts,
-    setGoogleProduct, getGoogleSelectedProducts, canSyncShopProduct, setShopProduct, getShopProducts, productPhotoHash, rememberShopListings, recordWebOrder,
+    setGoogleProduct, getGoogleSelectedProducts, canSyncShopProduct, setShopProduct, getShopProducts, productPhotoHash, productPhotoKeys, rememberShopListings, recordWebOrder,
     getHandheldProductPage, getProductPhoto, saveHandheldProductPage, recordHandheldReceipt,
     queueHandheldShelfTags, getHandheldShelfTags, clearHandheldShelfTags,
     upsertProducts, upsertProductsSelective, getProductCount, getLastSyncTime,

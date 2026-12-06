@@ -107,6 +107,9 @@ const SETTINGS_SEARCH = [
   { t: 'Google store code',                 tab: 'google', sel: '#gf-store',         k: 'google business profile store code local listings' },
   { t: 'What Google publishes (categories)', tab: 'google', sel: '#gf-cats',         k: 'google local listings categories opt in publish shelf' },
   { t: 'Build the Google feed now',         tab: 'google', sel: '#gf-run',           k: 'google local inventory feed merchant center upload export' },
+  { t: 'Google has accepted the feed',      tab: 'google', sel: '#gf-authorized',    k: 'google invalid target customer no permission upload data provider authorised rejected' },
+  { t: 'Google product photo address',      tab: 'google', sel: '#gf-image',         k: 'google product feed image link photo address primary source picture' },
+  { t: 'Google product page address',       tab: 'google', sel: '#gf-link',          k: 'google product feed link landing page url' },
   { t: 'Google feed folder',                tab: 'folders', sel: '#fd-google',       k: 'google local inventory feed file folder merchant center' },
   { t: 'Add a staff member',                tab: 'staff', sel: '#new-staff-name',      k: 'employee new user person' },
   { t: 'Staff PIN / change PIN',            tab: 'staff', sel: '#new-staff-pin',       k: 'password login code' },
@@ -4934,12 +4937,48 @@ class SettingsScreen {
           <strong>never</strong> sent, whatever you tick.
         </div>
 
+        <div style="background:#f8d7da;color:#58151c;border-radius:var(--radius);padding:10px 14px;
+              font-size:13px;max-width:780px;line-height:1.6;margin-bottom:18px;">
+          <strong>Google has to authorise this feed before a single row is published, and that is
+          not automatic.</strong> These files use Merchant Center's <em>Point of sale sources</em>
+          route, which Google documents for an <strong>approved point-of-sale / inventory data
+          provider</strong> sending data on behalf of its retailer customers. The
+          <code>target_customer_id</code> column is that retailer's Merchant Center ID, and Google
+          emails it to the provider once the retailer picks them. A shop uploading for itself has
+          no such authorisation, so Merchant Center answers
+          <em>&ldquo;Invalid target customer &mdash; No permission to upload data for this
+          customer&rdquo;</em> and publishes nothing. If you see that under
+          <strong>Data sources</strong>, nothing is wrong with the file this POS writes: every row
+          was read and then refused on permission.
+          <div style="margin-top:8px;">Two ways forward, and both are done in Merchant Center, not
+            here:
+            <ul style="margin:6px 0 0 18px;padding:0;">
+              <li>Have one of the data providers Google already lists submit for you, and put the
+                Merchant Center ID Google gives them in the box below.</li>
+              <li>Or submit your own stock as a <strong>supplemental source</strong>
+                (Data sources &rarr; Supplemental sources &rarr; add local inventory). That needs
+                no provider &mdash; but it only tops up a <strong>primary product feed</strong>,
+                and a primary feed needs a <strong>photograph of every product</strong>, which a
+                plain-text wholesaler catalogue does not have.</li>
+            </ul>
+          </div>
+          <label style="display:flex;align-items:flex-start;gap:8px;margin-top:10px;">
+            <input type="checkbox" id="gf-authorized" ${c.google_feed_authorized === 'true' ? 'checked' : ''} />
+            <span>Merchant Center has accepted this feed &mdash; it reports no
+              &ldquo;Invalid target customer&rdquo; issue. Tick this only after reading the
+              source's processing results yourself; the POS cannot see them.</span>
+          </label>
+        </div>
+
         <div class="form-group">
           <label for="gf-merchant">Merchant Center ID</label>
           <input type="text" id="gf-merchant" value="${esc(c.google_merchant_id || '')}"
                  placeholder="e.g. 112339909" style="max-width:260px;" />
           <div style="font-size:12px;color:var(--text-muted);margin-top:4px;">
-            Top right of Merchant Center, beside your account name.
+            Written into the feed as <code>target_customer_id</code>, which Google defines as the
+            Merchant Center ID of the <strong>retailer the data is for</strong>. If a data provider
+            submits for you, use the ID Google gave them. Your own ID is top right in Merchant
+            Center beside the account name &mdash; but on its own it authorises nothing.
           </div>
         </div>
 
@@ -4980,6 +5019,33 @@ class SettingsScreen {
         </div>
 
         <div class="form-group">
+          <label for="gf-image">Product photo address (product feed)</label>
+          <input type="text" id="gf-image" value="${esc(c.google_product_image || '')}"
+                 placeholder="https://www.example.com/photo/{source}/{pid}.jpg" style="max-width:520px;" />
+          <div style="font-size:12px;color:var(--text-muted);margin-top:4px;max-width:700px;">
+            Fill this in to write <code>pos_products.txt</code> as well &mdash; the
+            <strong>product feed</strong> Google needs before any local stock figure means
+            anything. Google will not take a product without a picture, so this is the web address
+            of each product's photo. Use <code>{source}</code> (catalog or custom),
+            <code>{pid}</code> (the POS row number &mdash; the same pair the website shop is sent
+            photos under), <code>{id}</code> (the feed id, e.g. MK-002845), <code>{gtin}</code> or
+            <code>{sku}</code>. Products with no photo in the POS are left out and counted.
+            Leave blank and no product feed is written.
+          </div>
+        </div>
+
+        <div class="form-group">
+          <label for="gf-link">Product page address (optional)</label>
+          <input type="text" id="gf-link" value="${esc(c.google_product_link || '')}"
+                 placeholder="https://www.example.com/product/{id}" style="max-width:520px;" />
+          <div style="font-size:12px;color:var(--text-muted);margin-top:4px;max-width:700px;">
+            Same placeholders. Optional: Google needs a landing page only for
+            &ldquo;product page with in-store availability&rdquo;, not for a free local listing.
+            It is written only if every product gets one.
+          </div>
+        </div>
+
+        <div class="form-group">
           <label>Feed folder</label>
           <div style="font-size:13px;">
             ${folder ? `<code>${esc(folder)}</code>`
@@ -5011,9 +5077,34 @@ class SettingsScreen {
 
         <div style="margin-top:24px;max-width:780px;">
           <h4>Google SFTP upload</h4>
-          <p>In Merchant Center, register <code>pos_inventory.txt</code> under Point of sale
-            sources &rarr; Add inventory. Copy the credentials from SFTP and Google Cloud Storage.
-            The POS connects to <code>partnerupload.google.com:19321</code>.</p>
+          <p><strong>One connection serves every feed.</strong> A Merchant Center account has a
+            single SFTP account &mdash; username, password and fingerprint from
+            <strong>Data sources &rarr; SFTP and Google Cloud Storage</strong> &mdash; and
+            <em>the file name is what links an uploaded file to a data source</em>. So each file
+            the POS writes needs its own source registered under that exact name, and one set of
+            credentials here covers both. The POS connects to
+            <code>partnerupload.google.com:19321</code>.</p>
+          <table style="width:100%;border-collapse:collapse;font-size:13px;margin-bottom:12px;">
+            <tr style="text-align:left;border-bottom:1px solid var(--border);">
+              <th style="padding:4px 8px 4px 0;">File the POS uploads</th>
+              <th style="padding:4px 8px 4px 0;">Register it here</th>
+            </tr>
+            <tr style="border-bottom:1px solid var(--border);">
+              <td style="padding:6px 8px 6px 0;"><code>pos_products.txt</code> &mdash; the product
+                feed, written when a product photo address is set above</td>
+              <td style="padding:6px 8px 6px 0;">Data sources &rarr; <strong>Product sources</strong>
+                &rarr; Add product source &rarr; file, named <code>pos_products.txt</code></td>
+            </tr>
+            <tr>
+              <td style="padding:6px 8px 6px 0;"><code>pos_inventory.txt</code> &mdash; how many of
+                each are on the shelf</td>
+              <td style="padding:6px 8px 6px 0;">The source that matches your route &mdash;
+                <strong>read the red note at the top of this page first</strong></td>
+            </tr>
+          </table>
+          <p>Products are uploaded <strong>before</strong> stock figures, because a stock row for a
+            product Google has not been told about has nothing to attach to. Register the product
+            source first for the same reason.</p>
           <div class="form-group">
             <label for="gf-sftp-user">SFTP username</label>
             <input id="gf-sftp-user" type="text" autocomplete="off" value="${esc(sftp.username || '')}" />
@@ -5036,7 +5127,7 @@ class SettingsScreen {
           <div style="display:flex;gap:8px;flex-wrap:wrap;">
             <button class="btn btn-primary" id="gf-save">Save settings</button>
             <button class="btn btn-outline" id="gf-test">Test saved connection</button>
-            <button class="btn btn-outline" id="gf-sync">Sync inventory now</button>
+            <button class="btn btn-outline" id="gf-sync">Upload the feeds now</button>
           </div>
           <p id="gf-sftp-status" role="status"></p>
           <div id="gf-last-upload">Last successful upload: ${esc(lastUpload)}</div>
@@ -5105,6 +5196,9 @@ class SettingsScreen {
         google_feed_enabled:    String(rebuildDaily),
         google_feed_time:       content.querySelector('#gf-time').value || '05:00',
         google_sftp_enabled:    String(uploadDaily),
+        google_feed_authorized: String(content.querySelector('#gf-authorized').checked),
+        google_product_image:   content.querySelector('#gf-image').value.trim(),
+        google_product_link:    content.querySelector('#gf-link').value.trim(),
       });
       return 'Google Local Listings settings saved.';
     });
@@ -5116,14 +5210,25 @@ class SettingsScreen {
       return 'Connected to Google SFTP.';
     });
 
-    withGoogleStatus(sync, sftpStatus, 'Building and uploading inventory…', async () => {
+    withGoogleStatus(sync, sftpStatus, 'Building and uploading the feeds…', async () => {
       if (connectionChanged() || !savedConnection) throw new Error('Save the SFTP connection first.');
       const result = await GoogleFeed.syncNow();
-      const error = result.ok ? result.upload.error : result.error;
+      const error = result.syncError;
       content.querySelector('#gf-sync-error')?.remove();
       if (error) throw new Error(error);
       content.querySelector('#gf-last-upload').textContent = 'Last successful upload: ' + new Date().toLocaleString();
-      return `Uploaded ${result.rows} inventory rows. Check the source in Merchant Center for processing results.`;
+      /* Both files are named, because "it uploaded" meaning only half of it
+         went is the silent-success trap this page already exists to avoid. */
+      const p = result.products;
+      const sentProducts = p && p.rows ? p.rows.length : 0;
+      const why = !p ? 'set a product photo address above to write one'
+        : p.error ? p.error
+        : 'no product qualified — every one was left out, see Build the feed now';
+      const sent = sentProducts
+        ? `${sentProducts} rows to pos_products.txt and ${result.rows} to pos_inventory.txt`
+        : `${result.rows} rows to pos_inventory.txt and no product feed (${why})`;
+      return `Delivered ${sent}. Delivery is not acceptance — open Data sources in ` +
+        `Merchant Center and read the processing results for each source.`;
     });
 
     run.addEventListener('click', async () => {
@@ -5132,9 +5237,11 @@ class SettingsScreen {
       let res;
       try {
         res = await GoogleFeed.runNow({
-          merchantId: content.querySelector('#gf-merchant').value.trim(),
-          storeCode:  content.querySelector('#gf-store').value.trim(),
-          categories: chosen(),
+          merchantId:    content.querySelector('#gf-merchant').value.trim(),
+          storeCode:     content.querySelector('#gf-store').value.trim(),
+          categories:    chosen(),
+          imageTemplate: content.querySelector('#gf-image').value.trim(),
+          linkTemplate:  content.querySelector('#gf-link').value.trim(),
         });
       } catch (e) {
         res = { ok: false, error: e.message };
@@ -5156,8 +5263,32 @@ class SettingsScreen {
         ` of ${res.considered} looked at.` +
         `<div style="color:var(--text-muted);margin-top:4px;">${esc(res.inventoryPath || '')}</div>` +
         (left ? `<div style="color:var(--text-muted);margin-top:4px;">Left out: ${left}</div>` : '') +
-        (res.storeError ? `<div style="color:#664d03;margin-top:4px;">The store file was not written: ${esc(res.storeError)}</div>` : '');
+        (res.storeError ? `<div style="color:#664d03;margin-top:4px;">The store file was not written: ${esc(res.storeError)}</div>` : '') +
+        productLine(res.products);
     });
+
+    /* The product feed is a separate file and a separate Merchant Center
+       source, so it gets its own line rather than being folded into the
+       inventory count — a reader must be able to see that one was written
+       and the other was not. */
+    function productLine(p) {
+      if (!p) return `<div style="color:var(--text-muted);margin-top:8px;">No product feed written &mdash;` +
+        ` set a product photo address above to write <code>pos_products.txt</code>.</div>`;
+      if (p.error) return `<div style="color:#664d03;margin-top:8px;">Product feed: ${esc(p.error)}</div>`;
+      if (!p.rows.length) return `<div style="color:#664d03;margin-top:8px;">Product feed: nothing` +
+        ` qualified of ${p.considered} looked at` +
+        (Object.keys(p.skipped || {}).length
+          ? ` &mdash; ${Object.entries(p.skipped).map(([why, n]) => `${n} ${esc(why)}`).join(' &middot; ')}`
+          : '') + `.</div>`;
+      const left = Object.entries(p.skipped || {}).map(([why, n]) => `${n} ${esc(why)}`).join(' &middot; ');
+      return `<div style="margin-top:8px;"><span style="color:var(--success);">&#10003; ` +
+        `${p.rows} product${p.rows === 1 ? '' : 's'} in the product feed</span>` +
+        ` of ${p.considered} looked at.` +
+        `<div style="color:var(--text-muted);">${esc(p.path || '')}</div>` +
+        (left ? `<div style="color:var(--text-muted);">Left out: ${left}</div>` : '') +
+        (p.noBrand ? `<div style="color:#664d03;">${p.noBrand} have no brand &mdash; Google asks for one on a new product.</div>` : '') +
+        `</div>`;
+    }
   }
 
   async _renderFolders(content) {

@@ -243,7 +243,7 @@ const Scheduler = (() => {
           lastDone !== today && Date.now() >= nextGoogleAttempt) {
         nextGoogleAttempt = Date.now() + 15 * 60 * 1000;
         const res = upload ? await GoogleFeed.syncNow() : await GoogleFeed.runNow();
-        const error = res.ok ? res.upload?.error : res.error;
+        const error = res.ok ? (res.syncError || res.upload?.error) : res.error;
         if (res.ok && !upload) await Config.set('google_last_feed', today);
         if (error) console.error('Scheduler: Google feed failed:', error);
       }

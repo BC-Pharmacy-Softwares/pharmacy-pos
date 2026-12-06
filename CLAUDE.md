@@ -48,7 +48,7 @@ is a Mac (this repo). **Claude cannot run the app** — the user tests on Window
 - **Must stay in sync with** `electron-app/package.json` `"version"` (that names the installer `.exe`).
 - Shown in-app on the **login screen** and **Settings top-right**.
 - Scheme: `MAJOR.MINOR.PATCH`. Most builds = PATCH bump.
-- **Current version: 2.1.47**
+- **Current version: 2.1.49**
 - When making a build, bump both files and note it in the Work Log below.
 
 ---
@@ -274,21 +274,43 @@ pharmacy-pos/
     legitimate setup WinRx cannot contribute to, and a badge that is always lit gets ignored.
 
 
-20. **Google Local Listings: the feed is OPT-IN per category, and "can a single shop send its own
-    data?" is STILL UNCONFIRMED.** Two different Google routes get confused, and only one is usable
-    here. The **ordinary Merchant Center product feed** requires `image_link` for every item — *"If
-    you have no image of the item, you cannot submit the item"* — and the McKesson catalogue is
-    fixed-width text with no pictures, so that route is closed. The **Point of sale sources** route
-    (Merchant Center → Data sources → Point of sale sources; this is what Pointy became) needs no
-    image, title or description at all: Google identifies the product from its **GTIN**. Its
-    inventory feed wants exactly `target_customer_id`, `store_code`, `id`, `gtin`, `availability`,
-    `price`, `timestamp`, with `quantity` optional — all of which the POS already holds.
-    **But every Google page frames that route as a POS *vendor* submitting for its retailers**
-    ("Authorize your POS/inventory data provider", "You can only use providers that are listed
-    here"), and none describes a merchant submitting its own. The buttons are live in this
-    pharmacy's account, so it may be allowed — **ask Merchant Center support before treating this as
-    working.** Google also wants 50+ identifiable products and a claimed, verified Business Profile
+20. **Google Local Listings: ANSWERED on 2026-12-06 — Point of sale sources is NOT open to a shop
+    submitting for itself, and the feed is OPT-IN per category.** 2.1.23 to 2.1.47 shipped this
+    against an unconfirmed assumption; Merchant Center settled it by refusing all 41 rows with
+    **"Invalid target customer — No permission to upload data for this customer"**, 0 affected
+    stores. The file parsed; the account is not allowed to send it.
+    **The evidence, so nobody re-litigates it.** Google's Merchant API says it outright: *"Use the
+    LFP sub-API if you are an approved third-party data provider submitting local data on behalf of
+    merchants. If you are a merchant submitting your own local inventory directly, use the
+    Inventories sub-API instead."* The partnership page lists **named current data partners**
+    (Shopify, Locally, Epicor…) and says *"You must be working with an approved third party data
+    provider."* And "How to onboard a retailer" describes the handshake: the **retailer picks the
+    provider in Merchant Center**, which *"sends an email to you with the retailer name, Merchant
+    Center ID, and POS data provider account ID"* — **that email IS the authorisation**, and
+    `target_customer_id` is the ID it carries. So the column was never wrong and **no value of it
+    fixes this**: there is no authorisation behind the upload. Do not "fix" this by changing the
+    number, and do not reopen the question without new evidence.
+    **The merchant's OWN route, which IS open:** a **primary product source** (Data sources →
+    Product sources) plus **Supplemental sources → add local inventory**. The local inventory
+    source carries **no `target_customer_id`** — `store_code`, `id`, `quantity`, `price`,
+    `availability` — and *"Use the same ID values in both your product data and local inventory
+    data"*, which is why `productId()` is asked by both builders and neither invents one.
+    The **local product data spec** (answer/14779112, not the online one) is shorter than people
+    expect: **id, title, description and image_link required**; `gtin` required for a new product
+    that has one; `brand` required for a new product; `price` recommended here and required in the
+    inventory source; and **`link` is OPTIONAL for a free local listing** — required only for
+    "product page with in-store availability". The one genuine blocker is the photo: *"If you have
+    no image of the item, you cannot submit the item."* 2.1.48 writes `pos_products.txt` for this
+    route, taking each photo's **web address from a template the owner sets** (`{source}`, `{pid}`,
+    `{id}`, `{gtin}`, `{sku}`) — the POS cannot know where somebody else's website serves a
+    picture, so it asks instead of guessing, and a product with no photo in the POS is skipped and
+    counted. Google also wants 50+ identifiable products and a claimed, verified Business Profile
     whose **case-sensitive** store code matches the feed.
+    **A successful SFTP upload is NOT acceptance**, and the POS cannot read Merchant Center's
+    processing results — so the page says so, and `SettingsHealth` warns while the daily upload
+    runs without the owner having confirmed Google accepts it (`google_feed_authorized`). That tick
+    box exists because an unknown somebody must look up is better recorded than assumed; it also
+    stops the warning being a badge that is lit for ever (gotcha 11).
     Three rules `js/utils/google-feed.js` exists to hold, and a test fails on each:
     **(a) Nothing is published unless somebody ticked its category.** An opt-OUT list would publish
     a new McKesson category the day it appeared in the catalogue. Google's Healthcare & medicines
@@ -419,6 +441,136 @@ pharmacy-pos/
 ---
 
 ## Work Log (newest first — append new entries here)
+
+### 2026-12-06 — Both feeds up the one SFTP connection (POS 2.1.49)
+**Said, with a screenshot of Point of sale sources showing `pos_inventory.txt` / POS inventory /
+File / updated 08:03 PST: "it would need to connect POS feed too via SFTP".** No
+`main.js`/`preload.js` change (2.1.48 already did that half), but **rebuild** so
+`resources/app/` keeps up.
+
+- **The screenshot is useful evidence in its own right: the SFTP half WORKS.** Google shows the
+  source updated at 08:03 PST, so the file is reaching `partnerupload.google.com:19321`, being
+  read and being processed. What follows the processing is the permission refusal of 2.1.48's
+  entry, not a transport fault. Worth recording so nobody debugs the connection again.
+- **Checked rather than assumed, and all three answers matter.** Google's "How to submit product
+  data sources using SFTP": the host is the same one for every file-based source — *"partnerupload
+  .google.com is our SFTP server where you will send your feed"*, port *"19321"* — there is no
+  separate host for a product feed; the account has **one** SFTP account (*"Your Merchant Center
+  account already has an SFTP account"*), not one per source; and **the file name is the link** —
+  *"Enter the filename of your product data file, this links the Data Source to the file."*
+  So 2.1.48's code was already right: one saved connection, two file names, both uploaded.
+- **What was wrong was that you could not TELL.** The button said *Sync inventory now* and the
+  result counted inventory rows only, so a run that uploaded both read as a run that uploaded one
+  — the same shape of fault as reporting a delivery as an acceptance. It now says
+  **Upload the feeds now**, and the result names both files and both counts.
+- **An empty product feed no longer prints a tick.** If a photo address is set and nothing
+  qualifies, the result says so with the count looked at and the reasons, instead of
+  *"✓ 0 products"*. And the sync line distinguishes the three cases that look alike: no photo
+  address set, a photo address that produced an error, and a photo address that produced nothing.
+- **The SFTP section of the page is now a two-row table** naming which file goes to which data
+  source — `pos_products.txt` to **Product sources → Add product source** (a primary source),
+  `pos_inventory.txt` to whichever source the route decides — plus the two facts above, because
+  a pharmacy hunting for a second set of SFTP credentials will not find one. README §13c rewritten
+  the same way, with the product source registered **first**: products upload before stock, and
+  a stock row for a product Google has not been told about has nothing to attach to.
+- **Tests — `tests/google-feed.test.js` 189** (was 182): the page states the one-connection and
+  file-name-links-the-source rules, the product feed is named as a primary product source, the
+  host appears once in the renderer and matches `main.js`, the button no longer claims to upload
+  only the inventory, the result names both files, and an empty product feed says so. All 17
+  suites green.
+- **Still not seen on Windows**, and still nothing of ours accepted by Google. The upload path
+  itself is unchanged from 2.1.48; this release is what the screen says about it.
+- `?v=`: `version.js`(78), `settings.js`(102).
+
+### 2026-12-06 — Why Google refused the feed, and the product feed it actually needs (POS 2.1.48)
+*Never released on its own: 2.1.48 and 2.1.49 were written in one working tree and ship as the
+single commit tagged `v2.1.49`. The version files only ever read 2.1.48 in passing, so no PC
+reports it — the same situation as 1.4.6 → 1.4.7, and deliberately not the 1.4.20 one, where a
+version was documented and then never tagged at all.*
+**Reported with the Merchant Center report: "Your POS inventory file — 1 issue found —
+Invalid target customer · No permission to upload data for this customer · 41 affected POS
+inventories · 0 affected stores", then, with the generated file and a screenshot of an empty
+Primary sources tab: "this the file it created and need ability to create product feed too".**
+⚠ `electron-app/main.js` changed (the SFTP upload now takes a file name) → **REBUILD REQUIRED.**
+
+- **THE ANSWER TO THE QUESTION GOTCHA 20 HAS CARRIED SINCE 2.1.23, AND IT IS NO.** Point of sale
+  sources is Google's route for an **approved third-party POS/inventory data provider** submitting
+  on behalf of its retailer customers. Google's Merchant API states it plainly — *"Use the LFP
+  sub-API if you are an approved third-party data provider… If you are a merchant submitting your
+  own local inventory directly, use the Inventories sub-API instead"* — the partnership page lists
+  named partners and says *"You must be working with an approved third party data provider"*, and
+  the onboarding page describes the handshake that issues `target_customer_id`: the retailer picks
+  the provider, and Google **emails the provider** the retailer's Merchant Center ID. That email is
+  the authorisation. This pharmacy never had one, so the rows were read and refused.
+- **The POS was not writing a wrong number.** `target_customer_id` is, correctly, the retailer's
+  Merchant Center ID, and the owner's file (checked line by line) is well formed: tab-delimited,
+  eight columns, `5598455755`, a 20-digit store code, `MK-…` ids, 14-digit GTINs, `12.99 CAD`,
+  and a local timestamp with a `-07:00` offset. **No code change could have fixed the rejection**,
+  which is why option (a) of the brief was ruled out rather than attempted. Gotcha 20 is rewritten
+  with the quotes so this is not re-derived or re-guessed.
+- **What this release builds instead: the primary product feed (`pos_products.txt`).** The owner's
+  own screenshot shows **Primary sources: No results** — the real reason nothing could ever appear,
+  independent of the permission error. A local inventory row says how many of product X are on the
+  shelf; with no product source, there is no product X. The **local** product data spec
+  (answer/14779112, not the online one) wants id, title, description and image_link; gtin and brand
+  for a new product; price recommended; and **link optional for a free local listing** — so the
+  link column is written **only when every row has one**, rather than being filled with a guess.
+- **The one thing the POS genuinely cannot know is where a photo lives**, so it asks: a
+  **Product photo address** template (`{source}`, `{pid}`, `{id}`, `{gtin}`, `{sku}`), with
+  `{source}`/`{pid}` deliberately being the same pair the website shop is sent photos under in
+  2.1.46. A template that is blank, still holds a placeholder, or does not come out as an `https`
+  URL yields nothing and the row is **skipped and counted** — the rule (c) this file exists to
+  hold. A product with **no photo in the POS** is skipped before the template is even used, so a
+  dead image URL is never published as a fact.
+- **One builder, still.** `buildProducts` shares `productId`, `gtinFor`, `excludedReason` and the
+  category walk with `buildInventory` — the walk was lifted into `eachSelectedProduct` rather than
+  copied, because two walks is how the two files would come to disagree about which products exist,
+  and **Google joins them on the id**. `DB.effectivePrice` is now called from one new helper,
+  `priceFor`, so the file still holds exactly one call to the till's price rule and the existing
+  test asserting that passes unchanged. Products are uploaded **before** the inventory, since a
+  stock row for an id Google has never seen has nothing to attach to.
+- **`DB.productPhotoKeys()` is one query, not one per product** (gotcha 21) — the catalogue fills
+  `product_photos`, and asking per row is the fault 2.1.25 was spent removing.
+- **The silent-success half.** A successful SFTP upload means the file arrived, not that Google
+  took it, and the POS cannot read Merchant Center's processing results. So: the sync line now says
+  *"Delivery is not acceptance"* and names where to read the result; the page carries the exact
+  rejection text, says plainly that the file is not at fault, and lists the two real ways forward;
+  and **`SettingsHealth` warns** while the daily upload runs and nobody has ticked *Merchant Center
+  has accepted this feed*. The tick box is the owner recording an answer the POS cannot see — and
+  it is what stops the warning becoming a badge that is always lit (gotcha 11).
+- **`main.js`:** the SFTP upload takes `{ name, data }` and accepts **only** `pos_inventory.txt` or
+  `pos_products.txt` — a file name from the renderer is never trusted as a path. A bare string
+  still means the inventory file, so an older renderer against a newer build keeps working.
+- **Tests — `tests/google-feed.test.js` 182** (was 105): every product column and its order, the
+  same id and GTIN in both files, the photo address built from the template, the four ways a
+  template refuses to guess, percent-encoding, link appearing only when every row has one, a
+  product with no photo/name/barcode left out, BTC and narcotics refused here too, a missing brand
+  counted rather than dropped, no photo address meaning no product feed at all, and end to end: two
+  files written, uploaded in the right order under their own names, naming the product by the same
+  id, with a product-feed upload failure reported rather than hidden behind a green inventory. Plus
+  the page's wording, the health warning, the search entries and the `main.js` allow-list.
+  **All 17 suites green.**
+- **Three of my own expectations were wrong, not the code** — `products.rows` is the array, not a
+  count, and I had the upload order backwards in the test twice. Eighth time in this project;
+  the ordering one was worth keeping as a deliberate assertion rather than relaxing.
+- **NOT verified on Windows, and no file of ours has ever been accepted by Google.** The product
+  feed's shape comes from Google's published local product data spec, not from an upload that
+  worked, and it has never met a real Merchant Center source. **First things on the till:**
+  (1) Settings → Products & Checkout → Google Local Listings — read the red note, and switch
+  *Upload inventory after each daily feed build* **off** until Google accepts something, or the POS
+  delivers a refused file every night. (2) Put the pattern your website serves product photos at in
+  **Product photo address** and press **Build the feed now**; `pos_products.txt` should appear in
+  the feed folder — open it in Notepad and check one photo address in a browser before uploading.
+  (3) Register it in Merchant Center under **Data sources → Product sources → Add product source**,
+  upload, and read the processing results. (4) Only then is the local inventory half worth
+  retrying, as a **Supplemental source**, not as Point of sale sources.
+- **Still open, and it is not a POS question:** whether this pharmacy's website serves product
+  photos at a stable public address at all. If it does not, the product feed has nothing to put in
+  `image_link`, and Google's rule — *"If you have no image of the item, you cannot submit the
+  item"* — closes the merchant route too. Ask the website side for the photo URL pattern before
+  spending any more time here.
+- `?v=`: `version.js`(77), `db.js`(53), `google-feed.js`(4), `scheduler.js`(6),
+  `settings-health.js`(14), `settings.js`(101).
 
 ### 2026-12-05 — Daily Google SFTP inventory sync (POS 2.1.47)
 - Configure and test Google SFTP in Google Local Listings. The POS can upload inventory on demand

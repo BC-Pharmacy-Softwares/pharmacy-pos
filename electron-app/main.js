@@ -543,8 +543,18 @@ function registerIpcHandlers() {
       }
       if (action !== 'test' && action !== 'upload') return { ok: false, error: 'Unknown Google SFTP request.' };
       if (!saved) return { ok: false, error: 'Save the Google SFTP connection first.' };
-      if (action === 'upload' && (typeof value !== 'string' || !value)) {
-        return { ok: false, error: 'Build the inventory feed before uploading.' };
+      /* The renderer says which file it is uploading, so only the two names
+         Merchant Center is told to expect are accepted — never a path the
+         page made up. A bare string is still the inventory file, so an older
+         renderer against a newer build keeps working. */
+      let uploadName = '', uploadData = '';
+      if (action === 'upload') {
+        uploadName = typeof value === 'string' ? 'pos_inventory.txt' : String(value?.name || '');
+        uploadData = typeof value === 'string' ? value : String(value?.data || '');
+        if (uploadName !== 'pos_inventory.txt' && uploadName !== 'pos_products.txt') {
+          return { ok: false, error: 'That is not a Google feed file the POS writes.' };
+        }
+        if (!uploadData) return { ok: false, error: 'Build the feed before uploading.' };
       }
       if (googleSftpBusy) return { ok: false, error: 'A Google SFTP request is already running.' };
       googleSftpBusy = true;
@@ -572,8 +582,8 @@ function registerIpcHandlers() {
             client.sftp((error, sftp) => {
               if (error) return finish('Could not open the Google SFTP session.');
               if (action === 'test') return finish();
-              sftp.writeFile('pos_inventory.txt', Buffer.from(value, 'base64'), error => {
-                finish(error ? 'Google SFTP could not write pos_inventory.txt.' : null);
+              sftp.writeFile(uploadName, Buffer.from(uploadData, 'base64'), error => {
+                finish(error ? `Google SFTP could not write ${uploadName}.` : null);
               });
             });
           });

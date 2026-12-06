@@ -196,6 +196,15 @@ const SettingsHealth = (() => {
         add('google', 'warn', 'No categories or individual products are selected for Google.', '#gf-cats');
       if (c.google_feed_enabled === 'true' && !c.google_feed_folder)
         add('folders', 'warn', 'The daily Google feed is on but has no folder to write to.', '#fd-google');
+      /* Point of sale sources is Google's route for an APPROVED data provider
+         submitting for its retailer customers, so a shop uploading for itself
+         is refused with "Invalid target customer — No permission to upload data
+         for this customer" and publishes nothing. The POS cannot read Merchant
+         Center's processing results, so uploading nightly into a refusal is
+         silent failure (1.4.10 / 2.1.1). Clears when the owner confirms Merchant
+         Center has accepted it, so it is not a badge that is lit for ever. */
+      if (c.google_sftp_enabled === 'true' && c.google_feed_authorized !== 'true')
+        add('google', 'warn', 'Google has not been confirmed as accepting the inventory feed — Point of sale sources needs an approved data provider, so the upload may be publishing nothing.', '#gf-authorized');
     }
 
     if (c.auto_backup_enabled !== 'true') add('backup', 'warn', 'Nightly backup is off.', '#auto-backup-enabled');

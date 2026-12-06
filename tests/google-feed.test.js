@@ -23,6 +23,7 @@ const setSrc   = read('js/screens/settings.js');
 const healthSrc = read('js/utils/settings-health.js');
 const schedSrc = read('js/utils/scheduler.js');
 const indexSrc = read('index.html');
+const mainSrc  = read('electron-app/main.js');
 
 let passed = 0, failed = 0;
 const check = (name, actual, expected) => {
@@ -69,9 +70,10 @@ const DB = {
 };
 const GF = new Function('DB', 'WebcatParser',
   slice(feedSrc, '  const INVENTORY_COLUMNS', '  function _b64(', 'feed core') +
-  `; return { INVENTORY_COLUMNS, STORE_COLUMNS, INVENTORY_FILE, STORE_FILE, localTimestamp,
-              availabilityFor, productId, gtinFor, excludedReason, feedRow, buildInventory,
-              buildStore, toDelimited };`)(DB, WebcatParser);
+  `; return { INVENTORY_COLUMNS, STORE_COLUMNS, PRODUCT_COLUMNS, INVENTORY_FILE, STORE_FILE,
+              PRODUCT_FILE, localTimestamp, availabilityFor, productId, productKey, gtinFor,
+              fillTemplate, priceFor, excludedReason, feedRow, productRow, buildInventory,
+              buildProducts, buildStore, toDelimited };`)(DB, WebcatParser);
 
 const CTX = { merchantId: '112339909', storeCode: '0001', currency: 'CAD', timestamp: '2026-11-30T05:00:00-08:00' };
 const base = extra => Object.assign({
@@ -269,9 +271,130 @@ ok('a failed run stays due for a retry',
 ok('a Windows path is never written single-backslashed in a template literal (2.1.18)',
   !/`[^`]*[A-Z]:\\[A-Za-z]/.test(slice(setSrc, '  async _renderGoogleFeed', '  async _renderFolders', 'google page')));
 
+console.log('\n12. the product feed (the PRIMARY source, 2.1.48)');
+/* Google's LOCAL product data spec: id, title, description and image_link are
+   required for anything sold in a store; link is optional for a free local
+   listing; and the id must be the same id the inventory file uses. */
+check('product columns, in order', GF.PRODUCT_COLUMNS,
+  ['id', 'title', 'description', 'image_link', 'availability', 'price', 'brand', 'gtin', 'condition']);
+check('the product file has its own name', GF.PRODUCT_FILE, 'pos_products.txt');
+const PCTX = { imageTemplate: 'https://shop.example.com/p/{source}/{pid}.jpg', currency: 'CAD',
+  photoKeys: new Set(['catalog:7', 'custom:3']) };
+const pbase = extra => base(Object.assign({ product_id: 7, description: 'Vitamin D 1000 IU' }, extra));
+
+const prow = GF.productRow(pbase(), PCTX).row;
+ok('a good product yields a product row', !!prow);
+['id', 'title', 'description', 'image_link', 'price', 'gtin'].forEach(c =>
+  ok(`required field ${c} is filled`, String(prow[c] || '').length > 0));
+check('the id is the SAME id the inventory row uses', prow.id, GF.feedRow(pbase(), CTX).row.id);
+check('the gtin is the same too', prow.gtin, GF.feedRow(pbase(), CTX).row.gtin);
+check('the photo address is built from the template',
+  prow.image_link, 'https://shop.example.com/p/catalog/7.jpg');
+check('the price is the till price, never a cost', prow.price, '12.99 CAD');
+check("McKesson's cost alone is still not a price",
+  GF.productRow(pbase({ suggested_retail: null, regular_unit_price: 7 }), PCTX).skip, 'no retail price');
+check('condition is stated', prow.condition, 'new');
+check('no landing page is invented when no template is set', prow.link, undefined);
+check('a product with no name is left out',
+  GF.productRow(pbase({ description: '' }), PCTX).skip, 'no product name');
+check('a product with no barcode is left out',
+  GF.productRow(pbase({ gtin_unit: '', upc_unit: '', upc: '' }), PCTX).skip, 'no barcode (GTIN/UPC)');
+check('a product with no photo in the POS is left out, not given a dead URL',
+  GF.productRow(pbase({ product_id: 99 }), PCTX).skip, 'no photo in the POS');
+check('behind the counter is refused here too',
+  GF.productRow(pbase({ schedule_flag: 'btc' }), PCTX).skip, 'behind the counter');
+check('a narcotic is refused here too',
+  GF.productRow(pbase({ narcotic_indicator: 'N' }), PCTX).skip, 'narcotic or controlled');
+check('a custom product is keyed on its own row id',
+  GF.productRow(base({ custom_product_id: 3, mckesson_item_no: null, description: 'Soap', sku: 'SOAP1' }),
+    PCTX).row.image_link, 'https://shop.example.com/p/custom/3.jpg');
+
+console.log('\n   the URL template refuses to guess');
+check('a blank template yields nothing', GF.fillTemplate('', { id: 'MK-1' }), '');
+check('an unfilled placeholder yields nothing',
+  GF.fillTemplate('https://x.test/{unknown}', { id: 'MK-1' }), '');
+check('a non-https template yields nothing',
+  GF.fillTemplate('http://x.test/{id}.jpg', { id: 'MK-1' }), '');
+check('not a URL at all yields nothing', GF.fillTemplate('{id}.jpg', { id: 'MK-1' }), '');
+check('values are percent-encoded',
+  GF.fillTemplate('https://x.test/{id}.jpg', { id: 'MK 1/2' }), 'https://x.test/MK%201%2F2.jpg');
+check('every placeholder is filled',
+  GF.fillTemplate('https://x.test/{source}/{pid}/{id}/{gtin}/{sku}',
+    { source: 'catalog', pid: '7', id: 'MK-1', gtin: '009', sku: 'S1' }),
+  'https://x.test/catalog/7/MK-1/009/S1');
+
+console.log('\n   the link column appears only when every row has one');
+FAKE_DB = { queryCatalogProducts: () => ({ rows: [pbase({ category: 'Skin' })], pages: 1 }) };
+const withLink = GF.buildProducts({ categories: ['Skin'], imageTemplate: PCTX.imageTemplate,
+  linkTemplate: 'https://shop.example.com/product/{id}', photoKeys: PCTX.photoKeys });
+ok('link is a column when it is set', withLink.columns.includes('link'));
+check('and it is the last column', withLink.columns.at(-1), 'link');
+check('the row carries it', withLink.rows[0].link, 'https://shop.example.com/product/MK-123456');
+const noLink = GF.buildProducts({ categories: ['Skin'], imageTemplate: PCTX.imageTemplate,
+  photoKeys: PCTX.photoKeys });
+ok('and never a column when it is not', !noLink.columns.includes('link'));
+check('no photo address means no product feed at all, with a reason',
+  GF.buildProducts({ categories: ['Skin'] }).error,
+  'No photo address is set, and Google will not take a product without a picture.');
+check('nothing is published that nobody ticked',
+  GF.buildProducts({ categories: [], imageTemplate: PCTX.imageTemplate, photoKeys: PCTX.photoKeys }).rows.length, 0);
+FAKE_DB = { queryCatalogProducts: () => ({ rows: [pbase({ category: 'Skin', brand: '' })], pages: 1 }) };
+check('a missing brand is counted, not a reason to drop the product',
+  GF.buildProducts({ categories: ['Skin'], imageTemplate: PCTX.imageTemplate, photoKeys: PCTX.photoKeys }).noBrand, 1);
+
+console.log('\n13. the rejection is on the screen, not only in Merchant Center');
+ok('the page names the error Google actually returns',
+  /Invalid target customer/.test(setSrc) && /No permission to upload data for this/.test(setSrc));
+ok('and says the file itself is not at fault', /nothing is wrong with the file this POS writes/.test(setSrc));
+ok('the Merchant Center ID box says whose ID it is',
+  /target_customer_id<\/code>, which Google defines as the/.test(setSrc));
+ok('the page offers the merchant-own route as well',
+  /Supplemental sources/.test(setSrc) && /primary product feed/.test(setSrc));
+ok('there is a box to confirm Merchant Center accepted it', setSrc.includes('id="gf-authorized"'));
+ok('it is saved with the rest, in one write (gotcha 4)',
+  /Config\.setMany\(\{[\s\S]{0,600}google_feed_authorized/.test(setSrc));
+ok('SettingsHealth warns while the upload runs unconfirmed',
+  /google_sftp_enabled === 'true' && c\.google_feed_authorized !== 'true'/.test(healthSrc));
+ok('and it clears, so it is not a badge that is lit for ever (gotcha 11)',
+  /#gf-authorized'\)/.test(healthSrc));
+ok('a successful upload is no longer reported as acceptance',
+  !/Uploaded \$\{result\.rows\} inventory rows\./.test(setSrc) &&
+  /Delivery is not acceptance/.test(setSrc));
+['gf-image', 'gf-link', 'gf-authorized'].forEach(id =>
+  ok(`the page really has #${id}`, setSrc.includes(`id="${id}"`)));
+['#gf-image', '#gf-link', '#gf-authorized'].forEach(sel =>
+  ok(`search points at ${sel}`, setSrc.includes(`sel: '${sel}'`)));
+ok('the SFTP handler takes a named file and allows only the two it writes',
+  /uploadName !== 'pos_inventory\.txt' && uploadName !== 'pos_products\.txt'/.test(mainSrc));
+ok('and writes that name, not a hard-coded one',
+  /sftp\.writeFile\(uploadName,/.test(mainSrc));
+ok('photos are looked up in one query, not one per product (gotcha 21)',
+  /function productPhotoKeys\(\)/.test(dbSrc) &&
+  (dbSrc.match(/SELECT source, product_id FROM product_photos/g) || []).length === 1);
+ok('productPhotoKeys is exported', /productPhotoKeys,/.test(dbSrc));
+
+console.log('\n14. both feeds go up the one SFTP connection');
+ok('the page says one connection serves every feed',
+  /One connection serves every feed/.test(setSrc));
+ok('and that the file name is what links a file to its source',
+  /the file name is what links an uploaded file to a data source/.test(setSrc));
+ok('the product feed is registered as a PRIMARY product source',
+  /Product sources<\/strong>\s*\n?\s*&rarr; Add product source/.test(setSrc));
+ok('the host is the one Google documents, in one place',
+  (setSrc.match(/partnerupload\.google\.com:19321/g) || []).length === 1 &&
+  /host: 'partnerupload\.google\.com'/.test(mainSrc) && /port: 19321/.test(mainSrc));
+ok('the button no longer says it uploads only the inventory',
+  !/>Sync inventory now</.test(setSrc) && />Upload the feeds now</.test(setSrc));
+ok('the result names both files, so half a sync cannot read as a whole one',
+  /rows to pos_products\.txt and \$\{result\.rows\} to pos_inventory\.txt/.test(setSrc));
+ok('an empty product feed says so rather than printing a tick',
+  /Product feed: nothing/.test(setSrc));
+
 console.log('\n11. the one builder, not two');
-ok('only google-feed.js builds a feed row',
-  !setSrc.includes('target_customer_id') && !schedSrc.includes('target_customer_id'));
+ok('only google-feed.js builds a feed row (naming it in help text is not building one)',
+  !/target_customer_id\s*:/.test(setSrc) && !/target_customer_id\s*:/.test(schedSrc));
+ok('and the page does explain what that column is',
+  setSrc.includes('target_customer_id'));
 ok('the feed never reads regular_unit_price', !feedCode.includes('regular_unit_price'));
 ok('the feed asks DB.effectivePrice for every price', feedCode.includes('DB.effectivePrice('));
 check('and only once', (feedCode.match(/DB\.effectivePrice\(/g) || []).length, 1);
@@ -284,7 +407,8 @@ async function checkSyncFlow() {
     google_feed_categories: '["Skin"]',
   };
   FAKE_DB = {
-    queryCatalogProducts: () => ({ rows: [base({ category: 'Skin' })], pages: 1 }),
+    queryCatalogProducts: () => ({ rows: [base({ category: 'Skin', product_id: 7,
+      description: 'Vitamin D 1000 IU' })], pages: 1 }),
   };
   const writes = [];
   const uploads = [];
@@ -293,7 +417,9 @@ async function checkSyncFlow() {
   let uploadError = false;
   const app = new Function('DB', 'WebcatParser', 'Config', 'window', 'localStorage',
     feedSrc + '; return GoogleFeed;')(
-    { ...DB, getGoogleSelectedProducts: () => [] }, WebcatParser, { getAll: async () => settings },
+    { ...DB, getGoogleSelectedProducts: () => [],
+      productPhotoKeys: () => new Set(['catalog:7']) },
+    WebcatParser, { getAll: async () => settings },
     { electronAPI: {
       savePdfFile: async file => {
         writes.push(file);
@@ -301,7 +427,10 @@ async function checkSyncFlow() {
       },
       googleSftp: async (action, data) => {
         uploads.push({ action, data });
-        return uploadError ? { ok: false, error: 'Network unavailable' } : { ok: true };
+        const fails = uploadError === 'products'
+          ? data && data.name === 'pos_products.txt'
+          : !!uploadError;
+        return fails ? { ok: false, error: 'Network unavailable' } : { ok: true };
       },
     }},
     { getItem: key => storage.get(key), setItem: (key, value) => storage.set(key, value) },
@@ -320,13 +449,45 @@ async function checkSyncFlow() {
   uploadError = false;
   const sync = await app.syncNow();
   check('a retry can upload the inventory', sync.upload.ok, true);
-  check('only the exact generated inventory bytes are uploaded', uploads.at(-1), {
-    action: 'upload', data: writes.findLast(file => file.filename === 'pos_inventory.txt').base64,
+  check('only the exact generated inventory bytes are uploaded, under their own name', uploads.at(-1), {
+    action: 'upload',
+    data: { name: 'pos_inventory.txt',
+      data: writes.findLast(file => file.filename === 'pos_inventory.txt').base64 },
   });
   ok('store code keeps every digit and leading zero',
-    Buffer.from(uploads.at(-1).data, 'base64').toString('utf8').includes(settings.google_store_code));
+    Buffer.from(uploads.at(-1).data.data, 'base64').toString('utf8').includes(settings.google_store_code));
+  check('no product feed is written without a photo address',
+    writes.some(file => file.filename === 'pos_products.txt'), false);
   ok('successful retry records an upload time', app.syncStatus().lastSuccess > 0);
   check('successful retry clears the previous error', app.syncStatus().error, '');
+
+  /* With a photo address set, the primary product feed rides along: its own
+     file, its own upload, and the SAME id as the inventory row, because
+     Google joins the two sources on it. */
+  settings.google_product_image = 'https://shop.example.com/p/{source}/{pid}.jpg';
+  const both = await app.syncNow();
+  check('the product feed is written too', both.products.rows.length, 1);
+  ok('under its own file name',
+    writes.some(file => file.filename === 'pos_products.txt'));
+  /* Products go up BEFORE the stock figures that reference them: a local
+     inventory row for an id Google has never seen is a row it cannot place. */
+  check('the product feed is uploaded first', uploads.at(-2).data.name, 'pos_products.txt');
+  check('then the inventory file', uploads.at(-1).data.name, 'pos_inventory.txt');
+  const productText = Buffer.from(
+    writes.findLast(file => file.filename === 'pos_products.txt').base64, 'base64').toString('utf8');
+  const inventoryText = Buffer.from(
+    writes.findLast(file => file.filename === 'pos_inventory.txt').base64, 'base64').toString('utf8');
+  const idOf = text => text.split('\n')[1].split('\t')[text.split('\n')[0].split('\t').indexOf('id')];
+  check('the two files name the product by the same id', idOf(productText), idOf(inventoryText));
+  ok('the product row carries the photo address',
+    productText.includes('https://shop.example.com/p/catalog/7.jpg'));
+  check('a product feed that will not upload is reported, not hidden behind a green inventory',
+    (await (async () => {
+      uploadError = 'products';
+      const r = await app.syncNow();
+      uploadError = false;
+      return r.syncError;
+    })()), 'Product feed: Network unavailable');
 }
 
 checkSyncFlow().then(() => {
