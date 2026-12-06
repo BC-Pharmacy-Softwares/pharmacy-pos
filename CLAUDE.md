@@ -304,8 +304,24 @@ pharmacy-pos/
     route, taking each photo's **web address from a template the owner sets** (`{source}`, `{pid}`,
     `{id}`, `{gtin}`, `{sku}`) — the POS cannot know where somebody else's website serves a
     picture, so it asks instead of guessing, and a product with no photo in the POS is skipped and
-    counted. Google also wants 50+ identifiable products and a claimed, verified Business Profile
-    whose **case-sensitive** store code matches the feed.
+    counted. Google also wants a claimed, verified Business Profile whose **case-sensitive**
+    store code matches the feed.
+    **The product minimum is quoted DIFFERENTLY on different Google pages** — "at least 50
+    GTIN-identifiable products" on the retailer-onboarding page, but *"At least one physical
+    store with at least 11 identifiable products"* on **answer/15222876**, the provider
+    get-started page. Both are eligibility for the PARTNERSHIP programme rather than for a shop
+    submitting its own data, so neither is confirmed to bind the merchant route. Quote 11 and 50
+    as what they are instead of picking one and stating it as fact (this file said 50 flatly, and
+    it was repeated to the owner as if settled).
+    **Two more things answer/15222876 settles, and both matter if the provider route is ever
+    revisited:** a merchant joining it *"must not already be using the local inventory ads feature
+    to show their local products on Google"* — the two routes are therefore **mutually
+    exclusive**, and self-submitting now would have to be unwound before a provider could take
+    over; and the merchant *"must be willing to allow Google to perform in-store inventory
+    verifications in a subset of their stores"*, so Google reserves the right to check the shelf
+    against the feed. On that route the Business Profile store code is **optional** — a provider
+    may send its own codes mapped to addresses in a store feed, which is what `pos_store.txt`
+    is for.
     **A successful SFTP upload is NOT acceptance**, and the POS cannot read Merchant Center's
     processing results — so the page says so, and `SettingsHealth` warns while the daily upload
     runs without the owner having confirmed Google accepts it (`google_feed_authorized`). That tick
