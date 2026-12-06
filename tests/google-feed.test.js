@@ -319,6 +319,19 @@ console.log('\n   the URL template refuses to guess');
 check('a blank template yields nothing', GF.fillTemplate('', { id: 'MK-1' }), '');
 check('an unfilled placeholder yields nothing',
   GF.fillTemplate('https://x.test/{unknown}', { id: 'MK-1' }), '');
+/* 2.1.53, from a real feed Google received: 42 products went out with the
+   literal text "{hash16}" in their image_link, because the leftover-
+   placeholder check was /\{[a-z_]+\}/ and [a-z_] cannot match the digits in
+   "hash16". Testing for the brace itself cannot be outwitted by a name. */
+check('a placeholder this build does not know voids the URL',
+  GF.fillTemplate('https://x.test/{hash16}.jpg', { id: 'MK-1' }), '');
+check('even when its name contains digits',
+  GF.fillTemplate('https://x.test/c-191-{hash99}.jpg', { id: 'MK-1' }), '');
+check('a known placeholder with no value voids it too, not a truncated URL',
+  GF.fillTemplate('https://x.test/{source}-{pid}-{hash16}.jpg', { source: 'catalog', pid: '191' }), '');
+ok('and nothing with a brace in it is ever returned',
+  !['{a}', '{hash16}', 'a{', '}b'].some(frag =>
+    GF.fillTemplate(`https://x.test/${frag}.jpg`, { id: 'MK-1', hash16: 'abc' }).includes(frag)));
 check('a non-https template yields nothing',
   GF.fillTemplate('http://x.test/{id}.jpg', { id: 'MK-1' }), '');
 check('not a URL at all yields nothing', GF.fillTemplate('{id}.jpg', { id: 'MK-1' }), '');

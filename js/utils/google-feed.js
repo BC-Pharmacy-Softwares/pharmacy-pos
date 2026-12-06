@@ -176,9 +176,23 @@ const GoogleFeed = (() => {
   function fillTemplate(tpl, info) {
     const t = String(tpl || '').trim();
     if (!t) return '';
-    const out = t.replace(/\{(id|gtin|sku|source|pid|hash|hash16)\}/g,
-      (_, k) => encodeURIComponent(String(info[k] ?? '').trim()));
-    if (/\{[a-z_]+\}/i.test(out)) return '';
+    /* A placeholder the template asks for but this product has no value for
+       would leave a truncated address — 'catalog-191-.jpg' — which is a dead
+       URL published as a fact, the same fault as the unfilled one below. */
+    let missing = false;
+    const out = t.replace(/\{(id|gtin|sku|source|pid|hash16|hash)\}/g, (_, k) => {
+      const v = String(info[k] ?? '').trim();
+      if (!v) missing = true;
+      return encodeURIComponent(v);
+    });
+    if (missing) return '';
+    /* ANY brace left means a placeholder this version does not know — a
+       misspelling, or a template written for a newer build. 2.1.48's check
+       was /\{[a-z_]+\}/, which cannot match {hash16} because of the digits,
+       so 42 products reached Google with the literal text "{hash16}" in
+       their image_link. Testing for the brace itself cannot be outwitted by
+       a placeholder name, and a real URL percent-encodes braces anyway. */
+    if (/[{}]/.test(out)) return '';
     if (!/^https:\/\/[^\s"']+$/i.test(out)) return '';
     return out;
   }
