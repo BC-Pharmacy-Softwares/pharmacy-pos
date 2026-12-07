@@ -1,6 +1,6 @@
 {
   "name": "pharmacy-pos",
-  "version": "2.1.61",
+  "version": "2.1.62",
   "description": "Pharmacy POS",
   "main": "main.js",
   "author": "Pharmacy POS",
@@ -58,7 +58,7 @@
       "handheld.js",
       "package.json",
       "node_modules/**",
-      "!node_modules/ssh2/util/pagent.exe"
+      "!node_modules/ssh2/util/**"
     ],
     "extraResources": [
       {

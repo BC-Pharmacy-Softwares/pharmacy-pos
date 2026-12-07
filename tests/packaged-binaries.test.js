@@ -21,13 +21,13 @@ test('the PuTTY Pageant helper is excluded from the package', () => {
   const files = PKG.build.files;
   assert.ok(files.includes('node_modules/**'),
     'the whole dependency tree is still packaged');
-  assert.ok(files.includes('!node_modules/ssh2/util/pagent.exe'),
-    'except ssh2 util/pagent.exe — a 50 KB Win32 console executable whose only ' +
-    'job is to broker credentials with PuTTY’s Pageant SSH agent');
+  assert.ok(files.includes('!node_modules/ssh2/util/**'),
+    'except ssh2/util — a 50 KB Win32 console executable that brokers credentials ' +
+    'with PuTTY’s Pageant SSH agent, plus its C source and its build script');
 
   /* The exclusion has to come after the glob that pulls it in, or it does
      nothing at all. */
-  assert.ok(files.indexOf('!node_modules/ssh2/util/pagent.exe') > files.indexOf('node_modules/**'),
+  assert.ok(files.indexOf('!node_modules/ssh2/util/**') > files.indexOf('node_modules/**'),
     'an exclusion listed before its glob is silently ignored by electron-builder');
 });
 
@@ -74,6 +74,26 @@ test('the Clover bridge, which is bundled whole, stays pure JavaScript', () => {
   assert.deepEqual(Object.keys(bridge.dependencies || {}).sort(),
     ['dotenv', 'express', 'uuid', 'ws'],
     'all four are pure JS — a native addon here would ship unexamined');
+});
+
+test('the packaging check LISTS the archive rather than grepping it', () => {
+  /* 2.1.61 searched app.asar's raw bytes for the text "pagent" and failed its
+     own build: ssh2/lib/agent.js carries that word in six error messages and
+     ships whatever happens. Measured on a real Windows pack of this tree, a
+     correctly cleaned app.asar still holds 9 raw "pagent" byte matches. The
+     file LIST holds none, which is why the check reads that instead. */
+  const wf = read('.github/workflows/release.yml');
+  const start = wf.indexOf('- name: No unused executable in the package');
+  assert.ok(start > 0, 'the packaging check moved');
+  const block = wf.slice(start, wf.indexOf('Code signing', start));
+  assert.ok(block.length > 200, 'the lifted block is the check');
+
+  assert.ok(/asar@[\d.]+ list/.test(block), 'it lists the archive entries');
+  assert.ok(!/Select-String -Path \$asar/.test(block),
+    'and never greps the archive bytes — that is what broke 2.1.61');
+  assert.ok(/exe\|dll\|node\|bat/.test(block),
+    'it looks for executable extensions, not for one known name');
+  assert.ok(/throw /.test(block), 'and fails the build rather than only warning');
 });
 
 test('the release reports whether it was signed, and the runbook exists', () => {

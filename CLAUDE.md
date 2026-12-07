@@ -48,7 +48,7 @@ is a Mac (this repo). **Claude cannot run the app** — the user tests on Window
 - **Must stay in sync with** `electron-app/package.json` `"version"` (that names the installer `.exe`).
 - Shown in-app on the **login screen** and **Settings top-right**.
 - Scheme: `MAJOR.MINOR.PATCH`. Most builds = PATCH bump.
-- **Current version: 2.1.61**
+- **Current version: 2.1.62**
 - When making a build, bump both files and note it in the Work Log below.
 
 ---
@@ -518,6 +518,44 @@ pharmacy-pos/
 ---
 
 ## Work Log (newest first — append new entries here)
+
+### 2026-12-07 — 2.1.61's build failed on my own check; the exclusion was fine (POS 2.1.62)
+**The v2.1.61 release workflow FAILED and published nothing.** The failing step was the
+packaging check added in that same release. ⚠ Build config changed → **REBUILD REQUIRED.**
+
+- **The check was wrong, not the packaging.** It grepped `app.asar`'s RAW BYTES for the text
+  `pagent` — and `ssh2/lib/agent.js` carries that word in **six error messages** and ships no
+  matter what, because `client.js` requires it. So the check could never have passed. Measured
+  on a real pack of this tree: a correctly cleaned `app.asar` still holds **9 raw `pagent` byte
+  matches**. **Fourteenth time in this project that my own assertion was the thing at fault**,
+  and the same shape as 2.1.23, 2.1.25 and 2.1.57 — a text search over source that mentions the
+  thing being searched for. It now **lists** the archive (`@electron/asar list`) and looks for
+  executable **extensions**, so it cannot be fooled by a word in a comment or a message again.
+- **Nothing was published, so nobody could have downloaded a bad build** — the publish job was
+  skipped. `v2.1.61` is a tag with no release behind it. That is the check doing its job, which
+  is the one good thing here.
+- **VERIFIED THIS TIME WITH A REAL ELECTRON-BUILDER PACK, not reasoning.** electron-builder
+  24.13.3 was installed in a scratch copy of `electron-app` and `--win dir` run twice:
+  - **without** the exclusion → 9257 asar entries, including `ssh2/util/pagent.exe` **and**
+    `ssh2/util/build_pagent.bat`;
+  - **with** `!node_modules/ssh2/util/**` → **9253 entries, `ssh2/util` gone entirely, zero
+    `.exe`/`.dll`/`.node`/`.bat` anywhere in `app.asar`**, and ssh2 itself still packaged
+    (29 files), so SFTP is untouched.
+- **A MAC PACK CANNOT ANSWER THIS QUESTION, and nearly fooled me.** `--mac dir` strips `.exe`
+  on its own, so `pagent.exe` was absent from the mac asar **with or without** the exclusion —
+  which would have read as proof and was not. Only a `--win` pack shows what Windows ships.
+  Worth remembering: this is a Mac, and the artifact is a Windows installer.
+- **The exclusion is now the whole folder**, not just the one file: `ssh2/util` also holds
+  `pagent.c` and `build_pagent.bat`, and a `.bat` inside an installer is the same class of
+  thing. Nothing in that folder is reachable from this app.
+- **A `beforePack` hook was written and then deleted.** It was insurance against a `files`
+  negation that does not work — but the pack above proves the negation does work, so the hook
+  was a second mechanism for a problem that does not exist.
+- **Tests — `tests/packaged-binaries.test.js` 6** (was 5): the new test pins that the check
+  lists the archive and never greps its bytes. **All 22 suites green.**
+- **Still unsigned, and that is still the real cause of the Defender flag** — see the 2.1.61
+  entry. Nothing here changes it.
+- `?v=`: `version.js`(91). No renderer logic changed — packaging and CI only.
 
 ### 2026-12-07 — Defender flagged 2.1.60; the one unused executable is gone (POS 2.1.61)
 **Reported: "v2.1.60 is again being treated as Trojan again."** ⚠ `electron-app/package.json`
