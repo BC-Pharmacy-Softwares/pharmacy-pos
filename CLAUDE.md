@@ -48,7 +48,7 @@ is a Mac (this repo). **Claude cannot run the app** — the user tests on Window
 - **Must stay in sync with** `electron-app/package.json` `"version"` (that names the installer `.exe`).
 - Shown in-app on the **login screen** and **Settings top-right**.
 - Scheme: `MAJOR.MINOR.PATCH`. Most builds = PATCH bump.
-- **Current version: 2.1.62**
+- **Current version: 2.1.63**
 - When making a build, bump both files and note it in the Work Log below.
 
 ---
@@ -518,6 +518,64 @@ pharmacy-pos/
 ---
 
 ## Work Log (newest first — append new entries here)
+
+### 2026-12-07 — A shelf location is a shelf location (POS 2.1.63)
+**Reported: "even for APK, unable to see or push Location of Threshold."** No
+`main.js`/`preload.js` change, but **rebuild** so `resources/app/` keeps up. **The APK is
+unchanged — this is entirely POS-side.**
+
+- **THE CAUSE, proved against the real `db.js` before anything was changed.** `isHandheldRetail`
+  refused any product whose **shelf location contained the word BTC** (or whose notes contained
+  CTRL). The lookup then returned nothing, the product screen never opened, and the phone said
+  *"This barcode is unavailable for handheld editing."* — so Location and Reorder point could
+  not be read, let alone changed. Measured: `BTC`, `BTC 2`, `btc shelf` → **unavailable**;
+  `Aisle 3`, `Behind counter`, `ABTCD` → available. And the save side refused such a location
+  with *"Check the description and sale dates. Restricted products must be managed in the POS."*
+  — a message naming two things that were not the problem.
+- **I FIRST SAID THE GUARD "PROTECTS NOTHING", AND THAT WAS WRONG.** `pos.js` read the same text
+  at the till to decide the behind-the-counter tier — a legacy convention from before
+  `schedule_flag` existed. Deleting the handheld's copy alone would have left the two disagreeing
+  about the same product, which is the fault gotcha 12 exists for. The correction was found by
+  grepping for the pattern before editing, not by review. **Check every reader of a rule before
+  calling it redundant.**
+- **THE FIX: convert the markers once, then stop reading text as a flag.** On the first launch
+  of this build, every product whose location says BTC or whose notes say CTRL and which has no
+  `schedule_flag` gets `schedule_flag='btc'`. After that `pos.js`, `db.js` and `app.js` all read
+  the flag and nothing reads the text. The till keeps treating exactly the same products as
+  behind-the-counter, and the shelf can be called what it is actually called.
+- **The migration only ever ADDS a flag, and runs once.** Its own `BTC_FLAG_MIGRATION` audit row
+  is the marker — one mechanism serving as both the guard and the record of what changed, with
+  the count in the description. So an Admin who later clears a flag keeps that decision instead
+  of having it reimposed at the next launch. `'btc'`, never `'btc_ctrl'`: the legacy convention
+  never distinguished the two, and guessing the stricter tier would put a name-required prompt
+  in front of staff for products nobody ever classified.
+- **`LIKE '%BTC%'` is not `\bBTC\b`.** SQLite's LIKE has no word boundary, so the candidate
+  query would also catch `ABTCD` — a product the old rule never restricted. Each candidate is
+  re-checked against the original patterns, so the set converted is **exactly** the set that was
+  restricted before. A test covers that row specifically.
+- **The save path reports the real fault.** One message covering a missing name, a malformed date
+  and a reversed date range became three. The phone prints the server's error text verbatim
+  (`InventoryConnection` throws with it), so these are what staff actually read — which is also
+  why this half needed no new APK.
+- **`schedule_flag` is still unreachable from the phone**, as it always was: it is not in
+  `app.js`'s field allow-list, and `saveHandheldProductPage` spreads the stored row over the
+  incoming fields. So nothing here lets a handheld mark or unmark a restricted product.
+- **Tests — new `tests/btc-flag.test.js`, 8 tests**, the real migration lifted out of `db.js` by
+  text and run against a database that already holds the legacy rows. Covers the exact converted
+  set including `ABTCD`, a custom product by its notes, a stricter flag never downgraded, an
+  empty flag counting as unset, run-once with a cleared flag staying cleared, a new install
+  having nothing to convert, every shelf name reachable again, a real flag still keeping the
+  handheld out, and no file testing the text outside the migration. **All 23 suites green.**
+- **Two of my own mistakes, both caught by running the thing rather than reading it.** The first
+  harness let `init()` run the migration on the empty database, so the lifted block found its own
+  marker and converted nothing — the test "passed" against a no-op until the counts were checked.
+  The second was an expected count of 3 where the seed makes 4 (three by location, one by notes).
+  **Fifteenth time an expectation of mine was the thing at fault.**
+- **Not run on Windows.** **First thing on the till:** open a product whose shelf location says
+  BTC — it should now show the behind-the-counter badge from its own flag, and Settings → Products
+  should show `schedule_flag` set. Then scan an ordinary product on the handheld and set its
+  Shelf location and Low-stock threshold; both should save and show on the product screen.
+- `?v=`: `version.js`(92), `db.js`(59), `app.js`(20), `pos.js`(99).
 
 ### 2026-12-07 — 2.1.61's build failed on my own check; the exclusion was fine (POS 2.1.62)
 **The v2.1.61 release workflow FAILED and published nothing.** The failing step was the

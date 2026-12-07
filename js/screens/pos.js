@@ -417,10 +417,12 @@ class POSScreen {
       //    badge (line ~546), no counselling popup (~1643), no BTC log. Map onto
       //    the live tiers instead: controlled -> btc_ctrl (name required),
       //    narcotic non-controlled -> btc (name optional).
+      /* No longer reads BTC in the shelf location or CTRL in the notes
+         (2.1.63): db.js converts those legacy markers into a real
+         schedule_flag once, so a shelf name is only a shelf name. */
       _schedule_flag:  product.schedule_flag ||
                        ({ controlled: 'btc_ctrl', narcotic: 'btc' })[
-                          WebcatParser.narcoticClass(product.narcotic_indicator)] ||
-                       (/CTRL/i.test(product.notes||'') || /\bBTC\b/i.test(product.location||'') ? 'btc' : null),
+                          WebcatParser.narcoticClass(product.narcotic_indicator)] || null,
     });
 
     // Debug: log what flag was detected

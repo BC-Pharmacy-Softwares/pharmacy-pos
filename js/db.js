@@ -692,6 +692,43 @@ const DB = (() => {
       } catch (_) { try { _db.run('ROLLBACK'); } catch(__) {} }
     }
 
+    /* BEHIND-THE-COUNTER MARKERS BECOME REAL FLAGS (2.1.63).
+       Before schedule_flag existed, a product was marked behind-the-counter by
+       typing BTC into its shelf location or CTRL into its notes, and pos.js,
+       db.js and app.js each tested that text themselves. That overloaded a
+       free-text shelf name with a compliance meaning: a pharmacy whose
+       behind-the-counter shelf is simply CALLED "BTC" had those products
+       refused by the handheld altogether, and could not type the location in
+       the first place. So the text is converted ONCE into the real flag, and
+       nothing reads it as a flag afterwards — the shelf name goes back to
+       being a shelf name.
+
+       Only ever ADDS a flag, never clears one, and runs once: the audit row it
+       writes is its own marker, so an Admin who later clears a flag keeps that
+       decision. 'btc' (name optional), not 'btc_ctrl' — the legacy convention
+       never distinguished the two, and guessing the stricter tier would put a
+       name-required prompt in front of staff for products nobody classified. */
+    if (!get(`SELECT 1 FROM audit_log WHERE event_type='BTC_FLAG_MIGRATION'`)) {
+      const _legacy = `(schedule_flag IS NULL OR schedule_flag='')
+        AND (notes LIKE '%CTRL%' OR location LIKE '%BTC%')`;
+      let moved = 0;
+      _inTransaction(() => {
+        [['products', 'product_id'], ['custom_products', 'custom_product_id']].forEach(([table, idCol]) => {
+          /* LIKE is SQLite's case-insensitive match for ASCII, but it has no
+             word boundary, so "ABTCD" would match where the old regex did not.
+             Re-check each candidate against the same patterns the old code
+             used, so exactly the products that WERE restricted stay restricted. */
+          all(`SELECT ${idCol} AS id, notes, location FROM ${table} WHERE ${_legacy}`).forEach(row => {
+            if (!/CTRL/i.test(row.notes || '') && !/\bBTC\b/i.test(row.location || '')) return;
+            run(`UPDATE ${table} SET schedule_flag='btc' WHERE ${idCol}=?`, [row.id]);
+            moved++;
+          });
+        });
+        logEvent(null, 'BTC_FLAG_MIGRATION',
+          `Behind-the-counter markers in shelf location / notes converted to a product flag: ${moved} product(s).`);
+      });
+    }
+
     _persist();
 
     /* The saver coalesces a burst, so a close could land inside the window.
@@ -1894,9 +1931,12 @@ const DB = (() => {
       price: effectivePrice(product).price };
   }
 
+  /* A shelf location is a shelf location. The behind-the-counter marker is
+     schedule_flag, which the handheld can never set (it is not in the field
+     allow-list in app.js) and the migration above has already filled in from
+     the legacy text. */
   function isHandheldRetail(product, source) {
-    if (!product || product.schedule_flag || WebcatParser.narcoticClass(product.narcotic_indicator) ||
-        /CTRL/i.test(product.notes || '') || /\bBTC\b/i.test(product.location || '')) return false;
+    if (!product || product.schedule_flag || WebcatParser.narcoticClass(product.narcotic_indicator)) return false;
     const catalog = source === 'catalog';
     const linkedColumn = catalog ? 'product_id' : 'custom_product_id';
     return !get(`SELECT 1 FROM narcotic_drugs WHERE ${linkedColumn}=?

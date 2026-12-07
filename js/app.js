@@ -180,10 +180,20 @@
       }
       const validDate = value => !value || (/^\d{4}-\d{2}-\d{2}$/.test(value) &&
         Number.isFinite(Date.parse(value)) && new Date(value).toISOString().slice(0, 10) === value);
-      if (!fields.description || /\bBTC\b/i.test(fields.location) || /CTRL/i.test(fields.notes) ||
-          !validDate(fields.sale_start) || !validDate(fields.sale_end) ||
-          (fields.sale_start && fields.sale_end && fields.sale_start > fields.sale_end)) {
-        return reply(400, 'Check the description and sale dates. Restricted products must be managed in the POS.');
+      /* A location containing BTC and notes containing CTRL used to be refused
+         here, because they marked a product behind-the-counter. db.js converts
+         those markers into a real schedule_flag (2.1.63), which the handheld
+         cannot set at all — it is not in the allow-list above — so the text is
+         now just text and the shelf can be called what it is called.
+         The remaining checks are reported separately: one message covering
+         three unrelated faults told staff to check the sale dates when the
+         real problem was the location. */
+      if (!fields.description) return reply(400, 'Enter a product name.');
+      if (!validDate(fields.sale_start) || !validDate(fields.sale_end)) {
+        return reply(400, 'Enter sale dates as YYYY-MM-DD, or leave them empty.');
+      }
+      if (fields.sale_start && fields.sale_end && fields.sale_start > fields.sale_end) {
+        return reply(400, 'The sale end date is before the sale start date.');
       }
       const product = DB.saveHandheldProductPage(body, staff, fields);
       if (!product) return reply(409, 'Product changed or already exists. Look up the barcode again.');
