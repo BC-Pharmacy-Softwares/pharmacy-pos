@@ -106,6 +106,14 @@ back is safe to retry.
 Purchase orders, expiry dates and recalls are not offered: the POS keeps no
 record behind them yet.
 
+## Ask for more stock
+
+Tap **Add to order**, scan the product and enter how many units are needed.
+The line appears at the top of **Reports → Order Suggestions** on the Windows
+POS, marked *From handheld* with who asked for it, and stays there until
+somebody marks it ordered. The till sends the order to the wholesaler — the
+handheld never contacts a wholesaler itself.
+
 ## Low stock
 
 Tap **Low stock** for everything at or below its reorder point, with what is on

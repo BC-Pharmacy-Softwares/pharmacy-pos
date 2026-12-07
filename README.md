@@ -68,6 +68,7 @@ address, and scan a fresh **Show pairing QR** code from inside the app.
 | **Shelf count** | Sets POS stock to the total physically counted, recording the count against what the POS expected and applying the difference. |
 | **Adjust stock** *(2.1.56)* | Records damage, expiry, loss or theft, a supplier return, stock found on the shelf, a customer return, or a manual correction. Units are entered as a positive figure; the reason decides the direction. |
 | **Low stock** *(2.1.56)* | Everything at or below its reorder point. Tap a line to open that product. |
+| **Add to order** *(2.1.59)* | Scan a product and say how many units are needed. The line appears at the top of Reports → Order Suggestions on the Windows POS, where it is reviewed and sent to the wholesaler. |
 | **Activity** *(2.1.57)* | Every stock movement across the shop in the last 30 days — sales, deliveries, counts and adjustments, newest first. |
 
 **Not on the handheld yet:** purchase orders, expiry checks and recalls. The POS
@@ -1206,4 +1207,4 @@ Copy it from the old account to the new one.
 
 ---
 
-*Pharmacy POS — User & Setup Guide · v2.1.58*
+*Pharmacy POS — User & Setup Guide · v2.1.59*

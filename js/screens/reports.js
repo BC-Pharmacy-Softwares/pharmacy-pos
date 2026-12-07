@@ -1079,6 +1079,7 @@ class ReportsScreen {
           Based on sales in the selected period. Adjust reorder multiplier to control order size.
           McKesson # can be edited inline — changes save automatically.
           After placing an order, use <strong>Mark Ordered</strong> to hide items from suggestions for 30 days.
+          Products added from the handheld appear at the top and stay until they are marked ordered.
         </div>
         ${this._datePickerHTML()}
         <div style="display:flex;align-items:center;gap:12px;margin-bottom:16px;flex-wrap:wrap;">
@@ -1120,13 +1121,36 @@ class ReportsScreen {
         };
       }).filter(i => i.suggested_qty > 0);
 
-      const visible     = hideOrd
-        ? allSuggested.filter(i => !i.ordered_at || i.ordered_at < cutoff)
-        : allSuggested;
-      const hiddenCount = allSuggested.length - visible.length;
+      /* Products the handheld asked for (2.1.59). They sit at the TOP and the
+         recently-ordered filter never hides them: somebody stood at the shelf
+         and asked for these, which outranks a sales average. One asked for by
+         hand REPLACES its computed suggestion rather than appearing twice. */
+      const requested = DB.getOrderRequests().map(r => ({
+        description:   r.description,
+        upc:           r.upc || '',
+        item_type:     'OTC',
+        product_id:    r.source === 'catalog' ? r.product_id : null,
+        item_no:       r.item_no || '',
+        ordered_at:    null,
+        qty_sold:      null,
+        weekly_rate:   null,
+        suggested_qty: Math.max(1, Math.round(r.qty)),
+        requested:     true,
+        request_id:    r.request_id,
+        added_by:      r.added_by || '',
+        req_source:    r.source,
+        req_product_id: r.product_id,
+      }));
+      const requestedIds = new Set(requested.filter(r => r.product_id).map(r => r.product_id));
+      const computed = allSuggested.filter(i => !i.product_id || !requestedIds.has(i.product_id));
+      const visibleComputed = hideOrd
+        ? computed.filter(i => !i.ordered_at || i.ordered_at < cutoff)
+        : computed;
+      const visible     = requested.concat(visibleComputed);
+      const hiddenCount = computed.length - visibleComputed.length;
 
-      if (!allSuggested.length) {
-        body.innerHTML = '<p class="text-muted">No OTC items sold in this period.</p>';
+      if (!visible.length && !hiddenCount) {
+        body.innerHTML = '<p class="text-muted">No OTC items sold in this period, and nothing has been added from the handheld.</p>';
         return;
       }
 
@@ -1155,7 +1179,10 @@ class ReportsScreen {
               </tr></thead>
               <tbody>
                 ${visible.map((i, idx) => `<tr data-idx="${idx}">
-                  <td>${i.description}</td>
+                  <td>${i.description}${i.requested ? `
+                    <span style="display:inline-block;margin-left:6px;font-size:11px;padding:1px 7px;
+                                 border-radius:10px;background:var(--surface2);color:var(--text-muted);"
+                          title="Added on the handheld${i.added_by ? ' by ' + i.added_by : ''}">From handheld</span>` : ''}</td>
                   <td style="min-width:130px;">
                     <div style="display:flex;align-items:center;gap:4px;">
                       <input class="mckesson-item-input" type="text" data-idx="${idx}"
@@ -1168,8 +1195,8 @@ class ReportsScreen {
                     </div>
                   </td>
                   <td style="font-size:12px;color:var(--text-muted);">${i.upc||'—'}</td>
-                  <td class="text-right">${i.qty_sold}</td>
-                  <td class="text-right">${i.weekly_rate}</td>
+                  <td class="text-right">${i.qty_sold ?? '—'}</td>
+                  <td class="text-right">${i.weekly_rate ?? '—'}</td>
                   <td class="text-right" style="font-weight:600;">${i.suggested_qty}</td>
                   <td style="text-align:center;">
                     <input type="number" class="order-qty" data-idx="${idx}"
@@ -1177,7 +1204,7 @@ class ReportsScreen {
                       style="width:70px;text-align:center;" />
                   </td>
                   <td style="text-align:center;">
-                    ${i.product_id
+                    ${i.product_id || i.requested
                       ? `<button class="btn btn-outline btn-sm btn-mark-ordered" data-idx="${idx}"
                           style="font-size:11px;padding:2px 8px;white-space:nowrap;">Mark Ordered</button>`
                       : '<span style="color:var(--text-muted);font-size:11px;">—</span>'}
@@ -1223,6 +1250,12 @@ class ReportsScreen {
           if (item.product_id) {
             DB.run('UPDATE products SET mckesson_ordered_at=? WHERE product_id=?', [now, item.product_id]);
             item.ordered_at = now;
+          }
+          /* A handheld request is closed here too, or it would come back at
+             the top of the list for ever after the order had gone. */
+          if (item.requested) {
+            DB.markOrderRequestsOrdered(item.req_source, item.req_product_id);
+            item.requested = false;
           }
           const row = btn.closest('tr');
           row.style.transition = 'opacity .3s';

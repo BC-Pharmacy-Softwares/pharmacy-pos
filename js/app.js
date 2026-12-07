@@ -111,6 +111,22 @@
     if (typeof body.barcode !== 'string' || !/^\d{8,14}$/.test(body.barcode)) {
       return reply(400, 'Scan a retail UPC or EAN barcode.');
     }
+    if (action === 'add-to-order') {
+      const note = typeof body.note === 'string' ? body.note.trim() : '';
+      if (typeof body.requestId !== 'string' ||
+          !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(body.requestId) ||
+          !['catalog', 'custom'].includes(body.source) ||
+          !Number.isSafeInteger(body.id) || body.id < 1 ||
+          !Number.isSafeInteger(body.qty) || body.qty < 1 || body.qty > 999999 ||
+          note.length > 200) {
+        return reply(400, 'Check the product and the quantity to order.');
+      }
+      const result = DB.recordOrderRequest({ ...body, note }, staff);
+      if (result === 'changed') return reply(422, 'That product is no longer available. Scan it again.');
+      if (result !== 'ok') return reply(409, 'Use the original till and administrator to retry this request.');
+      if (!(await DB.flush())) return reply(503, 'Save could not be confirmed. Retry the same request.');
+      return { status: 200, body: DB.getHandheldProductPage(body.barcode) };
+    }
     if (action === 'stock-adjust') {
       const reason = typeof body.reason === 'string' ? body.reason.trim() : '';
       if (typeof body.requestId !== 'string' ||

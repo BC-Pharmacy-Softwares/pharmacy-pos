@@ -48,7 +48,7 @@ is a Mac (this repo). **Claude cannot run the app** — the user tests on Window
 - **Must stay in sync with** `electron-app/package.json` `"version"` (that names the installer `.exe`).
 - Shown in-app on the **login screen** and **Settings top-right**.
 - Scheme: `MAJOR.MINOR.PATCH`. Most builds = PATCH bump.
-- **Current version: 2.1.58**
+- **Current version: 2.1.59**
 - When making a build, bump both files and note it in the Work Log below.
 
 ---
@@ -487,6 +487,53 @@ pharmacy-pos/
 ---
 
 ## Work Log (newest first — append new entries here)
+
+### 2026-12-07 — The handheld asks for stock; the till orders it (POS 2.1.59, Android 0.1.13)
+**Asked: "in APK Products would be added to 'Order Suggestions' then pushed to wholesaler from
+POS", then "once done, test and push it live".** ⚠ `electron-app/handheld.js` changed (one new
+operation) → **REBUILD REQUIRED.** *Ships together with 2.1.58, which was committed but never
+tagged — see the note at the end.*
+
+- **This is deliberately NOT a purchase order.** The owner's shape is better than the one I
+  proposed: the till already turns Order Suggestions into a PharmaClik upload, so the phone adds
+  a LINE to that list rather than the POS growing a second way to order. No `purchase_orders`
+  entity, no second upload path, and the wholesaler still only ever hears from the till.
+- **New `order_requests`**, keyed on the request id, so a reply lost on the way back to the phone
+  is safe to retry and cannot ask for the same product twice. It keeps who asked and when.
+- **The Orders screen merges them in.** Requested lines sit at the **top** and the
+  recently-ordered filter never hides them: somebody stood at the shelf and asked, which outranks
+  a sales average. A product asked for by hand **replaces** its computed suggestion rather than
+  appearing twice, and *Mark Ordered* closes the request — without that it would come back to the
+  top for ever after the order had gone. A requested line has no sales history and prints `—`
+  rather than `undefined`.
+- **A request whose product has since been deleted is left out**, because a blank line on an order
+  going to a wholesaler is worse than a missing one.
+- **Android:** an *Add to order* tile (scan, units, optional note) and the same action on the
+  product screen. Ten tiles now, in four rows.
+- **Tests — `tests/handheld-stock.test.js` 23** (was 17): the request recorded with its McKesson
+  number and barcode so the upload can use it, idempotent on the request id, a changed body
+  refused, an unknown barcode reported, closing a request keeping the record of who asked, a
+  deleted product dropping out, the router's validation, and the Orders screen's ordering,
+  de-duplication and Mark Ordered. **All 20 suites green.**
+- **One assertion of mine was wrong, and it was a badly conceived one rather than a slip.** It
+  searched the Java for the word "wholesaler" to prove the phone never contacts one — and matched
+  the help text explaining that the TILL does the uploading. It is now an allow-list: every
+  `request("…")` the phone makes must be a route the bridge serves, and the app holds no `http`
+  address of its own. That tests the claim instead of the prose. Thirteenth time an expectation
+  was the thing at fault.
+- **2.1.58 was committed and never tagged** (the Screens release — both windows full screen). It
+  goes out with this tag. That is the 1.4.20 trap caught early rather than weeks later: a release
+  that is not tagged did not happen, and `/releases/latest` would still have served 2.1.57.
+- **Not compiled and not run on Windows.** Still no JDK or Android SDK here. The Orders screen
+  changes in particular want one real look — the merged table is the busiest screen in Reports.
+- **Still parked, at the owner's word ("we would build narcotic counter later"):** the narcotic
+  inventory count on the handheld. The design notes from that discussion are worth keeping —
+  `narcotic_drugs` has **no barcode column**, so bottles cannot be scanned until the register
+  learns a code; `isHandheldRetail` deliberately refuses every narcotic today; the count must stay
+  blind and must NOT set the balance; counts are in units with `pack_size` for packs; and the PDF
+  must list what was NOT counted or it reads as complete.
+- `?v=`: `version.js`(88), `db.js`(58), `app.js`(19), `reports.js`(33).
+  Android `versionName 0.1.13`, `versionCode 14`.
 
 ### 2026-12-07 — Both screens open by themselves, full screen (POS 2.1.58)
 **Asked: "Can we open both screens, POS and Customer Screen, both in Full Screen when open the

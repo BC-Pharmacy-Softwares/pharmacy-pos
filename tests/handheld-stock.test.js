@@ -222,7 +222,7 @@ test('the handheld offers only jobs this POS can actually do', () => {
   for (const absent of ['On order', 'Nearest expiry', 'Nearest recorded expiry']) {
     assert.ok(!shown.includes(absent), `${absent} is not shown — there is no record behind it`);
   }
-  for (const tile of ['Receive stock', 'Stock count', 'Adjustment', 'Price check',
+  for (const tile of ['Receive stock', 'Add to order', 'Stock count', 'Adjustment', 'Price check',
                       'Print labels', 'Shelf location', 'Low stock', 'Returns', 'Activity']) {
     assert.ok(MAIN_ACTIVITY.includes(`"${tile}"`), `${tile} is a tile`);
   }
@@ -264,7 +264,7 @@ test('a tile that needs a product scans for one and lands on that job', () => {
   const src = MAIN_ACTIVITY;
   for (const [tile, job] of [['Stock count', 'count'], ['Adjustment', 'adjust'],
                              ['Price check', 'price'], ['Shelf location', 'location'],
-                             ['Returns', 'returns']]) {
+                             ['Returns', 'returns'], ['Add to order', 'order']]) {
     assert.ok(src.includes(`"${tile}", () -> withProduct("${job}")`),
       `${tile} scans first and carries "${job}"`);
   }
@@ -318,4 +318,103 @@ test('activity and low stock are answered without a barcode', () => {
     assert.ok(at > 0 && at < guard, `${action} is answered before the barcode guard`);
   }
   assert.ok(BRIDGE.includes("'/activity'"), 'the bridge lets it through');
+});
+
+
+const REPORTS = read('js/screens/reports.js');
+
+test('a product asked for on the handheld reaches the order list', async () => {
+  const DB = await freshDb();
+  const page = DB.getHandheldProductPage('012345678905');
+  const request = { requestId: '33333333-2222-3333-4444-555555555555',
+    barcode: '012345678905', source: page.source, id: page.id, qty: 12, note: 'Shelf empty' };
+
+  assert.equal(DB.recordOrderRequest(request, STAFF), 'ok');
+  const rows = Array.from(DB.getOrderRequests());
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].description, 'Shelf item');
+  assert.equal(rows[0].qty, 12);
+  assert.equal(rows[0].note, 'Shelf empty');
+  assert.equal(rows[0].added_by, 'Pilot Admin');
+  assert.equal(rows[0].item_no, '901', 'the McKesson number travels, so the order can be uploaded');
+  assert.equal(rows[0].upc, '012345678905');
+
+  assert.equal(DB.recordOrderRequest(request, STAFF), 'ok', 'the same request again is accepted');
+  assert.equal(DB.getOrderRequests().length, 1, 'and asks for nothing twice');
+  assert.equal(DB.recordOrderRequest({ ...request, qty: 99 }, STAFF), 'conflict');
+  assert.equal(DB.recordOrderRequest({ ...request,
+    requestId: '44444444-2222-3333-4444-555555555555', barcode: '099999999999' }, STAFF), 'changed');
+});
+
+test('an order request leaves the list once it has been ordered', async () => {
+  const DB = await freshDb();
+  const page = DB.getHandheldProductPage('012345678905');
+  DB.recordOrderRequest({ requestId: '55555555-2222-3333-4444-555555555555',
+    barcode: '012345678905', source: page.source, id: page.id, qty: 4 }, STAFF);
+  assert.equal(DB.getOrderRequests().length, 1);
+  DB.markOrderRequestsOrdered(page.source, page.id);
+  assert.equal(DB.getOrderRequests().length, 0, 'it is closed, not deleted');
+  assert.equal(DB.get('SELECT COUNT(*) AS n FROM order_requests').n, 1,
+    'the record of who asked for it survives');
+});
+
+test('a request for a product that has since gone is left out of the order', async () => {
+  const DB = await freshDb();
+  const custom = DB.saveCustomProduct({ description: 'Temp line', upc: '44444444', price: 3 });
+  DB.recordOrderRequest({ requestId: '66666666-2222-3333-4444-555555555555',
+    barcode: '44444444', source: 'custom', id: custom, qty: 2 }, STAFF);
+  assert.equal(DB.getOrderRequests().length, 1);
+  DB.run('DELETE FROM custom_products WHERE custom_product_id=?', [custom]);
+  assert.equal(DB.getOrderRequests().length, 0,
+    'a blank line must never be printed on an order going to a wholesaler');
+});
+
+test('the router validates an order request', () => {
+  const code = stripComments(APP);
+  const start = code.indexOf("if (action === 'add-to-order')");
+  assert.ok(start > 0, 'the router no longer handles add-to-order');
+  const block = code.slice(start, start + 1400);
+  assert.ok(/Number\.isSafeInteger\(body\.qty\).*body\.qty < 1/s.test(block), 'a positive whole quantity');
+  assert.ok(/await DB\.flush\(\)/.test(block), 'confirmed on disk before it is reported saved');
+  assert.ok(/recordOrderRequest/.test(block));
+  assert.ok(BRIDGE.includes("'/add-to-order'"), 'the bridge lets it through');
+});
+
+test('handheld lines sit at the top of Order Suggestions and are never hidden', () => {
+  const code = stripComments(REPORTS);
+  assert.ok(/const requested = DB\.getOrderRequests\(\)\.map/.test(code), 'the screen reads them');
+  assert.ok(/const visible\s+= requested\.concat\(visibleComputed\);/.test(code),
+    'they come first — somebody stood at the shelf and asked');
+  assert.ok(/visibleComputed = hideOrd/.test(code) && !/hideOrd\s*\?\s*requested/.test(code),
+    'the recently-ordered filter is applied to the computed rows only');
+  assert.ok(/computed = allSuggested\.filter\(i => !i\.product_id \|\| !requestedIds\.has\(i\.product_id\)\)/.test(code),
+    'a product asked for by hand replaces its computed suggestion rather than appearing twice');
+  assert.ok(/if \(item\.requested\) \{\s*DB\.markOrderRequestsOrdered/.test(code),
+    'Mark Ordered closes the request, or it returns to the top for ever');
+  assert.ok(/i\.qty_sold \?\? '\u2014'/.test(code),
+    'a requested line has no sales history, and says so rather than printing undefined');
+  assert.ok(/i\.product_id \|\| i\.requested/.test(code),
+    'a custom product asked for by hand can still be marked ordered');
+});
+
+test('the phone only ever asks the till, and only for operations it has', () => {
+  /* Stated as an allow-list rather than by searching the Java for the word
+     "wholesaler" — my first version of this did that and matched the help
+     text explaining that the TILL does the uploading. */
+  const asked = new Set(Array.from(
+    [MAIN_ACTIVITY, PRODUCT_SCREEN, STOCK_ADJUST,
+     read('android-handheld/app/src/main/java/ca/pharmacypos/handheld/ScanBatch.java'),
+     read('android-handheld/app/src/main/java/ca/pharmacypos/handheld/ProductEditor.java')]
+      .join('\n').matchAll(/request\("([a-z-]+)"/g), m => m[1]));
+  assert.ok(asked.has('add-to-order'), 'the order request is one of them');
+  const routes = new Set(BRIDGE.match(/'\/[a-z-]+'/g).map(r => r.replace(/['/]/g, '')));
+  for (const op of asked) {
+    assert.ok(routes.has(op), `the phone asks for "${op}", which the bridge must serve`);
+  }
+  /* The bridge is the only address in the app: no wholesaler endpoint, no
+     cloud. Everything goes to the paired till, which does the uploading. */
+  const urls = MAIN_ACTIVITY.match(/https?:\/\/[^"\s]+/g) || [];
+  assert.deepEqual(urls, [], 'the handheld holds no outside address of its own');
+  assert.ok(/@Override public void order\(\) \{ addToOrder\(\); \}/.test(MAIN_ACTIVITY),
+    'and the product screen offers it too');
 });

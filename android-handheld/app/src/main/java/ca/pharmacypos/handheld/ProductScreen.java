@@ -29,6 +29,7 @@ final class ProductScreen {
     interface Actions {
         void count(String counted);
         void adjust();
+        void order();
         void edit();
     }
 
@@ -121,6 +122,7 @@ final class ProductScreen {
         if (StockAdjust.available(page)) {
             action(body, "Adjust stock", false, () -> { close(); actions.adjust(); });
         }
+        action(body, "Add to order", false, () -> { close(); actions.order(); });
         action(body, "Edit product", false, () -> { close(); actions.edit(); });
 
         if (stock != null) movements(body, stock.optJSONArray("movements"));

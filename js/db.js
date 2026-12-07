@@ -295,6 +295,22 @@ const DB = (() => {
       request_body TEXT NOT NULL,
       staff_id INTEGER NOT NULL
     );
+    /* Products the handheld asked for, waiting on the Orders screen (2.1.59).
+       Deliberately NOT a purchase order: the till already turns Order
+       Suggestions into a PharmaClik upload, so the phone adds lines to that
+       list rather than the POS growing a second way to order. request_id is
+       the primary key, so a reply lost on the way back to the phone can be
+       retried without asking for the same product twice. */
+    CREATE TABLE IF NOT EXISTS order_requests (
+      request_id TEXT PRIMARY KEY,
+      source     TEXT NOT NULL CHECK(source IN ('catalog', 'custom')),
+      product_id INTEGER NOT NULL,
+      qty        REAL NOT NULL,
+      note       TEXT,
+      added_by   TEXT,
+      added_at   DATETIME NOT NULL,
+      ordered_at DATETIME
+    );
     CREATE TABLE IF NOT EXISTS handheld_adjustments (
       request_id TEXT PRIMARY KEY,
       request_body TEXT NOT NULL,
@@ -2083,6 +2099,54 @@ const DB = (() => {
     }));
   }
 
+  /* Open requests, newest first, with what the Orders screen needs to show a
+     line. A request whose product has since been deleted is left out rather
+     than printed as a blank row on an order going to a wholesaler. */
+  function getOrderRequests() {
+    return all(`SELECT r.*,
+        COALESCE(p.description, c.description) AS description,
+        COALESCE(p.mckesson_item_no, c.sku)    AS item_no,
+        COALESCE(p.upc_unit, p.gtin_unit, c.upc) AS upc
+      FROM order_requests r
+      LEFT JOIN products p
+        ON r.source='catalog' AND p.product_id = r.product_id
+      LEFT JOIN custom_products c
+        ON r.source='custom'  AND c.custom_product_id = r.product_id
+      WHERE r.ordered_at IS NULL
+        AND COALESCE(p.description, c.description) IS NOT NULL
+      ORDER BY r.added_at DESC, r.rowid DESC`);
+  }
+
+  function markOrderRequestsOrdered(source, id) {
+    run(`UPDATE order_requests SET ordered_at=? WHERE ordered_at IS NULL AND source=? AND product_id=?`,
+      [localISOStr(), source === 'custom' ? 'custom' : 'catalog', id]);
+  }
+
+  function removeOrderRequest(requestId) {
+    run('DELETE FROM order_requests WHERE request_id=?', [requestId]);
+  }
+
+  /* Asked for from the handheld. Same idempotency as a receipt: the same
+     request id with the same body is accepted and changes nothing. */
+  function recordOrderRequest(body, staff) {
+    const request = JSON.stringify([body.barcode, body.source, body.id, body.qty, body.note || '']);
+    const existing = get('SELECT * FROM order_requests WHERE request_id=?', [body.requestId]);
+    if (existing) {
+      const same = JSON.stringify([body.barcode, existing.source, existing.product_id,
+        existing.qty, existing.note || '']);
+      return existing.added_by === staff.name && same === request ? 'ok' : 'conflict';
+    }
+    const product = getHandheldProduct(body.barcode);
+    if (!product || product.id !== body.id || product.source !== body.source) return 'changed';
+    run(`INSERT INTO order_requests(request_id,source,product_id,qty,note,added_by,added_at)
+         VALUES(?,?,?,?,?,?,?)`,
+      [body.requestId, product.source, product.id, body.qty,
+       body.note || null, staff.name, localISOStr()]);
+    logEvent(staff.name, 'HANDHELD_ORDER_REQUEST',
+      `${product.description} (${body.barcode}): ${body.qty} requested`);
+    return 'ok';
+  }
+
   function getHandheldLowStock(limit = 200) {
     return getLowStockProducts().slice(0, Math.max(1, limit)).map(p => ({
       source: p.source, id: p.id, description: p.description,
@@ -2578,6 +2642,7 @@ const DB = (() => {
     setGoogleProduct, getGoogleSelectedProducts, canSyncShopProduct, setShopProduct, getShopProducts, productPhotoHash, productPhotoKeys, productPhotoHashes, rememberShopListings, recordWebOrder,
     getHandheldProductPage, getProductPhoto, saveHandheldProductPage, recordHandheldReceipt,
     getHandheldStock, getHandheldLowStock, getHandheldActivity, recordHandheldAdjust,
+    getOrderRequests, recordOrderRequest, markOrderRequestsOrdered, removeOrderRequest,
     queueHandheldShelfTags, getHandheldShelfTags, clearHandheldShelfTags,
     upsertProducts, upsertProductsSelective, getProductCount, getLastSyncTime,
     getSalesSummary, getInventoryValuation, getTotalCollectedInRange, getSalesByMethod, getSoldProducts, getTransactionsInRange,

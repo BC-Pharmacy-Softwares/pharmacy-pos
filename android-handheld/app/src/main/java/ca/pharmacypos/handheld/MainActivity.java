@@ -179,16 +179,18 @@ public final class MainActivity extends ComponentActivity {
         LinearLayout jobs = section(panel, "Stock jobs", null);
         LinearLayout first = tileRow(jobs);
         tile(first, "Receive stock", () -> openBatch(false));
+        tile(first, "Add to order", () -> withProduct("order"));
         tile(first, "Stock count", () -> withProduct("count"));
-        tile(first, "Adjustment", () -> withProduct("adjust"));
         LinearLayout second = tileRow(jobs);
+        tile(second, "Adjustment", () -> withProduct("adjust"));
         tile(second, "Price check", () -> withProduct("price"));
         tile(second, "Print labels", () -> openBatch(true));
-        tile(second, "Shelf location", () -> withProduct("location"));
         LinearLayout third = tileRow(jobs);
+        tile(third, "Shelf location", () -> withProduct("location"));
         tile(third, "Low stock", this::showLowStock);
         tile(third, "Returns", () -> withProduct("returns"));
-        tile(third, "Activity", this::showActivity);
+        LinearLayout fourth = tileRow(jobs);
+        tile(fourth, "Activity", this::showActivity);
         button(panel, "Help & setup", false, this::showHelp);
 
         /* Only shown when a count could not be confirmed. It reuses the SAME
@@ -223,6 +225,10 @@ public final class MainActivity extends ComponentActivity {
                 "Stock count, Adjustment, Price check, Shelf location and Returns all scan first: tap the tile, scan the product, "
                 + "and you land on that job. Purchase orders, expiry checks and recalls are not offered yet \u2014 the POS keeps "
                 + "no purchase order, expiry date or lot number to answer them with.");
+        section(guide, "Ask for more stock",
+                "Tap Add to order, scan the product and enter how many units are needed. The line appears at the top of "
+                + "Reports \u2192 Order Suggestions on the Windows POS, where it is reviewed and sent to the wholesaler. "
+                + "It stays there until somebody marks it ordered.");
         section(guide, "See what has been happening",
                 "Tap Activity for every stock movement across the shop in the last 30 days \u2014 sales, deliveries, counts and "
                 + "adjustments, newest first.");
@@ -482,7 +488,8 @@ public final class MainActivity extends ComponentActivity {
                 /* Returns are an adjustment with the reasons already in the
                    list, so both tiles land on the same form rather than the
                    POS growing a second way to record the same movement. */
-                if ("adjust".equals(job) || "returns".equals(job)) adjustStock();
+                if ("order".equals(job)) addToOrder();
+                else if ("adjust".equals(job) || "returns".equals(job)) adjustStock();
                 else if ("location".equals(job)) editProduct();
                 else openProductScreen();
                 return;
@@ -501,6 +508,73 @@ public final class MainActivity extends ComponentActivity {
         }
         intent = job;
         startScan(false);
+    }
+
+    /* Add a product to the till's Order Suggestions. The POS already turns
+       that list into a PharmaClik upload, so the phone adds a line to it
+       rather than the POS growing a second way to order. */
+    private void addToOrder() {
+        if (busy || pos == null || product == null || productPage == null) return;
+        final String code = lookedUpBarcode;
+        LinearLayout form = new LinearLayout(this);
+        form.setOrientation(LinearLayout.VERTICAL);
+        int pad = PdaStyle.dp(this, 18);
+        form.setPadding(pad, pad / 2, pad, pad);
+        form.addView(PdaStyle.text(this, product.optString("description"), 15, R.color.pda_text, true));
+        String onHand = product.isNull("quantity") ? "Untracked" : product.optString("quantity");
+        form.addView(PdaStyle.text(this, onHand + " on hand", 13, R.color.pda_secondary_text, false),
+                PdaStyle.row(this, 2));
+        form.addView(PdaStyle.text(this, "Units to order", 14, R.color.pda_secondary_text, false),
+                PdaStyle.row(this, 12));
+        EditText units = new EditText(this);
+        units.setHint("e.g. 12");
+        units.setInputType(InputType.TYPE_CLASS_NUMBER);
+        units.setSingleLine();
+        PdaStyle.input(units);
+        form.addView(units, PdaStyle.row(this, 4));
+        form.addView(PdaStyle.text(this, "Note (optional)", 14, R.color.pda_secondary_text, false),
+                PdaStyle.row(this, 12));
+        EditText note = new EditText(this);
+        note.setHint("Shelf empty");
+        note.setSingleLine();
+        PdaStyle.input(note);
+        form.addView(note, PdaStyle.row(this, 4));
+        TextView error = new TextView(this);
+        error.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        form.addView(error, PdaStyle.row(this, 8));
+        ScrollView scroll = new ScrollView(this);
+        scroll.addView(form);
+        android.app.AlertDialog dialog = new android.app.AlertDialog.Builder(this)
+                .setTitle("Add to order \u00b7 " + code)
+                .setView(scroll).setNegativeButton("Cancel", null)
+                .setPositiveButton("Add", null).create();
+        dialog.show();
+        dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
+            String count = units.getText().toString().trim();
+            if (!count.matches("[0-9]{1,6}") || Integer.parseInt(count) < 1) {
+                error.setText("Enter how many units to order.");
+                return;
+            }
+            try {
+                JSONObject request = new JSONObject()
+                        .put("requestId", UUID.randomUUID().toString())
+                        .put("barcode", code)
+                        .put("id", product.getInt("id"))
+                        .put("source", product.getString("source"))
+                        .put("qty", Integer.parseInt(count))
+                        .put("note", note.getText().toString().trim());
+                dialog.dismiss();
+                execute(() -> {
+                    JSONObject updated = pos.request("add-to-order", request);
+                    return () -> {
+                        showProduct(updated, code);
+                        status.setText("Added to Order Suggestions on the POS.");
+                    };
+                });
+            } catch (org.json.JSONException exception) {
+                error.setText("Look up the product again before ordering it.");
+            }
+        });
     }
 
     private void showActivity() {
@@ -554,6 +628,7 @@ public final class MainActivity extends ComponentActivity {
         screen = new ProductScreen(this, lookedUpBarcode, productPage, new ProductScreen.Actions() {
             @Override public void count(String counted) { countShelf(counted); }
             @Override public void adjust() { adjustStock(); }
+            @Override public void order() { addToOrder(); }
             @Override public void edit() { editProduct(); }
         });
         screen.show();
