@@ -232,10 +232,19 @@ const ShelfTags = (() => {
       ? `@page{size:${p.pageW}mm ${p.pageH}mm;margin:0;}`
       : `@page{size:Letter;margin:0;}`;
 
+    /* The page box must have a REAL height. `height:100%` resolves against a
+       body with no height of its own, so it computed to auto — and because
+       every label inside is absolutely positioned, the page div collapsed to
+       nothing. A zero-height box gets no page break, so from 2.1.x until this
+       fix every sheet printed as ONE page with every label stacked on top of
+       the labels of page 1. Letter is 279.4 mm; a custom roll is its own. */
+    const pageH = p.page === 'custom' ? p.pageH : 279.4;
+
     // Each tag is absolutely positioned in a CSS grid per page
     let pagesHtml = '';
     for (let i = 0; i < tags.length; i += perPage) {
       const pageTags = tags.slice(i, i + perPage);
+      const isLast = (i + perPage) >= tags.length;
       const cells = pageTags.map((tag, idx) => {
         const col = idx % p.cols;
         const row = Math.floor(idx / p.cols);
@@ -246,8 +255,10 @@ const ShelfTags = (() => {
                   ${buildTagHtml(tag, fields, p)}
                 </div>`;
       }).join('');
-      pagesHtml += `<div style="position:relative;width:100%;height:100%;
-                      page-break-after:always;">${cells}</div>`;
+      /* No break after the LAST page — a trailing break prints a blank sheet,
+         and on a thermal roll that is a wasted label every time. */
+      pagesHtml += `<div style="position:relative;width:100%;height:${pageH}mm;
+                      overflow:hidden;${isLast ? '' : 'page-break-after:always;'}">${cells}</div>`;
     }
 
     return `<!DOCTYPE html><html><head><meta charset="UTF-8">

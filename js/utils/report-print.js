@@ -7,6 +7,12 @@
 
 const ReportPrint = (() => {
 
+  /* The document prints itself when it is opened in a window. Kept as one
+     string so the iframe fallback can take it out again by exact match. */
+  const AUTO_PRINT =
+    '<scr' + 'ipt>window.addEventListener("load", () => setTimeout(() => window.print(), 250));</scr' + 'ipt>';
+
+
   /* Build @page CSS for the chosen paper size + orientation */
   function _pageCSS(opts) {
     const sizes = { letter: '8.5in 11in', a4: '210mm 297mm', legal: '8.5in 14in' };
@@ -238,9 +244,7 @@ const ReportPrint = (() => {
   ${headerHTML}
   ${sectionsHTML}
   ${footerHTML}
-  <script>
-    window.addEventListener('load', () => setTimeout(() => window.print(), 250));
-  </script>
+  ${AUTO_PRINT}
 </body>
 </html>`;
   }
@@ -263,13 +267,43 @@ const ReportPrint = (() => {
     };
 
     const doc = await _buildDoc(sections, meta, options);
-    const win = window.open('', '_blank', 'width=960,height=760,menubar=no,toolbar=no');
-    if (!win) {
-      alert('Pop-up blocked.\nPlease allow pop-ups for this app to print reports.');
+    let win = null;
+    try {
+      win = window.open('', '_blank', 'width=960,height=760,menubar=no,toolbar=no');
+    } catch (_) { win = null; }
+    if (win) {
+      win.document.write(doc);
+      win.document.close();
       return;
     }
-    win.document.write(doc);
-    win.document.close();
+    /* No window — print from a hidden iframe instead of giving up.
+       A blocked pop-up used to end here in an alert, which is how 2.1.58's
+       window-open handler took EVERY report print in the app down: the fault
+       was in the shell, and the report simply refused to print. The iframe
+       needs no pop-up permission and prints the same document, so a print
+       can no longer be lost to whatever the shell decides about windows. */
+    _printInFrame(doc);
+  }
+
+  /* Render into an off-screen iframe and print it. Same document, no pop-up. */
+  function _printInFrame(doc) {
+    const frame = document.createElement('iframe');
+    frame.setAttribute('aria-hidden', 'true');
+    frame.style.cssText = 'position:fixed;left:-9999px;top:0;width:960px;height:1200px;border:none;';
+    document.body.appendChild(frame);
+    /* The document prints itself on `load`, which is not dependable in a
+       frame written into with document.write — the frame's own about:blank
+       load can beat the listener. So the auto-print is stripped out and the
+       host triggers it once instead: one print dialog, never two, never none. */
+    frame.contentDocument.open();
+    frame.contentDocument.write(doc.replace(AUTO_PRINT, ''));
+    frame.contentDocument.close();
+    setTimeout(() => {
+      try { frame.contentWindow.focus(); frame.contentWindow.print(); } catch (_) {}
+      /* Removed well after the dialog opens — tearing the frame down while it
+         is up cancels the job on some printers. */
+      setTimeout(() => { try { frame.remove(); } catch (_) {} }, 60000);
+    }, 400);
   }
 
   /**

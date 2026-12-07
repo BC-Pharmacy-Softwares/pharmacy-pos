@@ -77,7 +77,38 @@ test('the preferences live in a plain file, not the encrypted config', () => {
   assert.ok(/const prefs = readDisplayPrefs\(\);/.test(code) &&
     code.indexOf('readDisplayPrefs()') < code.indexOf('new BrowserWindow'),
     'they are read before the window is made — the renderer’s config store does not exist yet');
-  assert.ok(/fullscreen:\s+prefs\.fullScreen/.test(code), 'and decide how the POS window opens');
+  assert.ok(/if \(prefs\.fullScreen\) mainWindow\.setFullScreen\(true\);/.test(code),
+    'and decide how the POS window opens');
+});
+
+test('the POS window fits the screen it opens on (2.1.60)', () => {
+  const code = stripComments(MAIN);
+  const start = code.indexOf('function createWindow');
+  assert.ok(start > 0, 'createWindow moved');
+  const block = code.slice(start, code.indexOf('mainWindow.loadFile', start));
+  assert.ok(block.length > 200, 'the lifted block is the window construction');
+
+  assert.ok(/getPrimaryDisplay\(\)\.workAreaSize/.test(block),
+    'the size comes from the display, not from a number typed into main.js');
+  assert.ok(/Math\.min\(1440, area\.width\)/.test(block) && /Math\.min\(900, area\.height\)/.test(block),
+    'a 1366x768 till never gets a window larger than its own screen');
+  assert.ok(/minWidth:\s+Math\.min\(1100, area\.width\)/.test(block) &&
+            /minHeight:\s+Math\.min\(680, area\.height\)/.test(block),
+    'and a minimum the display cannot satisfy is a window that can never fit');
+
+  /* The 2.1.59 fault: a window constructed already full screen is shown full
+     screen while its bounds are still the constructor's, so the page lays out
+     at 1440x900 inside a screen-sized frame. */
+  assert.ok(!/fullscreen:\s*prefs\.fullScreen/.test(block),
+    'the window is NOT constructed full screen');
+  assert.ok(/show:\s+false/.test(block), 'it is built hidden');
+  assert.ok(/ready-to-show/.test(code.slice(start)),
+    'and goes full screen once it is ready, so Chromium has one resize to react to');
+  const ready = code.slice(code.indexOf("mainWindow.once('ready-to-show'", start));
+  assert.ok(ready.indexOf('setFullScreen(true)') < ready.indexOf('mainWindow.show()'),
+    'full screen is applied before the window is shown, so nothing is drawn at the wrong size');
+  assert.ok(/!mainWindow\.isVisible\(\)[\s\S]{0,160}mainWindow\.show\(\)/.test(code),
+    'a window that never becomes ready is still shown — never shown at all is worse than late');
 });
 
 test('the customer display is full screen only on a monitor of its own', () => {
@@ -86,8 +117,10 @@ test('the customer display is full screen only on a monitor of its own', () => {
   assert.ok(start > 0, 'openCustomerDisplay moved');
   const block = code.slice(start, code.indexOf('\n}', code.indexOf('customerWindow.on(\'closed\'', start)));
 
-  assert.ok(/fullscreen: Boolean\(external\)/.test(block),
+  assert.ok(/if \(external\) customerWindow\.setFullScreen\(true\);/.test(block),
     'a single-monitor till would otherwise have the customer screen cover the POS');
+  assert.ok(!/fullscreen:\s*Boolean\(external\)/.test(block),
+    'and it is not constructed full screen either — the 2.1.59 sizing fault');
   assert.ok(/width: external \? area\.width : 800/.test(block),
     'and falls back to the window size it has always used');
   assert.ok(/if \(customerWindow && !customerWindow\.isDestroyed\(\)\)/.test(block),

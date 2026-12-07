@@ -48,7 +48,7 @@ is a Mac (this repo). **Claude cannot run the app** — the user tests on Window
 - **Must stay in sync with** `electron-app/package.json` `"version"` (that names the installer `.exe`).
 - Shown in-app on the **login screen** and **Settings top-right**.
 - Scheme: `MAJOR.MINOR.PATCH`. Most builds = PATCH bump.
-- **Current version: 2.1.59**
+- **Current version: 2.1.60**
 - When making a build, bump both files and note it in the Work Log below.
 
 ---
@@ -441,6 +441,37 @@ pharmacy-pos/
     the table is created. Without it the first adjustment reads as though the stock appeared
     from nowhere. Tests: `node tests/stock-ledger.test.js`.
 
+24. **PRINTING: `setWindowOpenHandler` governs EVERY window, and a printed page box needs a
+    REAL height.** Two faults of 2.1.58/2.1.59, both fixed in 2.1.60, both worth not repeating.
+    **(a) A blanket `return { action: 'deny' }` is not "stop the customer display opening
+    twice", it is "nothing in this app may ever open a window".** `ReportPrint.printReport`
+    prints by opening a blank window and writing into it — fourteen call sites, every report in
+    Reports and every printed page in the narcotic register — so 2.1.58 took all fourteen down
+    and the till answered *Pop-up blocked*. Any branch added there must name what it is denying
+    and allow the rest; `about:blank` is the app printing, `http(s)` goes to `shell.openExternal`,
+    and only `customer-display.html` is routed through `openCustomerDisplay()`.
+    **And `printReport` no longer gives up when there is no window** — it prints from an
+    off-screen iframe, with the document's own auto-print script stripped and one print triggered
+    by the host (the frame's `about:blank` load can beat a `load` listener, so relying on it
+    gives either no dialog or two). `main.js` needs a rebuild and `js/` does not, so the renderer
+    must not be one shell setting away from losing a print.
+    **(b) `height:100%` on a print page box resolves against a `body` with no height and
+    computes to AUTO.** With every label inside absolutely positioned the box collapses to zero,
+    a zero-height box gets no page break, and the whole sheet prints on page 1 — which is exactly
+    what `shelf-tags.js` did until 2.1.60. Give each page box the page's real height in mm, and
+    **no break after the last page** or you print a blank sheet (a wasted label on a thermal
+    roll). Verify a print change by rendering it through headless Chrome's `--print-to-pdf` and
+    counting `/Type /Page` — same Blink path as Electron's `printToPDF`, and the only way to see
+    this class of fault from the Mac.
+    **(c) A window must not be CONSTRUCTED full screen on Windows.** `fullscreen: true` in the
+    `BrowserWindow` options shows the window full screen while its bounds are still the
+    constructor's, so the page lays out at the constructor size inside a screen-sized frame —
+    "full screen does not fit the screen". Build it hidden, `setFullScreen(true)` on
+    `ready-to-show`, then `show()`. Size and minimums come from `screen.getPrimaryDisplay()`,
+    never from a number typed into `main.js`: a till is often 1366×768, where a 1440×900 window
+    with `minWidth: 1100` can never fit. Tests: `node tests/printing.test.js`,
+    `node tests/screens.test.js`.
+
 ---
 
 ## What's Been Built (feature state)
@@ -487,6 +518,84 @@ pharmacy-pos/
 ---
 
 ## Work Log (newest first — append new entries here)
+
+### 2026-12-07 — Reports could not print, and a tag sheet was one page (POS 2.1.60)
+**Reported from the floor, with a screenshot of the narcotic count sheet behind a
+`pharmacy-pos — Pop-up blocked. Please allow pop-ups for this app to print reports.` dialog:
+"Tried Printing Narcotic blank, pop up not working, needs fixing; when application opens, Full
+screen does not fit the screen; tried printing Shelf tags that instead of going to next page,
+everything was on same page" — and the generated PDF attached.** All three are mine, and two of
+them are 2.1.58's. ⚠ `electron-app/main.js` changed → **REBUILD REQUIRED.**
+
+- **PRINTING — 2.1.58's window-open handler denied EVERY pop-up, so NOTHING in the app could
+  print a report.** That release intercepted `window.open` so the 👁 button and the automatic
+  customer screen would open one window instead of two, and ended `return { action: 'deny' }`
+  with no other branch. But `ReportPrint.printReport` prints by opening a blank window and
+  writing the document into it, and it has **fourteen call sites** — every report in Reports and
+  every printed page in the narcotic register. From 2.1.58 until now all fourteen answered
+  *Pop-up blocked*. The narcotic blank count sheet is just the one somebody pressed. **A window
+  handler written for one window silently governed every window**, which is the same shape as
+  2.1.11 (a fax row took WinMail's whole inbox tab down) — a change scoped to one feature landing
+  on everything that shares the mechanism.
+- **Fixed in both halves, deliberately.** `main.js` now allows a plain `window.open` (it arrives
+  as `about:blank`), still routes the customer display through the one opener and denies it to
+  Electron, and sends a real `http(s)` address to the system browser rather than into a POS
+  window with no address bar. **And `report-print.js` no longer gives up:** a blocked pop-up now
+  prints from an off-screen iframe instead of raising an alert. That matters because `main.js`
+  lives in `app.asar` and needs a rebuild while `js/` is a file copy — but mostly because a
+  report refusing to print on the shell's say-so is this project's recurring fault, and the
+  renderer should not be one setting away from losing a regulatory record again.
+- **The iframe copy has the auto-print script STRIPPED and is printed by the host.** The document
+  prints itself on `load`, which is not dependable in a frame written into with `document.write`
+  — the frame's own `about:blank` load can beat the listener. Stripping it and triggering once
+  gives one dialog, never two and never none. The pop-up path is untouched and keeps the script.
+- **SHELF TAGS — the page box had no height, so every label printed on page 1.** `buildSheet`
+  wrapped each page in `height:100%`, which resolves against a `body` with no height of its own
+  and so computed to **auto** — and because every label inside is absolutely positioned, the box
+  collapsed to **zero**. A zero-height box gets no page break, so `page-break-after:always` did
+  nothing and all the sheets landed on top of each other. The owner's PDF is the proof: 41 tags,
+  `/MediaBox [0 0 612 792]`, **one page**. Each page box is now a real page high (279.4 mm, or
+  the roll's own height), with **no break after the last one** — a trailing break prints a blank
+  sheet, and on a thermal roll that is a wasted label every time.
+- **FULL SCREEN — the window was constructed already full screen, which Windows does not size
+  reliably.** `fullscreen: prefs.fullScreen` in the `BrowserWindow` constructor shows the window
+  full screen while its bounds are still the constructor's, so the page lays out at 1440×900
+  inside a screen-sized frame. It is now built hidden at a size **taken from the display**, goes
+  full screen on `ready-to-show`, and is shown after that — one resize for Chromium to react to.
+  The customer display was built the same way and got the same treatment.
+- **And the window was bigger than the screen even without that.** 1440×900 with `minWidth: 1100`
+  was typed into `main.js`; a till is often 1366×768 or a scaled 1080p panel, where that window
+  hangs off the edge and F11 drops you onto a window whose corners you cannot reach. Both the
+  size and the minimums are clamped to the display's work area now. A `minWidth` the display
+  cannot satisfy is a window that can never fit.
+- **A window that never becomes ready is still shown after 6 s.** Opening late is bad; never
+  opening at all, with no window to report from, is worse.
+- **Verified against REAL CHROMIUM, not reasoned about.** The shelf sheet was rendered through
+  headless Chrome's `--print-to-pdf`, which is the same Blink print path as Electron's
+  `printToPDF` with `preferCSSPageSize`. Before the fix: 25 tags at 10 a sheet → **1 page**
+  (reproducing the owner's PDF exactly). After: **3 pages**, carrying products 1–10, 11–20 and
+  21–25, with the thermal presets at their own page size (113.04 pt = 40 mm ✓) and the
+  exactly-full cases (10, 30, 80) each one page with no blank trailing sheet.
+- **Tests — new `tests/printing.test.js`, 12 tests**, and **ten of the twelve were run against
+  the pre-fix tree and fail on it**, so they test the faults rather than passing for free. The
+  handler allows a print window while still routing the customer display first and links to the
+  browser; the real `printReport` on a fake DOM with `window.open` returning null (and throwing)
+  printing from an iframe exactly once with the auto-print script gone, and the window path
+  unchanged when a window does open; no `Pop-up blocked` string left anywhere. Plus the real
+  `buildSheet`: three pages for 25 tags, each page's own labels, no break after the last, the
+  exactly-full sheets, the thermal roll's height, and a single tag. `tests/screens.test.js` 10
+  (was 8) re-pins the window rules it used to pin the other way round. **All 21 suites green.**
+- **Not run on Windows, and the full-screen half is the one that needs it.** Electron window
+  behaviour is reasoned from the API; nothing here can be exercised on the Mac. **First things on
+  the till, in this order:** (1) install this build — on ≤2.1.59 nothing can print a report;
+  (2) Settings → Narcotic Inventory → Physical count → **Print a blank count sheet** — a print
+  dialog, not the pop-up message; (3) print shelf tags for about 25 products on Avery 5163 and
+  check the PDF is three pages; (4) look at the POS window on open, and press F11.
+- **Found and fixed in the same release, one file over: staff name tags fed a blank label on
+  every run.** `settings.js` built each badge with an unconditional `page-break-after:always`,
+  including the last — the same trailing-break fault, with a real height so it never had the
+  collapse. Not reported; found by grepping for the pattern after fixing the shelf sheet.
+- `?v=`: `version.js`(89), `shelf-tags.js`(4), `report-print.js`(2), `settings.js`(109).
 
 ### 2026-12-07 — The handheld asks for stock; the till orders it (POS 2.1.59, Android 0.1.13)
 **Asked: "in APK Products would be added to 'Order Suggestions' then pushed to wholesaler from

@@ -2419,12 +2419,31 @@ async function createWindow() {
   }
 
   const prefs = readDisplayPrefs();
+
+  /* Size the window to the screen it opens on, not to a number typed in here.
+     A till is often 1366x768 or a scaled 1080p panel, where a 1440x900 window
+     is LARGER THAN THE SCREEN — so the window hangs off the edge, and leaving
+     full screen with F11 drops you onto a window you cannot reach the corners
+     of. The minimums are clamped for the same reason: a minWidth the display
+     cannot satisfy is a window that can never fit. */
+  const area = screen.getPrimaryDisplay().workAreaSize;
+  const winW = Math.min(1440, area.width);
+  const winH = Math.min(900, area.height);
+
   mainWindow = new BrowserWindow({
-    width:           1440,
-    height:          900,
-    minWidth:        1100,
-    minHeight:       680,
-    fullscreen:      prefs.fullScreen,
+    width:           winW,
+    height:          winH,
+    minWidth:        Math.min(1100, area.width),
+    minHeight:       Math.min(680, area.height),
+    center:          true,
+    /* NOT `fullscreen: prefs.fullScreen` here. Constructing a window already
+       full screen is unreliable on Windows: it is shown full screen while its
+       bounds are still the constructor's, so the page lays out at 1440x900
+       inside a screen-sized frame and "full screen does not fit the screen"
+       (reported on 2.1.59). Going full screen after the window exists, and
+       only once it is ready to be shown, gives Chromium one resize to react
+       to and the page fills the screen. */
+    show:            false,
     title:           'Pharmacy POS',
     autoHideMenuBar: true,
     webPreferences: {
@@ -2433,6 +2452,20 @@ async function createWindow() {
       preload:          path.join(__dirname, 'preload.js'),
     },
   });
+
+  mainWindow.once('ready-to-show', () => {
+    if (prefs.fullScreen) mainWindow.setFullScreen(true);
+    mainWindow.show();
+    mainWindow.focus();
+  });
+  /* A window that never becomes ready would never be shown at all, which is
+     worse than one that opens late. */
+  setTimeout(() => {
+    if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.isVisible()) {
+      if (prefs.fullScreen) mainWindow.setFullScreen(true);
+      mainWindow.show();
+    }
+  }, 6000);
 
   // Load via file:// so IndexedDB origin is constant across restarts.
   // (loadURL with a random port changes the origin every launch, wiping the database.)
@@ -2473,7 +2506,28 @@ async function createWindow() {
       openCustomerDisplay();
       return { action: 'deny' };
     }
-    return { action: 'deny' };
+    /* A real web address belongs in the real browser, never in a POS window
+       with no address bar and no way back to the till. */
+    if (/^https?:/i.test(url)) {
+      shell.openExternal(url).catch(() => {});
+      return { action: 'deny' };
+    }
+    /* EVERYTHING ELSE IS THE APP PRINTING. `window.open('', '_blank')` arrives
+       here as about:blank and is then written into by the renderer — that is
+       how every report in Reports and in the narcotic register is printed.
+       2.1.58 denied it along with the customer display, so from that release
+       until this one every one of those prints failed, and the renderer's
+       own guard reported it to the till as "Pop-up blocked". */
+    return {
+      action: 'allow',
+      overrideBrowserWindowOptions: {
+        width: 960,
+        height: 760,
+        autoHideMenuBar: true,
+        title: 'Print',
+        webPreferences: { nodeIntegration: false, contextIsolation: true },
+      },
+    };
   });
 
   mainWindow.on('closed', () => { mainWindow = null; });
@@ -2534,11 +2588,23 @@ function openCustomerDisplay() {
     y: external ? area.y : undefined,
     width: external ? area.width : 800,
     height: external ? area.height : 500,
-    fullscreen: Boolean(external),
+    /* Placed on the second monitor first and made full screen once it is
+       ready, for the reason the POS window is — see createWindow. */
+    show: false,
     title: 'Customer Display',
     autoHideMenuBar: true,
     webPreferences: { nodeIntegration: false, contextIsolation: true },
   });
+  customerWindow.once('ready-to-show', () => {
+    if (external) customerWindow.setFullScreen(true);
+    customerWindow.show();
+  });
+  setTimeout(() => {
+    if (customerWindow && !customerWindow.isDestroyed() && !customerWindow.isVisible()) {
+      if (external) customerWindow.setFullScreen(true);
+      customerWindow.show();
+    }
+  }, 6000);
   customerWindow.setMenu(null);
   customerWindow.loadFile(path.join(getAppDir(), 'customer-display.html'));
   customerWindow.webContents.on('before-input-event', (event, input) => {

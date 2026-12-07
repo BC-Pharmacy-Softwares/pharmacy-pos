@@ -2642,8 +2642,11 @@ class SettingsScreen {
 
       // One badge per page, sized exactly to the label — same model as Shelf Tags
       // so it prints correctly on a thermal label printer (one label per feed).
-      const pages = chosen.map(s =>
-        `<div style="width:${p.w}mm;height:${p.h}mm;overflow:hidden;page-break-after:always;">${badgeHtml(s, fields, p)}</div>`
+      /* No break after the LAST badge — a trailing break feeds one blank
+         label every run. Same rule as the shelf-tag sheet (gotcha 24b). */
+      const pages = chosen.map((s, i) =>
+        `<div style="width:${p.w}mm;height:${p.h}mm;overflow:hidden;${
+          i === chosen.length - 1 ? '' : 'page-break-after:always;'}">${badgeHtml(s, fields, p)}</div>`
       ).join('');
       const doc = `<!DOCTYPE html><html><head><meta charset="UTF-8"><style>
         @page{size:${p.w}mm ${p.h}mm;margin:0;}
