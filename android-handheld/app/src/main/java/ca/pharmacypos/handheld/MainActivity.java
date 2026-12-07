@@ -5,7 +5,6 @@ import android.content.ActivityNotFoundException;
 import android.content.pm.PackageManager;
 import android.net.Uri;
 import android.os.Bundle;
-import android.graphics.BitmapFactory;
 import android.text.InputType;
 import android.view.Gravity;
 import android.view.View;
@@ -23,6 +22,7 @@ import androidx.core.content.FileProvider;
 import com.journeyapps.barcodescanner.ScanContract;
 import com.journeyapps.barcodescanner.ScanOptions;
 
+import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.File;
@@ -44,10 +44,10 @@ public final class MainActivity extends ComponentActivity {
     private ScanBatch batch;
     private JSONObject pending;
     private String lookedUpBarcode;
-    private TextView connection, status, details;
-    private ImageView photo;
-    private EditText barcode, quantity;
-    private Button pair, refreshConnection, scan, lookup, save, add, edit, receive, labels;
+    private TextView connection, status;
+    private EditText barcode;
+    private Button pair, refreshConnection, scan, lookup, retry, add, receive, labels, lowStock;
+    private ProductScreen screen;
     private boolean pairingScan, batchScan, busy, connectionLost;
 
     private final ActivityResultLauncher<String> photoPicker = registerForActivityResult(
@@ -139,10 +139,16 @@ public final class MainActivity extends ComponentActivity {
         panel.addView(status, PdaStyle.row(this, 10));
         pair = button(panel, "Pair with Windows POS", false, () -> startScan(true));
         refreshConnection = button(panel, "Refresh connection", false, this::refreshConnection);
-        button(panel, "Help & setup", false, this::showHelp);
-        LinearLayout products = section(panel, "Product lookup", "Find an item, edit its details or photo, or add a new barcode.");
+
+        /* The home screen is the job list (2.1.56). Every tile here does
+           something this POS can actually do. There is deliberately no tile
+           for purchase orders, expiry dates or recalls: the POS keeps no
+           record behind them yet, and a button that exists only to explain
+           why it cannot work is worse than no button. */
+        LinearLayout products = section(panel, "What do you need to do?",
+                "Scan an item to see its stock, count it, adjust it or edit its details.");
         scan = button(products, "Scan product", true, () -> startScan(false));
-        barcode = input(products, "Product barcode");
+        barcode = input(products, "Or enter a barcode");
         barcode.setImeOptions(EditorInfo.IME_ACTION_SEARCH);
         barcode.setOnEditorActionListener((view, action, event) -> {
             if (action == EditorInfo.IME_ACTION_SEARCH ||
@@ -155,26 +161,20 @@ public final class MainActivity extends ComponentActivity {
         });
         lookup = button(products, "Look up barcode", false, this::lookup);
         add = button(products, "Add product", true, this::editProduct);
-        details = PdaStyle.text(this, "", 16, R.color.pda_text, true);
-        details.setVisibility(View.GONE);
-        products.addView(details, PdaStyle.row(this, 10));
-        photo = new ImageView(this);
-        photo.setAdjustViewBounds(true);
-        photo.setMaxHeight((int) (180 * getResources().getDisplayMetrics().density));
-        photo.setContentDescription("Product photo");
-        photo.setVisibility(View.GONE);
-        products.addView(photo);
-        edit = button(products, "Edit product", false, this::editProduct);
 
-        LinearLayout delivery = section(panel, "Delivery and printing", null);
-        receive = button(delivery, "Receive order", false, () -> openBatch(false));
-        hint(delivery, "Scan a delivery and add the confirmed quantities to stock.");
-        labels = button(delivery, "Shelf tags / price stickers", false, () -> openBatch(true));
-        hint(delivery, "Send a batch of labels to the Windows POS for printing.");
+        LinearLayout jobs = section(panel, "Stock jobs", null);
+        LinearLayout first = tileRow(jobs);
+        receive = tile(first, "Receive stock", () -> openBatch(false));
+        labels = tile(first, "Shelf tags", () -> openBatch(true));
+        LinearLayout second = tileRow(jobs);
+        lowStock = tile(second, "Low stock", this::showLowStock);
+        tile(second, "Help & setup", this::showHelp);
 
-        LinearLayout counts = section(panel, "Shelf count", "Look up a product first, then enter the total physically on the shelf.");
-        quantity = input(counts, "Counted quantity");
-        save = button(counts, "Save shelf count", true, this::save);
+        /* Only shown when a count could not be confirmed. It reuses the SAME
+           request id, so a reply lost on the way back cannot apply the count
+           twice — which is why it is a button of its own rather than asking
+           for the number again. */
+        retry = button(panel, "Retry same count", true, () -> submitCount(null));
         refresh();
     }
 
@@ -192,8 +192,14 @@ public final class MainActivity extends ComponentActivity {
                 "Tap Scan product, or enter a barcode and tap Look up barcode. A match in the till’s catalogue or custom products shows the product details. "
                 + "Use Edit product to change details or a photo. An unused barcode offers Add product.");
         section(guide, "Count a shelf",
-                "Look up the product. Enter the total physically on the shelf and tap Save shelf count. "
-                + "This sets the total on hand.");
+                "Look up the product. On the product screen, enter the total physically on the shelf and tap Save shelf count. "
+                + "This sets the total on hand, and records what you counted against what the POS expected.");
+        section(guide, "Adjust stock",
+                "On the product screen, tap Adjust stock for anything that is not a sale or a delivery \u2014 damaged, expired, "
+                + "loss, a return to the supplier. Enter the number of units as a positive figure; the reason you choose decides "
+                + "whether stock goes up or down. Every adjustment is recorded on the POS against your name.");
+        section(guide, "See what is running out",
+                "Tap Low stock for everything at or below its reorder point. Tap a line to open that product.");
         section(guide, "Receive an order",
                 "Tap Receive order and scan each retail unit. Use Back in the camera to review, tap a line to adjust the quantity, then choose Review & confirm → Confirm & post. "
                 + "This adds units to front-shop POS stock. Receive dispensing stock in WinRx.");
@@ -268,6 +274,25 @@ public final class MainActivity extends ComponentActivity {
         panel.addView(PdaStyle.text(this, description, 14, R.color.pda_secondary_text, false), PdaStyle.row(this, 4));
     }
 
+    private LinearLayout tileRow(LinearLayout panel) {
+        LinearLayout holder = new LinearLayout(this);
+        holder.setOrientation(LinearLayout.HORIZONTAL);
+        panel.addView(holder, PdaStyle.row(this, 8));
+        return holder;
+    }
+
+    private Button tile(LinearLayout holder, String label, Runnable action) {
+        Button button = new Button(this);
+        button.setText(label);
+        PdaStyle.button(button, false);
+        button.setMinHeight(PdaStyle.dp(this, 68));
+        button.setOnClickListener(view -> action.run());
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0, -2, 1);
+        if (holder.getChildCount() > 0) params.setMarginStart(PdaStyle.dp(this, 8));
+        holder.addView(button, params);
+        return button;
+    }
+
     private EditText input(LinearLayout panel, String hint) {
         EditText field = new EditText(this);
         field.setHint(hint);
@@ -290,15 +315,13 @@ public final class MainActivity extends ComponentActivity {
         scan.setEnabled(ready && pending == null);
         lookup.setEnabled(ready && pending == null);
         barcode.setEnabled(ready && pending == null);
-        quantity.setEnabled(ready && product != null && pending == null);
-        save.setEnabled(ready && product != null);
         receive.setEnabled(ready && pending == null);
         labels.setEnabled(ready && pending == null);
-        edit.setEnabled(ready && pending == null);
-        edit.setVisibility(product == null ? View.GONE : View.VISIBLE);
+        lowStock.setEnabled(ready && pending == null);
         add.setEnabled(ready && pending == null);
         add.setVisibility(productPage != null && product == null ? View.VISIBLE : View.GONE);
-        save.setText(pending == null ? "Save shelf count" : "Retry same count");
+        retry.setEnabled(ready);
+        retry.setVisibility(pending == null ? View.GONE : View.VISIBLE);
     }
 
     private void refreshConnection() {
@@ -421,20 +444,77 @@ public final class MainActivity extends ComponentActivity {
                 return;
             case "available":
                 productPage = product = item;
-                String stock = item.isNull("quantity") ? "Untracked" : item.optString("quantity");
-                details.setText(String.format(java.util.Locale.CANADA, "%s\nOn hand: %s    Price: $%.2f",
-                        item.optString("description"), stock, item.optDouble("price", 0)));
-                details.setVisibility(View.VISIBLE);
-                if (!item.isNull("photo")) {
-                    byte[] jpeg = android.util.Base64.decode(item.optString("photo"), android.util.Base64.DEFAULT);
-                    photo.setImageBitmap(BitmapFactory.decodeByteArray(jpeg, 0, jpeg.length));
-                    photo.setVisibility(View.VISIBLE);
-                }
-                status.setText("Edit the product or enter the quantity physically counted.");
+                status.setText(item.optString("description"));
+                openProductScreen();
                 return;
             default:
                 status.setText("This barcode is unavailable for handheld editing. Check it on the POS.");
         }
+    }
+
+    private void openProductScreen() {
+        if (productPage == null || lookedUpBarcode == null) return;
+        screen = new ProductScreen(this, lookedUpBarcode, productPage, new ProductScreen.Actions() {
+            @Override public void count(String counted) { countShelf(counted); }
+            @Override public void adjust() { adjustStock(); }
+            @Override public void edit() { editProduct(); }
+        });
+        screen.show();
+    }
+
+    private void adjustStock() {
+        if (busy || pos == null || product == null || productPage == null) return;
+        final String code = lookedUpBarcode;
+        new StockAdjust(this, code, productPage, request -> execute(() -> {
+            JSONObject updated = pos.request("stock-adjust", request);
+            return () -> {
+                showProduct(updated, code);
+                status.setText("Stock adjusted on the POS.");
+            };
+        })).show();
+    }
+
+    private void showLowStock() {
+        if (busy || pos == null) return;
+        execute(() -> {
+            JSONObject reply = pos.request("low-stock", new JSONObject());
+            return () -> renderLowStock(reply.optJSONArray("rows"));
+        });
+    }
+
+    private void renderLowStock(JSONArray rows) {
+        LinearLayout list = new LinearLayout(this);
+        list.setOrientation(LinearLayout.VERTICAL);
+        int pad = PdaStyle.dp(this, 18);
+        list.setPadding(pad, pad / 2, pad, pad);
+        if (rows == null || rows.length() == 0) {
+            list.addView(PdaStyle.text(this, "Nothing is at or below its reorder point.",
+                    14, R.color.pda_secondary_text, false));
+        }
+        for (int i = 0; rows != null && i < rows.length(); i++) {
+            JSONObject item = rows.optJSONObject(i);
+            if (item == null) continue;
+            String code = item.optString("barcode", "");
+            Button line = new Button(this);
+            line.setText(item.optString("description") + "\n"
+                    + item.optString("onHand") + " on hand \u00b7 reorder at " + item.optString("threshold")
+                    + (item.optString("location", "").isEmpty() ? "" : " \u00b7 " + item.optString("location")));
+            PdaStyle.button(line, false);
+            line.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+            /* A row with no barcode cannot be looked up from here — it is
+               shown, and says so, rather than being dropped from a list the
+               pharmacy is using to decide what to order. */
+            line.setEnabled(!code.isEmpty());
+            line.setOnClickListener(view -> {
+                barcode.setText(code);
+                lookup();
+            });
+            list.addView(line, PdaStyle.row(this, 8));
+        }
+        ScrollView scroll = new ScrollView(this);
+        scroll.addView(list);
+        new android.app.AlertDialog.Builder(this).setTitle("Low stock")
+                .setView(scroll).setPositiveButton("Close", null).show();
     }
 
     private void editProduct() {
@@ -457,24 +537,19 @@ public final class MainActivity extends ComponentActivity {
         editor.show();
     }
 
-    private void save() {
-        if (pos == null || product == null || busy) return;
-        if (pending == null) {
-            String counted = quantity.getText().toString().trim();
-            if (!counted.matches("[0-9]{1,6}") ||
-                    !lookedUpBarcode.equals(barcode.getText().toString().trim())) {
-                status.setText("Look up the correct barcode and enter a valid count.");
-                return;
-            }
-            new android.app.AlertDialog.Builder(this)
-                    .setTitle("Save shelf count?")
-                    .setMessage(product.optString("description") + "\nCounted quantity: " + Integer.parseInt(counted))
-                    .setNegativeButton("Cancel", null)
-                    .setPositiveButton("Save", (dialog, which) -> submitCount(counted))
-                    .show();
+    private void countShelf(String counted) {
+        if (pos == null || product == null || busy || pending != null) return;
+        if (!counted.matches("[0-9]{1,6}")) {
+            status.setText("Enter the counted total in whole units, then save again.");
+            openProductScreen();
             return;
         }
-        submitCount(null);
+        new android.app.AlertDialog.Builder(this)
+                .setTitle("Save shelf count?")
+                .setMessage(product.optString("description") + "\nCounted quantity: " + Integer.parseInt(counted))
+                .setNegativeButton("Cancel", (dialog, which) -> openProductScreen())
+                .setPositiveButton("Save", (dialog, which) -> submitCount(counted))
+                .show();
     }
 
     private void submitCount(String counted) {
@@ -504,11 +579,8 @@ public final class MainActivity extends ComponentActivity {
     private void clearProduct() {
         product = null;
         productPage = null;
-        details.setText("");
-        details.setVisibility(View.GONE);
-        quantity.setText("");
-        photo.setImageDrawable(null);
-        photo.setVisibility(View.GONE);
+        if (screen != null) screen.close();
+        screen = null;
     }
 
     private void execute(NetworkAction action) {

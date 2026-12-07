@@ -48,7 +48,7 @@ is a Mac (this repo). **Claude cannot run the app** — the user tests on Window
 - **Must stay in sync with** `electron-app/package.json` `"version"` (that names the installer `.exe`).
 - Shown in-app on the **login screen** and **Settings top-right**.
 - Scheme: `MAJOR.MINOR.PATCH`. Most builds = PATCH bump.
-- **Current version: 2.1.55**
+- **Current version: 2.1.56**
 - When making a build, bump both files and note it in the Work Log below.
 
 ---
@@ -487,6 +487,68 @@ pharmacy-pos/
 ---
 
 ## Work Log (newest first — append new entries here)
+
+### 2026-12-07 — The handheld gets a home screen and a product screen (POS 2.1.56, Android 0.1.11)
+**Asked, after the stock ledger landed: "Yes, start it" — phase 2 of the inventory list, the
+handheld screens the owner mocked up.** ⚠ `electron-app/handheld.js` changed (two new
+operations) → **REBUILD REQUIRED**; it is packaged inside `app.asar`.
+
+- **This is the release the ledger was built for.** *Last received*, *units sold in the last 30
+  days* and the movement list could not be rendered at all before 2.1.55 — `transaction_items`
+  carries no product link, so per-product sales could only be matched on description text.
+- **The home screen is now the job list.** Scan / look up, then a two-column grid: Receive stock ·
+  Shelf tags · Low stock · Help & setup. **There is deliberately no tile for purchase orders,
+  expiry checks or recalls**, which the mockup showed: the POS keeps no record behind any of them,
+  and a button whose only job is to explain why it cannot work is worse than no button. A test
+  fails if one appears.
+- **New `ProductScreen.java`** — opened by a lookup. Price, in stock, reorder point, unit cost,
+  gross margin, location, last received, units sold in 30 days, last counted, the photo, and the
+  recent movements with the till's own wording. **The mockup's *On order* and *Nearest expiry* are
+  absent rather than guessed.** A margin is left as *Cost not set* rather than computed against a
+  cost nobody entered, an untracked product reads *Untracked* and never `0`, and the POS's local
+  timestamp is printed as stored — re-parsing it into a `Date` on the phone would hand back the
+  timezone shift the POS has avoided since 1.4.7.
+- **New `StockAdjust.java`** — damage, expiry, loss or theft, supplier return, found, customer
+  return, manual correction. **Units are entered as a positive count and the TYPE carries the
+  sign** (gotcha 23a); a form that accepts "-2" is one somebody eventually types "2" into.
+- **The movement types are sent BY THE POS, not hard-coded in Java.** `getHandheldStock` ships
+  `adjustTypes` straight from `STOCK_ADJUST_TYPES`, so the phone can never offer a movement the
+  till refuses — and a test fails if any of those strings appears in the Android sources. An older
+  POS sends no list, so the button hides itself rather than failing on submit.
+- **`stock` sits OUTSIDE `fields` in the product page, and that is load-bearing.**
+  `saveHandheldProductPage` compares every key of `fields` with what the phone was shown and
+  refuses a stale edit; a figure that moves on its own — a sale at the till — would otherwise make
+  every product save fail. A test sells four units between the read and the save to prove it.
+- **An adjustment is RELATIVE, so it does not check the expected quantity** — two damaged are two
+  damaged whatever the till did meanwhile. A count is the opposite and still refuses when the
+  figure moved under it. Both are keyed on a request id, so a reply lost on the way back is safe
+  to retry and cannot post twice (`handheld_adjustments`, the same shape as `handheld_receipts`).
+- **Low stock** reads the POS's existing `getLowStockProducts`, so the phone and the Settings page
+  can never disagree about what is low. A row with no barcode is shown and disabled rather than
+  dropped from a list the pharmacy is using to decide what to order.
+- **The count flow was moved, not rewritten.** It lives on the product screen now, but the
+  `pending` / *Retry same count* state machine is untouched and still reuses the same request id;
+  the retry button appears on the home screen only when a count is unconfirmed.
+- **Tests — new `tests/handheld-stock.test.js`, 13 tests.** The real `db.js` on real SQLite: the
+  page's stock block and what is deliberately not in it, a save surviving a sale landing
+  mid-edit, the type list matching db.js exactly and excluding sale/receipt/count, an adjustment
+  posting one signed movement and being idempotent, a conflicting body refused, an unknown
+  barcode reported, last received and units sold, and the low-stock shape. Plus the router's
+  validation and that it keeps no copy of the type list, the bridge's new routes, and the Android
+  sources for the absent tiles and the absent hard-coded types. **All 19 suites green.**
+- **THE APK IN THIS RELEASE HAS NOT BEEN COMPILED HERE.** This Mac has no JDK and no Android SDK —
+  `/usr/bin/javac` is the macOS stub. The Java was checked by a brace/literal balance pass and by
+  review, which catches a mangled edit but not a missing symbol. The GitHub **Handheld Android
+  pilot** workflow is the real check, and `release.yml` needs it: if the APK does not compile the
+  whole release fails to publish, Windows installer included. **Run that workflow before tagging.**
+- **Not run on Windows either.** **First things on the till and the phone:** install the POS build,
+  pair the handheld, scan a front-shop item — the product screen should show its figures with at
+  least an *Opening balance* movement. Then post a Damaged adjustment of 1 and check it on the
+  phone, on the product card in Settings → Products, and in the audit log.
+- **Still to come:** purchase orders as an editable entity, expiry and lot records, multiple
+  barcodes, pack-size conversion, product activation, stock transfers. The handheld tiles for them
+  arrive with the records, not before.
+- `?v=`: `version.js`(85), `db.js`(56), `app.js`(17). Android `versionName 0.1.11`, `versionCode 12`.
 
 ### 2026-12-06 — Front-shop stock becomes a ledger (POS 2.1.55)
 **Asked, after a gap analysis of fifteen inventory features the owner mocked up for the

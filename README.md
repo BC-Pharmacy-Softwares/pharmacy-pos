@@ -62,10 +62,17 @@ address, and scan a fresh **Show pairing QR** code from inside the app.
 
 | PDA action | What it does |
 |---|---|
-| **Product lookup** | Finds an eligible barcode in the till's synced catalogue or custom products. Shows the saved details and photo when available. An unused barcode can be added as a custom product. |
-| **Shelf count** | Sets POS stock to the total physically counted. |
+| **Product lookup** | Finds an eligible barcode in the till's synced catalogue or custom products, and opens the product screen. An unused barcode can be added as a custom product. |
+| **Product screen** *(2.1.56)* | Price, in stock, reorder point, unit cost, gross margin, shelf location, last received, units sold in the last 30 days, last counted, and the recent stock movements. |
+| **Shelf count** | Sets POS stock to the total physically counted, recording the count against what the POS expected and applying the difference. |
+| **Adjust stock** *(2.1.56)* | Records damage, expiry, loss or theft, a supplier return, stock found on the shelf, a customer return, or a manual correction. Units are entered as a positive figure; the reason decides the direction. |
+| **Low stock** *(2.1.56)* | Everything at or below its reorder point. Tap a line to open that product. |
 | **Receive order** | Adds the confirmed delivery quantities to front-shop POS stock. Review the whole batch before posting. |
 | **Shelf tags / price stickers** | Sends a label batch to **Settings → Printing → Shelf Tags** on the Windows till for review and printing. |
+
+Every stock change the handheld makes is recorded in the POS stock ledger
+against the paired administrator, and shows on the product card in
+**Settings → Products** as well as on the phone (see section 4j).
 
 The WinRx drug inventory is maintained separately. The PDA receives into the POS
 database, and the WinRx drug connection is read-only. See the
@@ -1174,4 +1181,4 @@ Copy it from the old account to the new one.
 
 ---
 
-*Pharmacy POS — User & Setup Guide · v2.1.55*
+*Pharmacy POS — User & Setup Guide · v2.1.56*

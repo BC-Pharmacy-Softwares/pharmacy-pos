@@ -62,6 +62,36 @@ Windows POS and remains limited to eligible front-shop products.
 Lookup uses the barcode in the till's synced catalogue or custom products.
 Import the supplier catalogue into the POS first if it has not been synced.
 
+## The product screen
+
+A lookup opens the product screen: price, in stock, reorder point, unit cost,
+gross margin, shelf location, when it was last received, units sold in the last
+30 days, when it was last counted, and the recent stock movements. It needs the
+Windows POS at 2.1.56 or newer; an older till shows what it can and hides the
+rest rather than guessing.
+
+**Shelf count** is on that screen. Enter the total physically on the shelf and
+tap Save shelf count. The POS records what you counted against what it
+expected, then applies the difference, so the variance stays readable
+afterwards.
+
+**Adjust stock** records anything that is not a sale or a delivery — damaged,
+expired, loss or theft, returned to supplier, found on the shelf, a customer
+return, or a manual correction. Enter the number of units as a **positive**
+figure; the reason you choose decides whether stock goes up or down. A manual
+correction asks for a reason in words. Every adjustment is recorded on the POS
+against the paired administrator and appears in the movement list and the audit
+log. The same adjustment cannot be applied twice, so a reply lost on the way
+back is safe to retry.
+
+Purchase orders, expiry dates and recalls are not offered: the POS keeps no
+record behind them yet.
+
+## Low stock
+
+Tap **Low stock** for everything at or below its reorder point, with what is on
+hand and where it sits. Tap a line to open that product.
+
 ## Receive an order
 
 Open **Receive Order**, then **Start scanning**. Each scan adds one unit to the

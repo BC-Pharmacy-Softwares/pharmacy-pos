@@ -100,8 +100,38 @@
       }
       return { status: 200, body: { saved: true } };
     }
+    /* Reads the low-stock list — no barcode, so it is answered before the
+       barcode guard below rather than being given a fake one. */
+    if (action === 'low-stock') {
+      return { status: 200, body: { rows: DB.getHandheldLowStock() } };
+    }
     if (typeof body.barcode !== 'string' || !/^\d{8,14}$/.test(body.barcode)) {
       return reply(400, 'Scan a retail UPC or EAN barcode.');
+    }
+    if (action === 'stock-adjust') {
+      const reason = typeof body.reason === 'string' ? body.reason.trim() : '';
+      if (typeof body.requestId !== 'string' ||
+          !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(body.requestId) ||
+          !['catalog', 'custom'].includes(body.source) ||
+          !Number.isSafeInteger(body.id) || body.id < 1 ||
+          !Number.isSafeInteger(body.qty) || body.qty < 1 || body.qty > 999999 ||
+          reason.length > 200) {
+        return reply(400, 'Check the product and the number of units.');
+      }
+      /* The movement types a person may post by hand come from the ONE list in
+         db.js — a copy here is how the phone would come to offer a type the
+         till refuses, or worse, one it accepts and should not. */
+      if (!DB.STOCK_ADJUST_TYPES.includes(body.entry_type)) {
+        return reply(400, 'Choose a reason for the adjustment.');
+      }
+      if (body.entry_type === 'edit' && !reason) {
+        return reply(400, 'A manual correction needs a reason.');
+      }
+      const result = DB.recordHandheldAdjust({ ...body, reason }, staff);
+      if (result === 'changed') return reply(422, 'That product is no longer available. Scan it again.');
+      if (result !== 'ok') return reply(409, 'Use the original till and administrator to retry this adjustment.');
+      if (!(await DB.flush())) return reply(503, 'Save could not be confirmed. Retry the same adjustment.');
+      return { status: 200, body: DB.getHandheldProductPage(body.barcode) };
     }
     if (action === 'lookup') {
       const product = DB.getHandheldProduct(body.barcode);

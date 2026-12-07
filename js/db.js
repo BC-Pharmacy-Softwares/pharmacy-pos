@@ -295,6 +295,11 @@ const DB = (() => {
       request_body TEXT NOT NULL,
       staff_id INTEGER NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS handheld_adjustments (
+      request_id TEXT PRIMARY KEY,
+      request_body TEXT NOT NULL,
+      staff_id INTEGER NOT NULL
+    );
     CREATE TABLE IF NOT EXISTS handheld_shelf_tags (
       request_id TEXT PRIMARY KEY,
       request_body TEXT NOT NULL,
@@ -2033,7 +2038,74 @@ const DB = (() => {
       sale_price: row.sale_price ?? null, sale_start: row.sale_start || '', sale_end: row.sale_end || '',
     };
     const photo = getProductPhoto(item.source, item.id);
-    return { availability: 'available', ...item, fields, photo };
+    /* `stock` sits OUTSIDE `fields` deliberately: saveHandheldProductPage
+       compares every key of `fields` against what the phone was shown, and a
+       figure that moves on its own (a sale at the till) would make every save
+       fail as a stale edit. */
+    return { availability: 'available', ...item, fields, photo,
+             stock: getHandheldStock(item.source, item.id) };
+  }
+
+  /* What the handheld's product screen shows under the price: the facts that
+     only exist because there is a ledger (2.1.55). Deliberately NOT here:
+     on order, nearest expiry — there is no purchase order or expiry record to
+     read, and a figure invented for a screen is worse than a missing row. */
+  function getHandheldStock(source, id) {
+    const summary = getStockSummary(source, id, 30);
+    return {
+      ...summary,
+      /* The handheld offers exactly the movement types the till does, taken
+         from the ONE list in this file. A copy in the Android app is how the
+         phone would come to offer a type the POS refuses. */
+      adjustTypes: STOCK_ADJUST_TYPES.map(t => ({ value: t, label: stockLabel(t) })),
+      movements: getStockHistory(source, id, { limit: 20 }).map(r => ({
+        date: r.entry_date, type: r.entry_type, label: stockLabel(r.entry_type),
+        qty: r.qty, balance: r.balance_after, reason: r.reason || '',
+        staff: r.staff_name || '',
+        counted: r.counted_qty ?? null, expected: r.expected_qty ?? null,
+      })),
+    };
+  }
+
+  function getHandheldLowStock(limit = 200) {
+    return getLowStockProducts().slice(0, Math.max(1, limit)).map(p => ({
+      source: p.source, id: p.id, description: p.description,
+      barcode: p.upc || '', onHand: p.qty_on_hand ?? null,
+      threshold: p.qty_threshold ?? null, location: p.location || '',
+    }));
+  }
+
+  /* An adjustment posted from the handheld. Unlike a count (which asserts what
+     the shelf holds and so must be refused when the figure moved under it),
+     this is RELATIVE — two units damaged are two units damaged whatever the
+     till did meanwhile — so there is no expected-quantity check, only the
+     request id that stops the same post being applied twice. */
+  function recordHandheldAdjust(body, staff) {
+    const request = JSON.stringify([body.barcode, body.source, body.id,
+      body.entry_type, body.qty, body.reason || '']);
+    const existing = get('SELECT * FROM handheld_adjustments WHERE request_id=?', [body.requestId]);
+    if (existing) {
+      return existing.staff_id === staff.staff_id && existing.request_body === request ? 'ok' : 'conflict';
+    }
+    const product = getHandheldProduct(body.barcode);
+    if (!product || product.id !== body.id || product.source !== body.source) return 'changed';
+    _db.run('BEGIN');
+    try {
+      _writeStock({ source: product.source, product_id: product.id,
+        entry_type: body.entry_type, qty: body.qty, ref_type: 'handheld',
+        ref: body.requestId, staff_name: staff.name,
+        reason: body.reason || null, note: 'Posted on the handheld' });
+      run('INSERT INTO handheld_adjustments VALUES (?,?,?)',
+        [body.requestId, request, staff.staff_id]);
+      logEvent(staff.name, 'HANDHELD_STOCK_ADJUST',
+        `${product.description} (${body.barcode}): ${stockLabel(body.entry_type)} ${body.qty}` +
+        (body.reason ? ` — ${body.reason}` : ''));
+      _db.run('COMMIT');
+      return 'ok';
+    } catch (error) {
+      _db.run('ROLLBACK');
+      throw error;
+    }
   }
 
   function saveHandheldProductPage(body, staff, fields) {
@@ -2489,6 +2561,7 @@ const DB = (() => {
     stockLabel, STOCK_IN, STOCK_OUT, STOCK_SET, STOCK_TYPES, STOCK_ADJUST_TYPES, STOCK_LABELS,
     setGoogleProduct, getGoogleSelectedProducts, canSyncShopProduct, setShopProduct, getShopProducts, productPhotoHash, productPhotoKeys, productPhotoHashes, rememberShopListings, recordWebOrder,
     getHandheldProductPage, getProductPhoto, saveHandheldProductPage, recordHandheldReceipt,
+    getHandheldStock, getHandheldLowStock, recordHandheldAdjust,
     queueHandheldShelfTags, getHandheldShelfTags, clearHandheldShelfTags,
     upsertProducts, upsertProductsSelective, getProductCount, getLastSyncTime,
     getSalesSummary, getInventoryValuation, getTotalCollectedInRange, getSalesByMethod, getSoldProducts, getTransactionsInRange,
