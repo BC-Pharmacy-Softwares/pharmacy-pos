@@ -216,7 +216,7 @@ off…). A grey **○ / •** only means an optional feature isn't set up yet.
 
 | Section | Pages |
 |---------|-------|
-| 🏪 **My Pharmacy** | Business Details & Branding · Date & Time |
+| 🏪 **My Pharmacy** | Business Details & Branding · Date & Time · Screens |
 | 👥 **Staff & Pharmacists** *(Admin)* | Staff, PINs, License #, signatures |
 | 💳 **Card Terminal** *(Admin)* | Which terminal you use (Clover, Moneris, or any standalone terminal) and its setup |
 | 🔗 **WinRx & McKesson** | WinRx Connection · McKesson Login *(Admin)* · Catalog Sync |
@@ -448,6 +448,25 @@ the first adjustment.
 
 > Narcotic and controlled stock is **not** kept here — it has its own count book
 > with stricter rules (see section 8).
+
+---
+
+### 4k. My Pharmacy → Screens — *desktop only*
+
+How this till opens. Both switches apply straight away as well as at the next launch.
+
+| Setting | What it does |
+|---|---|
+| **Open the POS full screen** | The POS fills the monitor on launch. **Press F11 at any time to leave or return to full screen** — worth knowing on a till that also runs WinRx, because the Windows taskbar is hidden while full screen is on. |
+| **Open the customer display on a second screen** | The customer display opens by itself, full screen, on the monitor facing the customer. |
+
+**With only one monitor nothing opens by itself**, and the customer display keeps its old
+behaviour: the **👁** button on the till opens it in a window. A full-screen customer display
+on a single-monitor till would simply cover the POS.
+
+The **👁** button and the automatic second screen open the *same* window — pressing it while
+the customer display is already up brings that one to the front instead of opening a second
+copy.
 
 ---
 
@@ -1187,4 +1206,4 @@ Copy it from the old account to the new one.
 
 ---
 
-*Pharmacy POS — User & Setup Guide · v2.1.57*
+*Pharmacy POS — User & Setup Guide · v2.1.58*

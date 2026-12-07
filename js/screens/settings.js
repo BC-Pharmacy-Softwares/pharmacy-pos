@@ -15,6 +15,8 @@ const SETTINGS_NAV = [
       about: 'Name, address and phone, tax numbers and rates, logo and brand colours.' },
     { id: 'datetime', label: 'Date & Time',
       about: 'The clock and timezone used on receipts, reports and sign-offs.' },
+    { id: 'screens', label: 'Screens', desktop: true,
+      about: 'How this till opens — full screen, and the customer display on a second monitor.' },
   ]},
   { icon: '👥', group: 'Staff & Pharmacists', pages: [
     { id: 'staff', label: 'Staff & Pharmacists', admin: true,
@@ -99,6 +101,8 @@ const SETTINGS_SEARCH = [
   { t: 'Brand colours',                     tab: 'pharmacy', sel: '#sec-brand-kit',    k: 'colors color theme brand kit' },
   { t: 'Date, time & timezone',             tab: 'datetime', sel: '',                  k: 'clock time zone' },
 
+  { t: 'Open the POS full screen',           tab: 'screens',  sel: '#sc-fullscreen', k: 'full screen fullscreen maximise maximize kiosk window f11' },
+  { t: 'Customer display on a second screen', tab: 'screens',  sel: '#sc-second',     k: 'customer display second monitor screen dual' },
   { t: 'Pair an Android stock scanner',      tab: 'handheld', sel: '#hh-pair',       k: 'handheld inventory pda barcode shelf count' },
   { t: 'Narcotic count interval',           tab: 'narcotics', sel: '#nx-days',        k: 'controlled narcotic count every days perpetual inventory cadence' },
   { t: 'Who may adjust the narcotic count', tab: 'narcotics', sel: '#nx-admin',       k: 'controlled permission reconcile discrepancy variance' },
@@ -624,6 +628,7 @@ class SettingsScreen {
       case 'pharmacy':     this._renderPharmacy(content);     break;
       case 'receipt':      this._renderReceipt(content);      break;
       case 'datetime':     this._renderDateTime(content);     break;
+      case 'screens':      this._renderScreens(content);      break;
       case 'clover':       this._renderCardTerminal(content); break;
       case 'mckesson':     this._renderMcKesson(content);     break;
       case 'staff':        this._renderStaff(content);        break;
@@ -1636,6 +1641,75 @@ class SettingsScreen {
 
     // Initial preview
     updatePreview();
+  }
+
+  /* Screens (2.1.58). These two live in a plain JSON file in userData, not in
+     the encrypted config: main.js has to read them BEFORE any window exists,
+     and the config store belongs to the renderer. */
+  async _renderScreens(content) {
+    const api = window.electronAPI;
+    if (!api?.getDisplayPrefs) {
+      content.innerHTML = `<div class="settings-section"><h3>Screens</h3>
+        <p class="text-muted">This page needs the desktop app.</p></div>`;
+      return;
+    }
+    const prefs = await api.getDisplayPrefs();
+    content.innerHTML = `
+      <div class="settings-section">
+        <h3>Screens</h3>
+        <p class="text-muted" style="font-size:13px;margin-bottom:18px;">
+          How this till opens. Both switches take effect straight away as well as next launch.
+        </p>
+
+        <label style="display:flex;align-items:flex-start;gap:10px;cursor:pointer;margin-bottom:16px;">
+          <input type="checkbox" id="sc-fullscreen" ${prefs.fullScreen ? 'checked' : ''} />
+          <span>
+            <strong>Open the POS full screen</strong>
+            <span style="display:block;font-size:12px;color:var(--text-muted);margin-top:3px;">
+              Press <strong>F11</strong> at any time to leave or return to full screen — useful on a till
+              that also runs WinRx, where the taskbar is hidden while full screen is on.
+            </span>
+          </span>
+        </label>
+
+        <label style="display:flex;align-items:flex-start;gap:10px;cursor:pointer;">
+          <input type="checkbox" id="sc-second" ${prefs.customerOnSecondScreen ? 'checked' : ''} />
+          <span>
+            <strong>Open the customer display on a second screen</strong>
+            <span style="display:block;font-size:12px;color:var(--text-muted);margin-top:3px;">
+              Opens by itself, full screen, on the monitor facing the customer.
+              ${prefs.hasSecondScreen
+                ? '<span style="color:var(--success);">A second screen is connected.</span>'
+                : '<span style="color:var(--text-muted);">No second screen is connected, so nothing opens by itself — ' +
+                  'the 👁 button on the till still opens it in a window.</span>'}
+            </span>
+          </span>
+        </label>
+
+        <div style="margin-top:20px;display:flex;gap:10px;align-items:center;flex-wrap:wrap;">
+          <button class="btn btn-outline" id="sc-open">Open customer display now</button>
+          <span id="sc-status" style="font-size:13px;"></span>
+        </div>
+      </div>`;
+
+    const status = content.querySelector('#sc-status');
+    const save = async () => {
+      const saved = await api.setDisplayPrefs({
+        fullScreen: content.querySelector('#sc-fullscreen').checked,
+        customerOnSecondScreen: content.querySelector('#sc-second').checked,
+      });
+      status.style.color = 'var(--success)';
+      status.textContent = `✓ Saved — full screen ${saved.fullScreen ? 'on' : 'off'}.`;
+    };
+    content.querySelector('#sc-fullscreen').addEventListener('change', save);
+    content.querySelector('#sc-second').addEventListener('change', save);
+    content.querySelector('#sc-open').addEventListener('click', async () => {
+      await api.openCustomerDisplay();
+      status.style.color = 'var(--text-muted)';
+      status.textContent = prefs.hasSecondScreen
+        ? 'Opened full screen on the second monitor.'
+        : 'Opened in a window — connect a second monitor for full screen.';
+    });
   }
 
   _renderDateTime(content) {

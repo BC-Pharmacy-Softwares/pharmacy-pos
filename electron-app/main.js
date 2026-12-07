@@ -11,7 +11,7 @@
  * If SQL is not configured, the app falls back to the Cloudflare Worker as usual.
  */
 
-const { app, BrowserWindow, dialog, ipcMain, shell, safeStorage, nativeImage } = require('electron');
+const { app, BrowserWindow, dialog, ipcMain, screen, shell, safeStorage, nativeImage } = require('electron');
 const express    = require('express');
 const path       = require('path');
 const http       = require('http');
@@ -23,6 +23,7 @@ const crypto     = require('crypto');
 
 const { createHandheld } = require('./handheld');
 let handheld;
+let customerWindow = null;
 const inventoryRequests = new Map();
 
 function requestInventory(action, body, staffId) {
@@ -671,6 +672,28 @@ function registerIpcHandlers() {
     } catch {
       return { error: 'The photo or encrypted API key could not be processed. Check your connection and key settings.' };
     }
+  });
+
+  ipcMain.handle('get-display-prefs', () => ({
+    ...readDisplayPrefs(),
+    hasSecondScreen: Boolean(secondaryDisplay()),
+    customerOpen: Boolean(customerWindow && !customerWindow.isDestroyed()),
+  }));
+  ipcMain.handle('set-display-prefs', (event, value) => {
+    const prefs = {
+      fullScreen: value?.fullScreen !== false,
+      customerOnSecondScreen: value?.customerOnSecondScreen !== false,
+    };
+    fs.writeFileSync(displayPrefsPath(), JSON.stringify(prefs, null, 2));
+    /* Applied to the window that is already open, so the switch is not a
+       promise about the next launch that nobody can see working. */
+    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.setFullScreen(prefs.fullScreen);
+    if (prefs.customerOnSecondScreen && secondaryDisplay()) openCustomerDisplay();
+    return prefs;
+  });
+  ipcMain.handle('open-customer-display', () => {
+    openCustomerDisplay();
+    return true;
   });
 
   handheld = createHandheld(app.getPath('userData'), requestInventory);
@@ -2395,11 +2418,13 @@ async function createWindow() {
     return;
   }
 
+  const prefs = readDisplayPrefs();
   mainWindow = new BrowserWindow({
     width:           1440,
     height:          900,
     minWidth:        1100,
     minHeight:       680,
+    fullscreen:      prefs.fullScreen,
     title:           'Pharmacy POS',
     autoHideMenuBar: true,
     webPreferences: {
@@ -2429,7 +2454,101 @@ async function createWindow() {
     );
   });
 
+  /* A full-screen window with no menu bar is a trap without a way out, and
+     this till also runs WinRx — so F11 toggles it on whichever window has
+     focus, and the Screens page says so. */
+  mainWindow.webContents.on('before-input-event', (event, input) => {
+    if (input.type === 'keyDown' && input.key === 'F11') {
+      mainWindow.setFullScreen(!mainWindow.isFullScreen());
+      event.preventDefault();
+    }
+  });
+
+  /* The 👁 button on the till calls window.open('customer-display.html').
+     Intercepting it means the button and the automatic second screen open the
+     SAME window — without this, pressing it with a customer screen already up
+     opens a second copy on top of the first. */
+  mainWindow.webContents.setWindowOpenHandler(({ url }) => {
+    if (/customer-display\.html/.test(url)) {
+      openCustomerDisplay();
+      return { action: 'deny' };
+    }
+    return { action: 'deny' };
+  });
+
   mainWindow.on('closed', () => { mainWindow = null; });
+
+  /* Only when there is somewhere to put it. On a single-monitor till an
+     automatic full-screen customer display would cover the POS, so the screen
+     stays on its button there and behaves exactly as it did before. */
+  if (prefs.customerOnSecondScreen && secondaryDisplay()) {
+    mainWindow.webContents.once('did-finish-load', () => openCustomerDisplay());
+  }
+}
+
+/* ------------------------------------------------------------------
+   Screens — how this till opens (2.1.58)
+------------------------------------------------------------------ */
+const DISPLAY_PREFS_DEFAULT = { fullScreen: true, customerOnSecondScreen: true };
+
+function displayPrefsPath() {
+  return path.join(app.getPath('userData'), 'display-prefs.json');
+}
+
+/* Read at launch, before any window exists, so it cannot come from the
+   renderer's encrypted config the way most settings do. */
+function readDisplayPrefs() {
+  try {
+    const saved = JSON.parse(fs.readFileSync(displayPrefsPath(), 'utf8'));
+    return {
+      fullScreen: saved.fullScreen !== false,
+      customerOnSecondScreen: saved.customerOnSecondScreen !== false,
+    };
+  } catch (_) {
+    return { ...DISPLAY_PREFS_DEFAULT };
+  }
+}
+
+function secondaryDisplay() {
+  try {
+    const primary = screen.getPrimaryDisplay();
+    return screen.getAllDisplays().find(d => d.id !== primary.id) || null;
+  } catch (_) {
+    return null;
+  }
+}
+
+function openCustomerDisplay() {
+  if (customerWindow && !customerWindow.isDestroyed()) {
+    customerWindow.show();
+    customerWindow.focus();
+    return customerWindow;
+  }
+  const external = secondaryDisplay();
+  const area = (external || screen.getPrimaryDisplay()).workArea;
+  customerWindow = new BrowserWindow({
+    /* Full screen only on a monitor of its own. The customer display talks to
+       the till over BroadcastChannel, not through an opener, so it needs no
+       relationship to the POS window beyond sharing the file:// origin. */
+    x: external ? area.x : undefined,
+    y: external ? area.y : undefined,
+    width: external ? area.width : 800,
+    height: external ? area.height : 500,
+    fullscreen: Boolean(external),
+    title: 'Customer Display',
+    autoHideMenuBar: true,
+    webPreferences: { nodeIntegration: false, contextIsolation: true },
+  });
+  customerWindow.setMenu(null);
+  customerWindow.loadFile(path.join(getAppDir(), 'customer-display.html'));
+  customerWindow.webContents.on('before-input-event', (event, input) => {
+    if (input.type === 'keyDown' && input.key === 'F11') {
+      customerWindow.setFullScreen(!customerWindow.isFullScreen());
+      event.preventDefault();
+    }
+  });
+  customerWindow.on('closed', () => { customerWindow = null; });
+  return customerWindow;
 }
 
 app.whenReady().then(() => {

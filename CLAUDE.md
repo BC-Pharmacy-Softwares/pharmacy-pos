@@ -48,7 +48,7 @@ is a Mac (this repo). **Claude cannot run the app** — the user tests on Window
 - **Must stay in sync with** `electron-app/package.json` `"version"` (that names the installer `.exe`).
 - Shown in-app on the **login screen** and **Settings top-right**.
 - Scheme: `MAJOR.MINOR.PATCH`. Most builds = PATCH bump.
-- **Current version: 2.1.57**
+- **Current version: 2.1.58**
 - When making a build, bump both files and note it in the Work Log below.
 
 ---
@@ -487,6 +487,59 @@ pharmacy-pos/
 ---
 
 ## Work Log (newest first — append new entries here)
+
+### 2026-12-07 — Both screens open by themselves, full screen (POS 2.1.58)
+**Asked: "Can we open both screens, POS and Customer Screen, both in Full Screen when open the
+application"** — and, in the same message, whether orders can be placed from the APK, which is
+answered at the bottom of this entry and NOT built here.
+⚠ `main.js` + `preload.js` changed (three new IPC handlers) → **REBUILD REQUIRED.**
+
+- **What it did before.** The POS opened at 1440×900 and the customer display only existed when
+  somebody pressed the 👁 button, which called `window.open(...)` from the renderer and got
+  Electron's default 800×500 window.
+- **Now:** the POS opens full screen, and on a till with a **second monitor** the customer display
+  opens by itself, full screen, on that monitor. It needs no relationship to the POS window —
+  they talk over `BroadcastChannel('pos-cart')`, same `file://` origin, so a window main.js
+  creates receives the cart exactly as one `window.open` created did.
+- **ON A SINGLE-MONITOR TILL NOTHING OPENS BY ITSELF**, and the customer display keeps its old
+  800×500 window. A full-screen customer screen on one monitor would cover the POS, which is a
+  worse default than the one being replaced.
+- **F11 leaves full screen, on both windows.** A full-screen window with `autoHideMenuBar` and no
+  shortcut is a trap, and this till also runs WinRx — the taskbar is hidden while full screen is
+  on. The Screens page says so, because nothing on screen otherwise would.
+- **The 👁 button and the automatic screen open the SAME window.** `setWindowOpenHandler` routes
+  the renderer's `window.open` through the one opener and denies the default; without it, pressing
+  👁 with a customer screen already up would stack a second copy on the first.
+- **The two switches live in `display-prefs.json` in userData, NOT in the encrypted config.**
+  main.js must read them before any window exists, and `Config` belongs to the renderer. Only an
+  explicit `false` turns one off, so a file written by an older build keeps the defaults rather
+  than reading a missing key as off, and a corrupt file falls back to the defaults instead of
+  stopping the app before it has a window to report from.
+- **Saving applies to the window already open**, not just the next launch — a switch whose effect
+  nobody can see is the 1.4.8 "Worker URL" dead end in a smaller shape.
+- **Settings → My Pharmacy → Screens**, wired the house way (gotcha 11): `SETTINGS_NAV`, two
+  `SETTINGS_SEARCH` entries, the `_renderTab` case and the renderer. Desktop only, and the browser
+  build says so rather than throwing.
+- **Tests — new `tests/screens.test.js`, 9 tests.** The real preference reader lifted out of
+  `main.js` and run against real files (defaults, an explicit false, a missing key, a corrupt
+  file), plus the window decisions asserted against the source: full screen only with an external
+  display, no automatic open without one, one window for both routes, F11 on both, the save
+  applying immediately, and the three-part settings wiring. **All 20 suites green.**
+- **One of my own assertions was wrong rather than the code, and it is the same realm trap as
+  2.1.46 and 2.1.55**: `deepEqual` on an object built inside the `vm` compared prototypes, not
+  data. Copied out with a spread. Third time for this exact fault — **when a lifted function
+  returns an object or an array, copy it into this realm before comparing.**
+- **Not run on Windows, and this is a release that wants one real look** — full screen, a second
+  monitor, and F11. Nothing here can be exercised on the Mac; Electron window behaviour is
+  reasoned from the API.
+- **THE SECOND QUESTION — "can we place an order using the APK?" — NOT BUILT, and here is the
+  honest state.** The POS has no purchase order record of any kind. What exists is Reports →
+  Order Suggestions: a list built from low stock that becomes a McKesson TXT upload, with nothing
+  stored afterwards. So a handheld "place an order" has nowhere to put a draft, nothing to show
+  as *On order*, and nothing to receive against later. It needs `purchase_orders` +
+  `purchase_order_lines` first — scan on the phone, review and send on the till, receive against
+  the order when it arrives — which is phase 3 and the next real piece of work.
+- `?v=`: `version.js`(87), `settings.js`(108).
 
 ### 2026-12-07 — The handheld grid, and every tile mapped to the POS (POS 2.1.57, Android 0.1.12)
 **Asked, pointing at the mockup's twelve tiles: "this had a lot of options we are not working on

@@ -70,6 +70,11 @@ contextBridge.exposeInMainWorld('electronAPI', {
   /** Open a folder in File Explorer (folders only, never files) — returns { ok, error? } */
   openFolder: (folderPath) => ipcRenderer.invoke('open-folder', folderPath),
 
+  // Screens — how this till opens (2.1.58)
+  getDisplayPrefs: () => ipcRenderer.invoke('get-display-prefs'),
+  setDisplayPrefs: (prefs) => ipcRenderer.invoke('set-display-prefs', prefs),
+  openCustomerDisplay: () => ipcRenderer.invoke('open-customer-display'),
+
   /** Open a URL in the system default browser */
   openExternal: (url) => ipcRenderer.invoke('open-external', url),
 });
