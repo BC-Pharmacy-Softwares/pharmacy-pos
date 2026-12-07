@@ -206,13 +206,27 @@ test('the handheld offers only jobs this POS can actually do', () => {
   /* The mockup asked for purchase orders, expiry checks, recalls and reports.
      None has a record behind it, so none is a tile — a button that exists to
      explain why it cannot work is worse than no button. */
-  for (const absent of ['Purchase order', 'Expiry check', 'Recalls', 'Nearest expiry', 'On order']) {
-    assert.ok(!MAIN_ACTIVITY.includes(absent) && !PRODUCT_SCREEN.includes(absent),
-      `${absent} is not offered yet`);
+  /* Checked against the tile and field CALLS, not the raw file: both sources
+     now carry comments and help text naming these very things to say why they
+     are absent, and a bare substring search matches the explanation. That is
+     the trap 2.1.23 and 2.1.25 both fell into. */
+  const tiles = Array.from(MAIN_ACTIVITY.matchAll(/\btile\([a-z]+, "([^"]+)"/g), m => m[1]);
+  assert.ok(tiles.length >= 9, 'the tile calls were found at all');
+  for (const absent of ['Purchase orders', 'Expiry check', 'Recalls', 'Reports']) {
+    assert.ok(!tiles.includes(absent), `${absent} is not a tile yet`);
   }
-  for (const tile of ['Receive stock', 'Shelf tags', 'Low stock', 'Help & setup']) {
+  const shown = Array.from(stripComments(PRODUCT_SCREEN).matchAll(/\bline\(body, "([^"]+)"/g), m => m[1])
+    .concat(Array.from(stripComments(PRODUCT_SCREEN).matchAll(/\btile\([a-z]+, "([^"]+)"/g), m => m[1]));
+  assert.ok(shown.includes('In stock') && shown.includes('Last received'),
+    'the product screen fields were found at all');
+  for (const absent of ['On order', 'Nearest expiry', 'Nearest recorded expiry']) {
+    assert.ok(!shown.includes(absent), `${absent} is not shown — there is no record behind it`);
+  }
+  for (const tile of ['Receive stock', 'Stock count', 'Adjustment', 'Price check',
+                      'Print labels', 'Shelf location', 'Low stock', 'Returns', 'Activity']) {
     assert.ok(MAIN_ACTIVITY.includes(`"${tile}"`), `${tile} is a tile`);
   }
+  assert.ok(MAIN_ACTIVITY.includes('"Help & setup"'), 'help is reachable from the home screen');
   assert.ok(/retry = button\(panel, "Retry same count"/.test(MAIN_ACTIVITY),
     'a count awaiting confirmation is still retried with the same request id');
   assert.ok(/submitCount\(null\)/.test(MAIN_ACTIVITY), 'and the retry reuses the pending request');
@@ -243,4 +257,65 @@ test('the product screen shows units as a positive count', () => {
     'a margin is left blank rather than computed against a cost nobody entered');
   assert.ok(/replace\('T', ' '\)/.test(PRODUCT_SCREEN) && !/SimpleDateFormat|new Date\(/.test(PRODUCT_SCREEN),
     'the POS’s local timestamp is shown as stored, never re-parsed into a timezone');
+});
+
+
+test('a tile that needs a product scans for one and lands on that job', () => {
+  const src = MAIN_ACTIVITY;
+  for (const [tile, job] of [['Stock count', 'count'], ['Adjustment', 'adjust'],
+                             ['Price check', 'price'], ['Shelf location', 'location'],
+                             ['Returns', 'returns']]) {
+    assert.ok(src.includes(`"${tile}", () -> withProduct("${job}")`),
+      `${tile} scans first and carries "${job}"`);
+  }
+  assert.ok(/if \("adjust"\.equals\(job\) \|\| "returns"\.equals\(job\)\) adjustStock\(\);/.test(src),
+    'returns reuse the adjustment form rather than a second way to record the same movement');
+  assert.ok(/else if \("location"\.equals\(job\)\) editProduct\(\);/.test(src));
+  assert.ok(/if \(!"available"\.equals\(item\.optString\("availability"\)\)\) intent = null;/.test(src),
+    'a scan that finds nothing drops the job rather than holding it for the next product');
+  assert.ok(/intent = null;\n\s+\/\* Returns are an adjustment/.test(src) ||
+            /String job = intent;\n\s+intent = null;/.test(src),
+    'the job is consumed once, not left to fire again');
+});
+
+test('every job tile is enabled from one place', () => {
+  assert.ok(/for \(Button job : tiles\) job\.setEnabled\(ready && pending == null\);/.test(MAIN_ACTIVITY),
+    'tiles share one rule, so none can be left enabled when the till is away');
+  assert.ok(/tiles\.add\(button\);/.test(MAIN_ACTIVITY), 'and every tile joins that list when it is made');
+});
+
+test('activity reads the ledger rather than counting anything itself', async () => {
+  const DB = await freshDb();
+  DB.run(`INSERT INTO custom_products (description, upc, price, qty_threshold)
+          VALUES ('Second item', '87654321', 5, 2)`);
+  const first = DB.getHandheldProductPage('012345678905');
+  const second = DB.getHandheldProductPage('87654321');
+  DB.postStock([
+    { source: first.source, product_id: first.id, entry_type: 'sale', qty: 2 },
+    { source: second.source, product_id: second.id, entry_type: 'receipt', qty: 6 },
+  ]);
+  const rows = Array.from(DB.getHandheldActivity());
+  assert.equal(rows.length, 2, 'movements from every product, not one');
+  assert.deepEqual(rows.map(r => r.description).sort(), ['Second item', 'Shelf item']);
+  const sale = rows.find(r => r.type === 'sale');
+  assert.equal(sale.label, 'Sold');
+  assert.equal(sale.qty, -2);
+  assert.ok(rows.every(r => r.date), 'each line is dated');
+
+  const code = stripComments(read('js/db.js'));
+  const body = code.slice(code.indexOf('function getHandheldActivity'),
+                          code.indexOf('function getHandheldLowStock'));
+  assert.ok(/getStockMovements\(/.test(body), 'it asks the ledger');
+  assert.ok(!/toISOString/.test(body),
+    'and builds its window from local parts — toISOString would file an evening run under tomorrow');
+});
+
+test('activity and low stock are answered without a barcode', () => {
+  const code = stripComments(APP);
+  const guard = code.indexOf("!/^\\d{8,14}$/.test(body.barcode)");
+  for (const action of ['low-stock', 'activity']) {
+    const at = code.indexOf(`if (action === '${action}')`);
+    assert.ok(at > 0 && at < guard, `${action} is answered before the barcode guard`);
+  }
+  assert.ok(BRIDGE.includes("'/activity'"), 'the bridge lets it through');
 });

@@ -48,7 +48,7 @@ is a Mac (this repo). **Claude cannot run the app** — the user tests on Window
 - **Must stay in sync with** `electron-app/package.json` `"version"` (that names the installer `.exe`).
 - Shown in-app on the **login screen** and **Settings top-right**.
 - Scheme: `MAJOR.MINOR.PATCH`. Most builds = PATCH bump.
-- **Current version: 2.1.56**
+- **Current version: 2.1.57**
 - When making a build, bump both files and note it in the Work Log below.
 
 ---
@@ -487,6 +487,49 @@ pharmacy-pos/
 ---
 
 ## Work Log (newest first — append new entries here)
+
+### 2026-12-07 — The handheld grid, and every tile mapped to the POS (POS 2.1.57, Android 0.1.12)
+**Asked, pointing at the mockup's twelve tiles: "this had a lot of options we are not working on
+them?" then "make the grid and have maps everything in to the POS".** ⚠ `electron-app/handheld.js`
+changed (one new operation) → **REBUILD REQUIRED.**
+
+- **The fair half of the question: five of those tiles already WORKED and were simply one tap
+  deeper.** Stock count, Adjustment, Price check, Shelf location and Returns all existed behind a
+  lookup, so the phone did the job and the home screen did not say so. They are tiles now, and a
+  tile that needs a product **scans for one first and lands straight on that job** — the scan
+  carries the intent, so "Adjustment" opens the adjustment form rather than dropping somebody on
+  a screen to navigate again. A scan that finds nothing drops the job rather than holding it for
+  the next barcode.
+- **Returns reuse the adjustment form**, because *Returned to supplier* and *Customer return* are
+  already two of its reasons. A separate flow would be a second way to record one movement, which
+  is the fault gotchas 12 and 23 both exist to prevent.
+- **New Activity tile** — every movement across the shop in the last 30 days, newest first, with
+  who made it. `getHandheldActivity` reads `getStockMovements`, so the phone and the Reports tab
+  cannot tell different stories, and its window is built from LOCAL date parts: `toISOString()`
+  there would file an evening run under tomorrow, which is the 1.4.7 bug.
+- **Nine tiles, and THREE DELIBERATELY ABSENT: purchase orders, expiry checks, recalls.** The POS
+  holds no purchase order, no expiry date and no lot number, so each could only open a page
+  explaining itself — and a grid where some tiles apologise teaches staff to distrust the rest.
+  They arrive with the records behind them. The owner was told this plainly rather than being
+  given placeholders.
+- **Every tile is enabled from one list.** `tiles` collects them as they are built and `refresh()`
+  sets them together; naming nine buttons individually only creates the one somebody forgets to
+  disable when the till goes away.
+- **Tests — `tests/handheld-stock.test.js` 17** (was 13): each scan-first tile carrying the right
+  job, returns reusing the adjustment form, the intent consumed once, a failed lookup clearing it,
+  one enabling rule, activity reading the ledger and covering more than one product, and the new
+  action answered before the barcode guard. All 19 suites green.
+- **One of my own assertions was wrong rather than the code, and it is the trap this file already
+  records twice.** The absent-tile check searched the raw Java for "Purchase order" — which now
+  appears in the comment and the help text that EXPLAIN why there is no such tile. It matches the
+  `tile(...)` calls now, with a positive assertion that the calls were found at all so the regex
+  cannot pass by matching nothing. Twelfth time; 2.1.23 and 2.1.25 were the same shape.
+- **Not compiled here, and not run on Windows.** Same position as 2.1.56: no JDK and no Android
+  SDK on this Mac, so the Java has had a brace-and-literal balance pass and a read. 2.1.56's APK
+  did build on the runner, which is some evidence the structure is sound. **Run the Handheld
+  Android pilot workflow before tagging** — `release.yml` needs that job, so a Java error blocks
+  the Windows installer too.
+- `?v=`: `version.js`(86), `db.js`(57), `app.js`(18). Android `versionName 0.1.12`, `versionCode 13`.
 
 ### 2026-12-07 — The handheld gets a home screen and a product screen (POS 2.1.56, Android 0.1.11)
 **Asked, after the stock ledger landed: "Yes, start it" — phase 2 of the inventory list, the

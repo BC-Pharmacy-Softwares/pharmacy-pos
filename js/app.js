@@ -105,6 +105,9 @@
     if (action === 'low-stock') {
       return { status: 200, body: { rows: DB.getHandheldLowStock() } };
     }
+    if (action === 'activity') {
+      return { status: 200, body: { rows: DB.getHandheldActivity() } };
+    }
     if (typeof body.barcode !== 'string' || !/^\d{8,14}$/.test(body.barcode)) {
       return reply(400, 'Scan a retail UPC or EAN barcode.');
     }

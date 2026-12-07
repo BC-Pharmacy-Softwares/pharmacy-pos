@@ -2067,6 +2067,22 @@ const DB = (() => {
     };
   }
 
+  /* The Activity tile: what has moved across the whole shop lately, newest
+     first. It reads the ledger rather than counting anything itself, so the
+     phone and the Reports tab can never tell different stories. */
+  function getHandheldActivity(limit = 60) {
+    const to = localISOStr().slice(0, 10);
+    const d = new Date(Date.now() - 30 * 86400000);
+    const p = n => String(n).padStart(2, '0');
+    const from = `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+    return getStockMovements(from, to).slice(0, Math.max(1, limit)).map(r => ({
+      date: r.entry_date, description: r.description || 'Unknown product',
+      label: stockLabel(r.entry_type), type: r.entry_type, qty: r.qty,
+      balance: r.balance_after, staff: r.staff_name || '', reason: r.reason || '',
+      counted: r.counted_qty ?? null, expected: r.expected_qty ?? null,
+    }));
+  }
+
   function getHandheldLowStock(limit = 200) {
     return getLowStockProducts().slice(0, Math.max(1, limit)).map(p => ({
       source: p.source, id: p.id, description: p.description,
@@ -2561,7 +2577,7 @@ const DB = (() => {
     stockLabel, STOCK_IN, STOCK_OUT, STOCK_SET, STOCK_TYPES, STOCK_ADJUST_TYPES, STOCK_LABELS,
     setGoogleProduct, getGoogleSelectedProducts, canSyncShopProduct, setShopProduct, getShopProducts, productPhotoHash, productPhotoKeys, productPhotoHashes, rememberShopListings, recordWebOrder,
     getHandheldProductPage, getProductPhoto, saveHandheldProductPage, recordHandheldReceipt,
-    getHandheldStock, getHandheldLowStock, recordHandheldAdjust,
+    getHandheldStock, getHandheldLowStock, getHandheldActivity, recordHandheldAdjust,
     queueHandheldShelfTags, getHandheldShelfTags, clearHandheldShelfTags,
     upsertProducts, upsertProductsSelective, getProductCount, getLastSyncTime,
     getSalesSummary, getInventoryValuation, getTotalCollectedInRange, getSalesByMethod, getSoldProducts, getTransactionsInRange,

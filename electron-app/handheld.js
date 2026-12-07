@@ -43,7 +43,7 @@ function createHandheld(directory, requestInventory) {
     const fail = (status, error) => reply(status, { error });
     if (req.method !== 'POST' ||
         !['/pair', '/lookup', '/count', '/product', '/product-save', '/receive-order',
-          '/shelf-tags', '/stock-adjust', '/low-stock'].includes(req.url)) {
+          '/shelf-tags', '/stock-adjust', '/low-stock', '/activity'].includes(req.url)) {
       return fail(404, 'Unknown inventory operation.');
     }
     try {

@@ -46,8 +46,16 @@ public final class MainActivity extends ComponentActivity {
     private String lookedUpBarcode;
     private TextView connection, status;
     private EditText barcode;
-    private Button pair, refreshConnection, scan, lookup, retry, add, receive, labels, lowStock;
+    private Button pair, refreshConnection, scan, lookup, retry, add;
+    /* Every job tile is enabled or disabled together — they all need the
+       same thing (a paired till and no count waiting), so naming them one
+       by one only creates a tile somebody forgets to disable. */
+    private final java.util.List<Button> tiles = new java.util.ArrayList<>();
     private ProductScreen screen;
+    /* Set when a tile asked for a job before a product was chosen. The scan
+       that follows carries it, so "Adjustment" lands on the adjustment form
+       rather than dropping the pharmacist on a screen to navigate again. */
+    private String intent;
     private boolean pairingScan, batchScan, busy, connectionLost;
 
     private final ActivityResultLauncher<String> photoPicker = registerForActivityResult(
@@ -162,13 +170,26 @@ public final class MainActivity extends ComponentActivity {
         lookup = button(products, "Look up barcode", false, this::lookup);
         add = button(products, "Add product", true, this::editProduct);
 
+        /* The job grid. Each tile does something this POS can answer today;
+           a tile that asks for a product scans for one first. Purchase orders,
+           expiry checks and recalls are NOT here — the POS keeps no purchase
+           order, expiry date or lot number, so those tiles could only open a
+           page explaining themselves, which teaches staff to distrust the
+           rest of the grid. They arrive with the records behind them. */
         LinearLayout jobs = section(panel, "Stock jobs", null);
         LinearLayout first = tileRow(jobs);
-        receive = tile(first, "Receive stock", () -> openBatch(false));
-        labels = tile(first, "Shelf tags", () -> openBatch(true));
+        tile(first, "Receive stock", () -> openBatch(false));
+        tile(first, "Stock count", () -> withProduct("count"));
+        tile(first, "Adjustment", () -> withProduct("adjust"));
         LinearLayout second = tileRow(jobs);
-        lowStock = tile(second, "Low stock", this::showLowStock);
-        tile(second, "Help & setup", this::showHelp);
+        tile(second, "Price check", () -> withProduct("price"));
+        tile(second, "Print labels", () -> openBatch(true));
+        tile(second, "Shelf location", () -> withProduct("location"));
+        LinearLayout third = tileRow(jobs);
+        tile(third, "Low stock", this::showLowStock);
+        tile(third, "Returns", () -> withProduct("returns"));
+        tile(third, "Activity", this::showActivity);
+        button(panel, "Help & setup", false, this::showHelp);
 
         /* Only shown when a count could not be confirmed. It reuses the SAME
            request id, so a reply lost on the way back cannot apply the count
@@ -198,6 +219,13 @@ public final class MainActivity extends ComponentActivity {
                 "On the product screen, tap Adjust stock for anything that is not a sale or a delivery \u2014 damaged, expired, "
                 + "loss, a return to the supplier. Enter the number of units as a positive figure; the reason you choose decides "
                 + "whether stock goes up or down. Every adjustment is recorded on the POS against your name.");
+        section(guide, "Start from a tile",
+                "Stock count, Adjustment, Price check, Shelf location and Returns all scan first: tap the tile, scan the product, "
+                + "and you land on that job. Purchase orders, expiry checks and recalls are not offered yet \u2014 the POS keeps "
+                + "no purchase order, expiry date or lot number to answer them with.");
+        section(guide, "See what has been happening",
+                "Tap Activity for every stock movement across the shop in the last 30 days \u2014 sales, deliveries, counts and "
+                + "adjustments, newest first.");
         section(guide, "See what is running out",
                 "Tap Low stock for everything at or below its reorder point. Tap a line to open that product.");
         section(guide, "Receive an order",
@@ -285,11 +313,16 @@ public final class MainActivity extends ComponentActivity {
         Button button = new Button(this);
         button.setText(label);
         PdaStyle.button(button, false);
-        button.setMinHeight(PdaStyle.dp(this, 68));
+        button.setMinHeight(PdaStyle.dp(this, 72));
+        button.setTextSize(14);
+        button.setMaxLines(2);
+        button.setPaddingRelative(PdaStyle.dp(this, 4), PdaStyle.dp(this, 8),
+                PdaStyle.dp(this, 4), PdaStyle.dp(this, 8));
         button.setOnClickListener(view -> action.run());
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0, -2, 1);
         if (holder.getChildCount() > 0) params.setMarginStart(PdaStyle.dp(this, 8));
         holder.addView(button, params);
+        tiles.add(button);
         return button;
     }
 
@@ -315,9 +348,7 @@ public final class MainActivity extends ComponentActivity {
         scan.setEnabled(ready && pending == null);
         lookup.setEnabled(ready && pending == null);
         barcode.setEnabled(ready && pending == null);
-        receive.setEnabled(ready && pending == null);
-        labels.setEnabled(ready && pending == null);
-        lowStock.setEnabled(ready && pending == null);
+        for (Button job : tiles) job.setEnabled(ready && pending == null);
         add.setEnabled(ready && pending == null);
         add.setVisibility(productPage != null && product == null ? View.VISIBLE : View.GONE);
         retry.setEnabled(ready);
@@ -430,6 +461,7 @@ public final class MainActivity extends ComponentActivity {
     private void showProduct(JSONObject item, String code) {
         clearProduct();
         lookedUpBarcode = code;
+        if (!"available".equals(item.optString("availability"))) intent = null;
         switch (item.optString("availability")) {
             case "missing":
                 productPage = item;
@@ -442,14 +474,79 @@ public final class MainActivity extends ComponentActivity {
                             new android.graphics.Rect(0, 0, add.getWidth(), add.getHeight()), false);
                 });
                 return;
-            case "available":
+            case "available": {
                 productPage = product = item;
                 status.setText(item.optString("description"));
-                openProductScreen();
+                String job = intent;
+                intent = null;
+                /* Returns are an adjustment with the reasons already in the
+                   list, so both tiles land on the same form rather than the
+                   POS growing a second way to record the same movement. */
+                if ("adjust".equals(job) || "returns".equals(job)) adjustStock();
+                else if ("location".equals(job)) editProduct();
+                else openProductScreen();
                 return;
+            }
             default:
                 status.setText("This barcode is unavailable for handheld editing. Check it on the POS.");
         }
+    }
+
+    /* A tile that needs a product: remember the job, then scan. */
+    private void withProduct(String job) {
+        if (pos == null || busy || pending != null) {
+            status.setText(pending == null ? "Pair with the Windows POS first." :
+                    "Retry the waiting count before starting another job.");
+            return;
+        }
+        intent = job;
+        startScan(false);
+    }
+
+    private void showActivity() {
+        if (busy || pos == null) return;
+        execute(() -> {
+            JSONObject reply = pos.request("activity", new JSONObject());
+            return () -> renderActivity(reply.optJSONArray("rows"));
+        });
+    }
+
+    private void renderActivity(JSONArray rows) {
+        LinearLayout list = new LinearLayout(this);
+        list.setOrientation(LinearLayout.VERTICAL);
+        int pad = PdaStyle.dp(this, 18);
+        list.setPadding(pad, pad / 2, pad, pad);
+        if (rows == null || rows.length() == 0) {
+            list.addView(PdaStyle.text(this, "No stock has moved in the last 30 days.",
+                    14, R.color.pda_secondary_text, false));
+        }
+        for (int i = 0; rows != null && i < rows.length(); i++) {
+            JSONObject entry = rows.optJSONObject(i);
+            if (entry == null) continue;
+            LinearLayout line = new LinearLayout(this);
+            line.setOrientation(LinearLayout.HORIZONTAL);
+            LinearLayout left = new LinearLayout(this);
+            left.setOrientation(LinearLayout.VERTICAL);
+            left.addView(PdaStyle.text(this, entry.optString("description"), 14, R.color.pda_text, true));
+            String when = entry.optString("date", "").replace('T', ' ');
+            if (when.length() > 16) when = when.substring(0, 16);
+            String who = entry.optString("staff", "");
+            left.addView(PdaStyle.text(this,
+                    entry.optString("label") + "  \u00b7  " + when + (who.isEmpty() ? "" : "  \u00b7  " + who),
+                    12, R.color.pda_secondary_text, false));
+            line.addView(left, new LinearLayout.LayoutParams(0, -2, 1));
+            String change = "count".equals(entry.optString("type"))
+                    ? "counted " + entry.optString("counted")
+                    : (entry.optDouble("qty", 0) > 0 ? "+" : "") + entry.optString("qty");
+            TextView amount = PdaStyle.text(this, change, 14, R.color.pda_text, true);
+            amount.setGravity(Gravity.END);
+            line.addView(amount);
+            list.addView(line, PdaStyle.row(this, 12));
+        }
+        ScrollView scroll = new ScrollView(this);
+        scroll.addView(list);
+        new android.app.AlertDialog.Builder(this).setTitle("Recent stock activity")
+                .setView(scroll).setPositiveButton("Close", null).show();
     }
 
     private void openProductScreen() {

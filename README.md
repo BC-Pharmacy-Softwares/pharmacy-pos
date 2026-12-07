@@ -63,10 +63,16 @@ address, and scan a fresh **Show pairing QR** code from inside the app.
 | PDA action | What it does |
 |---|---|
 | **Product lookup** | Finds an eligible barcode in the till's synced catalogue or custom products, and opens the product screen. An unused barcode can be added as a custom product. |
+| **Home grid** *(2.1.57)* | Receive stock · Stock count · Adjustment · Price check · Print labels · Shelf location · Low stock · Returns · Activity. The five that need a product scan for one first and land straight on that job. |
 | **Product screen** *(2.1.56)* | Price, in stock, reorder point, unit cost, gross margin, shelf location, last received, units sold in the last 30 days, last counted, and the recent stock movements. |
 | **Shelf count** | Sets POS stock to the total physically counted, recording the count against what the POS expected and applying the difference. |
 | **Adjust stock** *(2.1.56)* | Records damage, expiry, loss or theft, a supplier return, stock found on the shelf, a customer return, or a manual correction. Units are entered as a positive figure; the reason decides the direction. |
 | **Low stock** *(2.1.56)* | Everything at or below its reorder point. Tap a line to open that product. |
+| **Activity** *(2.1.57)* | Every stock movement across the shop in the last 30 days — sales, deliveries, counts and adjustments, newest first. |
+
+**Not on the handheld yet:** purchase orders, expiry checks and recalls. The POS
+keeps no purchase order, expiry date or lot number, so there is nothing behind
+those tiles to show; they arrive with the records, not before.
 | **Receive order** | Adds the confirmed delivery quantities to front-shop POS stock. Review the whole batch before posting. |
 | **Shelf tags / price stickers** | Sends a label batch to **Settings → Printing → Shelf Tags** on the Windows till for review and printing. |
 
@@ -1181,4 +1187,4 @@ Copy it from the old account to the new one.
 
 ---
 
-*Pharmacy POS — User & Setup Guide · v2.1.56*
+*Pharmacy POS — User & Setup Guide · v2.1.57*

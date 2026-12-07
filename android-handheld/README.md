@@ -62,6 +62,25 @@ Windows POS and remains limited to eligible front-shop products.
 Lookup uses the barcode in the till's synced catalogue or custom products.
 Import the supplier catalogue into the POS first if it has not been synced.
 
+## The home grid
+
+The home screen is the job list: **Receive stock · Stock count · Adjustment ·
+Price check · Print labels · Shelf location · Low stock · Returns · Activity**,
+with **Help & setup** below it.
+
+Five of those need a product. Tap the tile, scan the item, and you land on that
+job — Stock count and Price check open the product screen, Adjustment and
+Returns open the adjustment form, Shelf location opens the product editor. A
+scan that finds nothing drops the job rather than holding it for the next
+barcode.
+
+**Activity** lists every stock movement across the shop in the last 30 days,
+newest first, with who made it.
+
+Purchase orders, expiry checks and recalls are not tiles. The POS keeps no
+purchase order, expiry date or lot number, so they would open a page that only
+explains itself.
+
 ## The product screen
 
 A lookup opens the product screen: price, in stock, reorder point, unit cost,
