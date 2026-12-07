@@ -109,6 +109,12 @@ jobs:
             throw "app.asar contains executable code - if it is genuinely needed, add it to the allow-list in this step; if not, exclude it in electron-app/package.json"
           }
           "app.asar carries no executable files"
+          # Built is not the same as complete: lib/ is git-ignored and is
+          # downloaded above, but nothing checked it reached the package. An
+          # installer without it opens on "sql.js not loaded" (2.1.63, local build).
+          $engine = "electron-app/dist/win-unpacked/resources/app/lib/sql-wasm.wasm"
+          if (-not (Test-Path $engine)) { throw "the database engine is missing from the package: $engine" }
+          "database engine packaged: $([math]::Round((Get-Item $engine).Length/1KB)) KB"
           $stray = Get-ChildItem electron-app/dist/win-unpacked/resources/app -Recurse -Include *.exe,*.dll,*.node,*.bat,*.cmd,*.ps1,*.vbs -ErrorAction SilentlyContinue
           if ($stray) {
             $stray | ForEach-Object { "::warning::unpacked executable in resources/app: $($_.FullName)" }

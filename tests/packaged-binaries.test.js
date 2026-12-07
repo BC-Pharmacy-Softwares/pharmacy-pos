@@ -96,6 +96,37 @@ test('the packaging check LISTS the archive rather than grepping it', () => {
   assert.ok(/throw /.test(block), 'and fails the build rather than only warning');
 });
 
+test('the database engine is fetched the same way everywhere, and checked', () => {
+  /* lib/sql-wasm.{js,wasm} and lib/bcrypt.min.js are git-ignored, so every
+     build path has to fetch them. The release workflow has since 1.4.9;
+     BUILD-WINDOWS.bat never did, which is how a local build of 2.1.63
+     installed cleanly and then opened on "sql.js not loaded". */
+  const wf  = read('.github/workflows/release.yml');
+  const bat = read('electron-app/BUILD-WINDOWS.bat');
+  const setup = read('setup.bat');
+
+  const urls = (text) => (text.match(/https:\/\/cdnjs\.cloudflare\.com\/ajax\/libs\/[^\s"')]+/g) || [])
+    .filter(u => /sql\.js|bcryptjs/.test(u))
+    .map(u => u.replace(/["')]+$/, ''));
+  const set = (text) => [...new Set(urls(text))].sort();
+
+  const expected = [
+    'https://cdnjs.cloudflare.com/ajax/libs/bcryptjs/2.4.3/bcrypt.min.js',
+    'https://cdnjs.cloudflare.com/ajax/libs/sql.js/1.10.2/sql-wasm.js',
+    'https://cdnjs.cloudflare.com/ajax/libs/sql.js/1.10.2/sql-wasm.wasm',
+  ];
+  assert.deepEqual(set(wf), expected, 'the release workflow fetches all three, pinned');
+  assert.deepEqual(set(bat), expected, 'and so does BUILD-WINDOWS.bat, at the same versions');
+  assert.deepEqual(set(setup), expected, 'and setup.bat — three copies that must not drift');
+
+  /* And neither build path may trust that they reached the package. */
+  assert.ok(/resources\/app\/lib\/sql-wasm\.wasm/.test(wf) && /throw /.test(wf),
+    'the workflow fails the build if the engine is not packaged');
+  assert.ok(/resources\\app\\lib\\sql-wasm\.wasm/.test(bat),
+    'and BUILD-WINDOWS.bat refuses to call such a build Done');
+  assert.ok(/Do not share this build/.test(bat), 'saying plainly not to share it');
+});
+
 test('the release reports whether it was signed, and the runbook exists', () => {
   const wf = read('.github/workflows/release.yml');
   assert.ok(/Sign the installer \(Azure Trusted Signing\)/.test(wf));

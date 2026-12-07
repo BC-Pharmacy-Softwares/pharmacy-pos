@@ -169,6 +169,14 @@ pharmacy-pos/
 14. **`lib/sql-wasm.js`, `lib/sql-wasm.wasm`, `lib/bcrypt.min.js` are git-ignored** (the setup scripts
     download them). Any build from a fresh checkout — e.g. the release workflow — must download them first
     (sql.js 1.10.2, bcryptjs 2.4.3) or the app ships without its database engine and won't start.
+    **This bit for real on 2.1.63.** The release workflow has downloaded them since 1.4.9, but
+    **`BUILD-WINDOWS.bat` never did** — so a local build from a clone produced an installer that
+    installs perfectly and then opens on *"sql.js not loaded. Run setup.bat first."* Nothing failed;
+    the build was simply incomplete, which is the worst shape a build fault can take. Fixed in
+    2.1.63's follow-up: the bat downloads them like the workflow does, and **both paths now check
+    `resources/app/lib/sql-wasm.wasm` is really in the package afterwards** rather than trusting the
+    electron-builder filters. The three URLs now live in **three** files (`setup.bat`,
+    `BUILD-WINDOWS.bat`, `release.yml`) — `tests/packaged-binaries.test.js` fails if they drift.
 
 15. **Card terminals go through `Terminal` (`js/api/terminal.js`), and the Moneris message format is a
     SETTING, not code.** Config `terminal_type` = `clover` (default — existing installs are unchanged) |
