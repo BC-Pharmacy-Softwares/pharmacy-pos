@@ -48,7 +48,7 @@ is a Mac (this repo). **Claude cannot run the app** — the user tests on Window
 - **Must stay in sync with** `electron-app/package.json` `"version"` (that names the installer `.exe`).
 - Shown in-app on the **login screen** and **Settings top-right**.
 - Scheme: `MAJOR.MINOR.PATCH`. Most builds = PATCH bump.
-- **Current version: 2.1.60**
+- **Current version: 2.1.61**
 - When making a build, bump both files and note it in the Work Log below.
 
 ---
@@ -518,6 +518,57 @@ pharmacy-pos/
 ---
 
 ## Work Log (newest first — append new entries here)
+
+### 2026-12-07 — Defender flagged 2.1.60; the one unused executable is gone (POS 2.1.61)
+**Reported: "v2.1.60 is again being treated as Trojan again."** ⚠ `electron-app/package.json`
+build config changed → **REBUILD REQUIRED** (and this one must come off the release workflow,
+not a local build, or the thing being tested is not what ships).
+
+- **FIRST, THE ACTUAL CAUSE, read off the build log rather than guessed.** Run 47910721000
+  (`v2.1.60`) shows `Sign the installer (Azure Trusted Signing)` — **SKIPPED**. The step is
+  gated `if: env.AZ_CLIENT != ''` and the six Azure secrets have never been set, so **every
+  release since signing support landed in `90ef2db` has gone out unsigned.** `Wacatac.B!ml` is
+  a machine-learning / reputation verdict; an unsigned 84 MB NSIS installer with no download
+  history sits in the middle of that model's uncertainty, which is why 2.1.46 passed while
+  2.1.45, 2.1.47 and now 2.1.60 did not. **Signing is the only thing that ends this** — it
+  gives a stable publisher identity so reputation accrues across releases instead of resetting
+  to zero each time. That is the owner's to arrange; nothing in this repository can do it.
+- **What this release CAN do: stop shipping an executable the app never runs.** `ssh2` 1.17.0
+  bundles **`util/pagent.exe`**, a 50 KB 32-bit Win32 console helper whose only job is to
+  broker credentials with PuTTY's Pageant SSH agent. It has been inside every installer since
+  2.1.47. The POS authenticates its one SFTP connection with a **password** —
+  `client.connect({ … password: saved.password … })`, no `agent`, no `privateKey` — so the
+  code that spawns it (`agent.js`, `spawn(EXEPATH, …)`, reached only when a `PageantAgent` is
+  constructed) can never run. Excluded from the package.
+- **This is a real reduction, NOT a proven fix, and the difference matters.** 2.1.45 was
+  flagged **before** `ssh2` was ever a dependency, so `pagent.exe` cannot be the whole story
+  and may not be any of it. What can be said plainly: an unused embedded PE that brokers SSH
+  credentials is exactly the shape of thing these heuristics react to, and we should not be
+  shipping it either way. Anyone reading this later should not record it as the answer.
+- **Checked properly rather than assumed: it is the ONLY binary in the whole package.** A real
+  `npm ci --omit=dev` of `electron-app/package-lock.json` was run and the tree searched for
+  `*.exe` / `*.dll` / `*.node` / `*.so` / `*.dylib` — **one hit, `ssh2/util/pagent.exe`**. The
+  Clover bridge, which `extraResources` copies in whole (the root exclusion is `!/node_modules/**`,
+  which is root-only), is `dotenv` + `express` + `uuid` + `ws` — all pure JavaScript.
+- **The exclusion is VERIFIED IN THE BUILD, not trusted.** An electron-builder `files` negation
+  that stops matching fails silently, which is this project's recurring fault in a new place.
+  New workflow step **No unused executable in the package** greps `app.asar` for `pagent`
+  (asar keeps its file list as plain text in the header) and **fails the build** if it is
+  there, then warns about any `.exe`/`.dll`/`.node` under `resources/app`. A negation listed
+  before its glob is ignored, so the test pins the order too.
+- **Tests — new `tests/packaged-binaries.test.js`, 5 tests**, and the first fails against the
+  pre-fix `package.json`: the exclusion is present and ordered after the glob, the SFTP connect
+  uses a password and never an agent or a key, no dependency known to carry native code has
+  been added, the Clover bridge is still pure JS, and the workflow still reports signing status
+  with the runbook in place. **All 22 suites green.**
+- **Clearing 2.1.60 itself is a separate action and needs the owner**: submit that exact
+  installer to <https://www.microsoft.com/en-us/wdsi/filesubmission> as **Software developer**,
+  with the dispute text in `docs/defender-false-positive.md`. Published 2.1.60 hash:
+  `sha256:2a019ed82c65d9b45e8b5e6783efab0ebcd3b1b87c65683ce00a8e4f53c6d30e`.
+- **Do NOT roll back to 2.1.59 while waiting** — that is the build where no report will print
+  (see 2.1.60). If 2.1.61 is flagged too, submit it and keep 2.1.60 on the till rather than
+  2.1.59.
+- `?v=`: `version.js`(90). No renderer logic changed — this is packaging only.
 
 ### 2026-12-07 — Reports could not print, and a tag sheet was one page (POS 2.1.60)
 **Reported from the floor, with a screenshot of the narcotic count sheet behind a

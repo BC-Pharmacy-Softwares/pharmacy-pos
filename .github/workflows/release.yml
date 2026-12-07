@@ -84,6 +84,29 @@ jobs:
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
 
+      # The installer must carry no executable the app never runs. ssh2 ships
+      # util/pagent.exe (a Win32 console helper that brokers credentials with
+      # PuTTY's Pageant agent); this app authenticates SFTP with a password and
+      # never touches it, so package.json excludes it. An exclusion that stops
+      # matching is silent, so it is checked here rather than trusted: app.asar
+      # keeps its file list as plain text in the header, so the name is findable
+      # if it was packaged. See docs/defender-false-positive.md.
+      - name: No unused executable in the package
+        shell: pwsh
+        run: |
+          $asar = "electron-app/dist/win-unpacked/resources/app.asar"
+          if (-not (Test-Path $asar)) { throw "app.asar not found at $asar" }
+          if (Select-String -Path $asar -Pattern 'pagent' -Encoding utf8 -Quiet) {
+            throw "pagent.exe is still packaged - the files exclusion in electron-app/package.json stopped matching"
+          }
+          "app.asar carries no pagent.exe"
+          $stray = Get-ChildItem electron-app/dist/win-unpacked/resources/app -Recurse -Include *.exe,*.dll,*.node -ErrorAction SilentlyContinue
+          if ($stray) {
+            $stray | ForEach-Object { "::warning::unpacked binary in resources/app: $($_.FullName)" }
+          } else {
+            "resources/app carries no binaries"
+          }
+
       # ── Code signing ──────────────────────────────────────────────────
       # Windows Defender flags the UNSIGNED installer as Trojan:Win32/Wacatac.B!ml
       # the moment it is downloaded (an ML/reputation verdict, not a signature
