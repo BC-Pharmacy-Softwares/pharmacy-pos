@@ -1558,8 +1558,16 @@ class ReportsScreen {
         status.innerHTML = `Loaded ${invoices.length} invoice(s), ${rows.length} line(s). Review below.`;
         status.style.color = 'var(--text-muted)';
         self._showInvoiceReview(rows, (applied) => {
+          /* One transaction and one save for the whole invoice (2.1.55) — an
+             invoice is exactly the burst of writes gotcha 21 is about. */
+          DB.postStock(applied.map(r => ({
+            source: 'catalog', product_id: r.prod.product_id, entry_type: 'receipt',
+            qty: r.units, ref_type: 'invoice',
+            ref: r.li.invoiceNumber || r.li.invoiceNo || null, supplier: 'McKesson',
+            unit_cost: r.prod.regular_unit_price ?? null,
+            staff_name: Auth.current()?.name || null,
+          })));
           applied.forEach(r => {
-            DB.adjustStock('catalog', r.prod.product_id, r.units);
             /* Narcotic count book (2.1.3). Keyed by invoice + item number, so
                re-receiving the same invoice cannot add the stock twice. Returns
                null for anything not in the narcotic register — the normal case
@@ -1628,7 +1636,8 @@ class ReportsScreen {
           const qty = parseInt(resultsEl.querySelector(`.rs-qty[data-idx="${idx}"]`).value) || 0;
           if (qty < 1) return;
           // Update stock
-          DB.adjustStock(p.source, p.id, qty);
+          DB.postStock({ source: p.source, product_id: p.id, entry_type: 'receipt',
+            qty, reason: 'Received by hand', staff_name: Auth.current()?.name || null });
           const newQty = (p.qoh || 0) + qty;
           received.push({ desc:p.desc, source:p.source, id:p.id, qty, newQty });
           renderReceived();

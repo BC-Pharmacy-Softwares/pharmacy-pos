@@ -2541,11 +2541,28 @@ class POSScreen {
       clover_order_id:  paymentLines.find(p => p.cloverPaymentId)?.cloverPaymentId || null,
     });
 
+    /* Deduct inventory for OTC / custom items that have a tracked product ID.
+       Collected and posted ONCE (2.1.55): DB.postStock takes one transaction
+       and one save for the whole cart, where a call per line would take one
+       of each per line (gotcha 21). It is wrapped because this is a money
+       path — a stock row must never turn a completed sale into an error on
+       the screen (2.1.26) — but a failure is written to the audit log rather
+       than swallowed. */
+    const stockMoves = [];
     for (const item of this._cart) {
       DB.addTransactionItem({ ...item, transaction_id: txnId });
-      // Deduct inventory for OTC / custom items that have a tracked product ID
       if (item._product_id && item._product_source) {
-        DB.adjustStock(item._product_source, item._product_id, -(item.quantity || 1));
+        stockMoves.push({ source: item._product_source, product_id: item._product_id,
+          entry_type: 'sale', qty: item.quantity || 1, ref_type: 'txn', ref: txnId,
+          staff_name: Auth.current()?.name || null });
+      }
+    }
+    if (stockMoves.length) {
+      try { DB.postStock(stockMoves); }
+      catch (e) {
+        console.error('stock ledger post failed:', e);
+        try { DB.logEvent(Auth.current()?.name || null, 'STOCK_POST_FAILED',
+          `Sale #${txnId}: stock not deducted — ${e.message}`); } catch(_) {}
       }
     }
 

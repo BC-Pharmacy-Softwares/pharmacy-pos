@@ -53,11 +53,19 @@ const eq = (name, actual, expected) => {
     qty_on_hand REAL, qty_threshold REAL, location TEXT, notes TEXT,
     schedule_flag TEXT, sale_price REAL, sale_start TEXT, sale_end TEXT,
     sku TEXT, category TEXT, brand TEXT, tags TEXT)`);
+  /* 2.1.55: saveCustomProduct now records an opening balance instead of
+     writing qty_on_hand itself, so the ledger has to exist here too. */
+  db.run(`CREATE TABLE stock_ledger (entry_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    source TEXT NOT NULL, product_id INTEGER NOT NULL, entry_date DATETIME NOT NULL,
+    entry_type TEXT NOT NULL, qty REAL NOT NULL DEFAULT 0, balance_after REAL,
+    ref_type TEXT, ref TEXT, counted_qty REAL, expected_qty REAL, unit_cost REAL,
+    supplier TEXT, staff_name TEXT, reason TEXT, note TEXT)`);
 
   /* Load the real functions, from saveCustomProduct through updateCatalogProduct.
      Low-level helpers are injected so nothing is reimplemented here. */
   const src = fs.readFileSync(path.join(ROOT, 'js/db.js'), 'utf8');
-  const body = src.slice(src.indexOf('  function saveCustomProduct'),
+  const body = src.slice(src.indexOf('  const STOCK_IN'), src.indexOf('  function postStock')) +
+               src.slice(src.indexOf('  function saveCustomProduct'),
                          src.indexOf('  function exportDb'));
   const all = (sql, params = []) => {
     const stmt = db.prepare(sql); stmt.bind(params);

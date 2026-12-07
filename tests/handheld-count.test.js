@@ -46,14 +46,14 @@ test('handheld uses live stock, protects controlled items, and saves a count onc
     const count = { requestId: 'example-id', barcode: '012345678905', id: item.id,
       source: item.source, expected: item.quantity, quantity: 6 };
 
-    DB.adjustStock(item.source, item.id, -1);
+    DB.postStock({ source: item.source, product_id: item.id, entry_type: 'sale', qty: 1 });
     assert.equal(DB.recordHandheldCount(count, staff), 'conflict');
     assert.equal(DB.getHandheldProduct(count.barcode).quantity, 7);
 
     count.expected = 7;
     assert.equal(DB.recordHandheldCount(count, staff), 'ok');
     assert.equal(DB.getHandheldProduct(count.barcode).quantity, 6);
-    DB.adjustStock(item.source, item.id, -1);
+    DB.postStock({ source: item.source, product_id: item.id, entry_type: 'sale', qty: 1 });
     assert.equal(DB.recordHandheldCount(count, staff), 'ok');
     assert.equal(DB.getHandheldProduct(count.barcode).quantity, 5);
     assert.equal(DB.recordHandheldCount({ ...count, quantity: 10 }, staff), 'conflict');
@@ -79,7 +79,7 @@ test('handheld uses live stock, protects controlled items, and saves a count onc
     assert.equal(DB.recordHandheldReceipt(invalid, staff), 'changed');
     assert.equal(DB.getHandheldProduct(newProduct.barcode).quantity, null);
     assert.equal(DB.recordHandheldReceipt(receipt, staff), 'ok');
-    DB.adjustStock(other.source, other.id, -1);
+    DB.postStock({ source: other.source, product_id: other.id, entry_type: 'sale', qty: 1 });
     assert.equal(DB.recordHandheldReceipt(receipt, staff), 'ok');
     assert.equal(DB.recordHandheldReceipt({ ...receipt, lines: receipt.lines.slice(0, 1) }, staff), 'conflict');
     assert.equal(DB.getHandheldProduct(newProduct.barcode).quantity, 2);

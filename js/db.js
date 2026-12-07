@@ -593,6 +593,84 @@ const DB = (() => {
       "ALTER TABLE narcotic_drugs ADD COLUMN custom_product_id INTEGER",
     ].forEach(sql => { try { _db.run(sql); } catch(_) {} });
 
+    /* ── Stock ledger (2.1.55) ─────────────────────────────────────────────
+       THE record of front-shop stock movement, and the ONLY place
+       products.qty_on_hand / custom_products.qty_on_hand ever change.
+
+       Until now stock was a bare number: adjustStock() ran
+       `SET qty_on_hand = qty_on_hand + ?` from the till, from receiving and
+       from the handheld, and wrote nothing down. "Why does this say 3?" had
+       no answer, and everything that needs one — damage, expiry, supplier
+       returns, cycle counts, last received, units sold — had nowhere to live.
+
+       qty is SIGNED and the sign comes from the entry TYPE, never from the
+       caller (gotcha 19b: a caller that picks its own sign is how 1.4.5
+       charged a customer for a refund). The three correction types in
+       STOCK_SET are the deliberate exception and carry the caller's sign.
+
+       qty_on_hand stays the on-hand figure every other screen reads; it is a
+       PROJECTION of this ledger written only by _writeStock, so the two
+       cannot drift (gotcha 12). balance_after is stored on the row, so the
+       history reads back without re-summing the table per row (gotcha 21).
+
+       Unlike the narcotic book (gotcha 19) a front-shop count DOES move the
+       number: the shelf count has always set it, and this is stock control,
+       not a regulatory perpetual inventory. A count writes a zero-qty 'count'
+       row recording counted vs expected AND a signed 'count_adjust' for the
+       difference, so the variance stays visible and reproducible after it is
+       applied.                                                             */
+    const _hadStockLedger = _db.exec(
+      "SELECT 1 FROM sqlite_master WHERE type='table' AND name='stock_ledger'").length > 0;
+    _db.run(`CREATE TABLE IF NOT EXISTS stock_ledger (
+      entry_id      INTEGER PRIMARY KEY AUTOINCREMENT,
+      source        TEXT NOT NULL,       -- 'catalog' | 'custom' (which product table)
+      product_id    INTEGER NOT NULL,
+      entry_date    DATETIME NOT NULL,   -- LOCAL time, never toISOString() (the 1.4.7 bug)
+      entry_type    TEXT NOT NULL,
+          -- in  : receipt | return_in | found | transfer_in
+          -- out : sale | damage | expiry | theft | supplier_return | transfer_out
+          -- set : opening | count_adjust | edit     (signed by the caller)
+          -- zero: count    (records counted vs expected; the adjust moves stock)
+      qty           REAL NOT NULL DEFAULT 0,
+      balance_after REAL,
+      ref_type      TEXT,                -- 'txn' | 'invoice' | 'handheld' | 'order'
+      ref           TEXT,                -- txn #, invoice no, request id
+      counted_qty   REAL,                -- 'count' only
+      expected_qty  REAL,                -- 'count' only
+      unit_cost     REAL,                -- what a received unit cost, when known
+      supplier      TEXT,
+      staff_name    TEXT,
+      reason        TEXT,
+      note          TEXT,
+      created_at    DATETIME DEFAULT (datetime('now'))
+    )`);
+    _db.run(`CREATE INDEX IF NOT EXISTS idx_stock_led_prod ON stock_ledger(source, product_id, entry_id)`);
+    _db.run(`CREATE INDEX IF NOT EXISTS idx_stock_led_date ON stock_ledger(entry_date)`);
+    _db.run(`CREATE INDEX IF NOT EXISTS idx_stock_led_ref  ON stock_ledger(ref_type, ref)`);
+    _db.run(`CREATE INDEX IF NOT EXISTS idx_stock_led_type ON stock_ledger(entry_type, entry_date)`);
+
+    /* An install upgrading to this release already has stock on the shelf and
+       no record of how it got there. One 'opening' row per tracked product
+       makes the ledger agree with qty_on_hand from the first day — without it
+       the next adjustment reads as though the stock appeared from nowhere.
+       Runs once, when the table is created, in ONE transaction (gotcha 21). */
+    if (!_hadStockLedger) {
+      const _opened = localISOStr();
+      _db.run('BEGIN');
+      try {
+        [['catalog', 'products', 'product_id'],
+         ['custom', 'custom_products', 'custom_product_id']].forEach(([src, table, idCol]) => {
+          _db.run(`INSERT INTO stock_ledger(source,product_id,entry_date,entry_type,qty,
+                   balance_after,reason)
+                   SELECT ?, ${idCol}, ?, 'opening', qty_on_hand, qty_on_hand,
+                          'Stock on hand when the ledger started'
+                   FROM ${table} WHERE qty_on_hand IS NOT NULL AND qty_on_hand <> 0`,
+            [src, _opened]);
+        });
+        _db.run('COMMIT');
+      } catch (_) { try { _db.run('ROLLBACK'); } catch(__) {} }
+    }
+
     _persist();
 
     /* The saver coalesces a burst, so a close could land inside the window.
@@ -1255,27 +1333,52 @@ const DB = (() => {
       const existing = findCustomProductByBarcode(p.upc);
       if (existing) {
         run(`UPDATE custom_products SET description=?,price=?,unit_cost=?,gst_applicable=?,
-             pst_applicable=?,qty_on_hand=?,qty_threshold=?,location=?,notes=?,
+             pst_applicable=?,qty_threshold=?,location=?,notes=?,
              schedule_flag=?,sale_price=?,sale_start=?,sale_end=?,
              sku=?,category=?,brand=?,tags=? WHERE upc=?`,
           [p.description, p.price, n(p.unit_cost), p.gst_applicable?1:0, p.pst_applicable?1:0,
-           n(p.qty_on_hand), n(p.qty_threshold), p.location||null, p.notes||null,
+           n(p.qty_threshold), p.location||null, p.notes||null,
            p.schedule_flag||null, n(p.sale_price), p.sale_start||null, p.sale_end||null,
            p.sku||null, p.category||null, p.brand||null, _normTags(p.tags), p.upc]);
+        /* Stock is a movement, never a field (2.1.55): a figure supplied for a
+           barcode that already exists is a correction, and is recorded as one. */
+        _stockFromField('custom', existing.custom_product_id, p.qty_on_hand, p.created_by);
         return existing.custom_product_id;
       }
     }
     run(`INSERT INTO custom_products
          (description,upc,price,unit_cost,gst_applicable,pst_applicable,created_by,
-          qty_on_hand,qty_threshold,location,notes,schedule_flag,sale_price,sale_start,sale_end,
+          qty_threshold,location,notes,schedule_flag,sale_price,sale_start,sale_end,
           sku,category,brand,tags)
-         VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+         VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
       [p.description, p.upc||null, p.price, n(p.unit_cost), p.gst_applicable?1:0,
-       p.pst_applicable?1:0, p.created_by||null, n(p.qty_on_hand), n(p.qty_threshold),
+       p.pst_applicable?1:0, p.created_by||null, n(p.qty_threshold),
        p.location||null, p.notes||null, p.schedule_flag||null,
        n(p.sale_price), p.sale_start||null, p.sale_end||null,
        p.sku||null, p.category||null, p.brand||null, _normTags(p.tags)]);
-    return lastInsertId();
+    const newId = lastInsertId();
+    /* The row is created with no stock and the figure typed on the form
+       becomes its OPENING balance, so the ledger explains the number from the
+       product's first day rather than from its first adjustment. */
+    _stockFromField('custom', newId, p.qty_on_hand, p.created_by, 'opening');
+    return newId;
+  }
+
+  /* A quantity that arrived as a form FIELD, turned into the movement it
+     really is. Used by the three places a person can type a stock figure
+     straight onto a product; everything else posts a movement directly. */
+  function _stockFromField(source, id, value, staffName, type) {
+    if (value === undefined || value === null || value === '') return;
+    const want = parseFloat(value);
+    if (!Number.isFinite(want)) return;
+    const have = _stockOnHand(source, id);
+    if (want === have) return;
+    _writeStock({ source, product_id: id,
+      entry_type: type === 'opening' && have === 0 ? 'opening' : 'edit',
+      qty: want - have, staff_name: staffName || null,
+      reason: type === 'opening' && have === 0
+        ? 'Stock on hand when the product was added'
+        : 'Changed on the product card' });
   }
   function getAllCustomProducts() {
     return all('SELECT * FROM custom_products ORDER BY description');
@@ -1578,24 +1681,27 @@ const DB = (() => {
   }
 
   function updateCustomProduct(id, p) {
+    /* qty_on_hand is deliberately NOT here (2.1.55): stock changes only through
+       the ledger, so that the on-hand figure always has a movement behind it. */
     run(`UPDATE custom_products SET description=?,upc=?,price=?,unit_cost=?,gst_applicable=?,
-         pst_applicable=?,qty_on_hand=?,qty_threshold=?,location=?,notes=?,schedule_flag=?,
+         pst_applicable=?,qty_threshold=?,location=?,notes=?,schedule_flag=?,
          sale_price=?,sale_start=?,sale_end=?,sku=?,category=?,brand=?,tags=?
          WHERE custom_product_id=?`,
       [p.description, p.upc||null, p.price, p.unit_cost??null, p.gst_applicable?1:0,
-       p.pst_applicable?1:0, p.qty_on_hand??null, p.qty_threshold??null, p.location||null,
+       p.pst_applicable?1:0, p.qty_threshold??null, p.location||null,
        p.notes||null, p.schedule_flag??null,
        p.sale_price??null, p.sale_start||null, p.sale_end||null,
        p.sku||null, p.category||null, p.brand||null, _normTags(p.tags), id]);
   }
 
   function updateCatalogProduct(id, p) {
+    /* qty_on_hand is deliberately NOT here (2.1.55) — see updateCustomProduct. */
     const sets = ['price_override=?','unit_cost=?','gst_applicable=?','pst_applicable=?',
-                  'qty_on_hand=?','qty_threshold=?','location=?','notes=?','schedule_flag=?',
+                  'qty_threshold=?','location=?','notes=?','schedule_flag=?',
                   'sale_price=?','sale_start=?','sale_end=?',
                   'category=?','brand=?','tags=?'];
     const vals = [p.price_override??null, p.unit_cost??null, p.gst_applicable?1:0, p.pst_applicable?1:0,
-                  p.qty_on_hand??null, p.qty_threshold??null, p.location||null, p.notes||null,
+                  p.qty_threshold??null, p.location||null, p.notes||null,
                   p.schedule_flag??null,
                   p.sale_price??null, p.sale_start||null, p.sale_end||null,
                   p.category||null, p.brand||null, _normTags(p.tags)];
@@ -1609,12 +1715,152 @@ const DB = (() => {
     return _db ? _db.export() : null;
   }
 
-  function adjustStock(source, id, delta) {
-    if (source === 'custom') {
-      run('UPDATE custom_products SET qty_on_hand = COALESCE(qty_on_hand,0) + ? WHERE custom_product_id=?', [delta, id]);
-    } else {
-      run('UPDATE products SET qty_on_hand = COALESCE(qty_on_hand,0) + ? WHERE product_id=?', [delta, id]);
+  /* ── Stock ledger API (2.1.55) ──────────────────────────────────────── */
+
+  const STOCK_IN  = ['receipt', 'return_in', 'found', 'transfer_in'];
+  const STOCK_OUT = ['sale', 'damage', 'expiry', 'theft', 'supplier_return', 'transfer_out'];
+  const STOCK_SET = ['opening', 'count_adjust', 'edit'];
+  const STOCK_TYPES = [...STOCK_IN, ...STOCK_OUT, ...STOCK_SET, 'count'];
+  const STOCK_LABELS = {
+    receipt: 'Received',            return_in: 'Customer return',
+    found: 'Found on shelf',        transfer_in: 'Transfer in',
+    sale: 'Sold',                   damage: 'Damaged',
+    expiry: 'Expired',              theft: 'Loss or theft',
+    supplier_return: 'Returned to supplier', transfer_out: 'Transfer out',
+    opening: 'Opening balance',     count_adjust: 'Count adjustment',
+    edit: 'Manual correction',      count: 'Shelf count',
+  };
+  /* What a person may post by hand. Receiving, sales and counts post
+     themselves from the screen that performs them, so offering them here
+     would be a second way to record the same movement. */
+  const STOCK_ADJUST_TYPES = ['damage', 'expiry', 'theft', 'supplier_return',
+                              'found', 'return_in', 'edit'];
+
+  function stockLabel(type) { return STOCK_LABELS[type] || type; }
+
+  function _stockTable(source) {
+    return source === 'custom'
+      ? { table: 'custom_products', idColumn: 'custom_product_id' }
+      : { table: 'products',        idColumn: 'product_id' };
+  }
+
+  function _stockOnHand(source, id) {
+    const { table, idColumn } = _stockTable(source);
+    const row = get(`SELECT qty_on_hand FROM ${table} WHERE ${idColumn}=?`, [id]);
+    if (!row) throw new Error('That product is no longer in the POS.');
+    return row.qty_on_hand || 0;
+  }
+
+  /* THE one writer. It takes no transaction and no save of its own, so a
+     caller already inside one (a sale, a handheld receipt) calls it directly
+     and everyone else goes through postStock(). Nothing else may write
+     qty_on_hand — tests/stock-ledger.test.js fails if anything does. */
+  function _writeStock(e) {
+    const type = String(e.entry_type || '');
+    if (!STOCK_TYPES.includes(type)) throw new Error(`Unknown stock entry type: ${type}`);
+    const source = e.source === 'custom' ? 'custom' : 'catalog';
+    const id = Number(e.product_id);
+    if (!Number.isSafeInteger(id) || id < 1) throw new Error('A stock entry needs a product.');
+    const { table, idColumn } = _stockTable(source);
+    const raw = parseFloat(e.qty) || 0;
+    const qty = type === 'count' ? 0
+      : STOCK_SET.includes(type) ? raw
+      : STOCK_OUT.includes(type) ? -Math.abs(raw)
+      : Math.abs(raw);
+    const after = _stockOnHand(source, id) + qty;
+    if (qty !== 0) run(`UPDATE ${table} SET qty_on_hand=? WHERE ${idColumn}=?`, [after, id]);
+    run(`INSERT INTO stock_ledger(source,product_id,entry_date,entry_type,qty,balance_after,
+         ref_type,ref,counted_qty,expected_qty,unit_cost,supplier,staff_name,reason,note)
+         VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+      [source, id, e.entry_date || localISOStr(), type, qty, after,
+       e.ref_type || null, e.ref == null ? null : String(e.ref),
+       e.counted_qty == null ? null : parseFloat(e.counted_qty),
+       e.expected_qty == null ? null : parseFloat(e.expected_qty),
+       e.unit_cost == null ? null : parseFloat(e.unit_cost),
+       e.supplier || null, e.staff_name || null, e.reason || null, e.note || null]);
+    return after;
+  }
+
+  /* Bulk: ONE transaction and ONE save for the whole batch, whether it is a
+     one-line adjustment or a 300-line invoice. A `for` loop around a
+     single-row helper that saves is the fault 2.1.25 was spent removing. */
+  function postStock(entries) {
+    const list = Array.isArray(entries) ? entries : [entries];
+    if (!list.length) return 0;
+    const out = _inTransaction(() => list.map(e => _writeStock(e)));
+    _persist();
+    return out.length;
+  }
+
+  /* A shelf count is three facts — what was counted, what the book said, and
+     the correction that settles the difference — written as two rows in one
+     transaction so the variance survives being applied. */
+  function _writeStockCount(e) {
+    const expected = _stockOnHand(e.source, e.product_id);
+    const counted = parseFloat(e.counted_qty);
+    if (!Number.isFinite(counted)) throw new Error('Enter the counted quantity.');
+    _writeStock({ ...e, entry_type: 'count', qty: 0, counted_qty: counted, expected_qty: expected });
+    if (counted !== expected) {
+      _writeStock({ ...e, entry_type: 'count_adjust', qty: counted - expected,
+        counted_qty: null, expected_qty: null,
+        reason: e.reason || `Shelf count: ${expected} counted as ${counted}` });
     }
+    return { expected, counted };
+  }
+
+  function postStockCount(e) {
+    const out = _inTransaction(() => _writeStockCount(e));
+    _persist();
+    return out;
+  }
+
+  function getStockHistory(source, id, opts = {}) {
+    const limit = Math.min(Math.max(parseInt(opts.limit) || 200, 1), 2000);
+    return all(`SELECT * FROM stock_ledger WHERE source=? AND product_id=?
+                ORDER BY entry_id DESC LIMIT ?`,
+      [source === 'custom' ? 'custom' : 'catalog', id, limit]);
+  }
+
+  /* Last received and units sold, read straight off the ledger. Before it
+     there was no honest answer to either: transaction_items carries no
+     product link, so "sold in the last 30 days" could only be matched on the
+     description text. */
+  function getStockSummary(source, id, days = 30) {
+    const src = source === 'custom' ? 'custom' : 'catalog';
+    const d = new Date(Date.now() - (parseInt(days) || 30) * 86400000);
+    const p = n => String(n).padStart(2, '0');
+    const since = `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+    const one = (sql, args) => get(sql, args) || {};
+    return {
+      onHand: _stockOnHand(src, id),
+      lastReceived: one(`SELECT entry_date, qty FROM stock_ledger
+        WHERE source=? AND product_id=? AND entry_type='receipt'
+        ORDER BY entry_id DESC LIMIT 1`, [src, id]).entry_date || null,
+      soldUnits: Math.abs(one(`SELECT COALESCE(SUM(qty),0) AS q FROM stock_ledger
+        WHERE source=? AND product_id=? AND entry_type='sale'
+          AND date(entry_date) >= date(?)`, [src, id, since]).q || 0),
+      lastCounted: one(`SELECT entry_date FROM stock_ledger
+        WHERE source=? AND product_id=? AND entry_type='count'
+        ORDER BY entry_id DESC LIMIT 1`, [src, id]).entry_date || null,
+      days: parseInt(days) || 30,
+    };
+  }
+
+  /* Every movement in a date range, for the Reports tab. */
+  function getStockMovements(fromDate, toDate, opts = {}) {
+    const where = ['date(l.entry_date) BETWEEN date(?) AND date(?)'];
+    const args = [fromDate, toDate];
+    if (opts.type && STOCK_TYPES.includes(opts.type)) { where.push('l.entry_type=?'); args.push(opts.type); }
+    return all(`SELECT l.*,
+        COALESCE(p.description, c.description) AS description,
+        COALESCE(p.mckesson_item_no, c.sku)    AS item_no
+      FROM stock_ledger l
+      LEFT JOIN products p
+        ON l.source='catalog' AND p.product_id = l.product_id
+      LEFT JOIN custom_products c
+        ON l.source='custom'  AND c.custom_product_id = l.product_id
+      WHERE ${where.join(' AND ')}
+      ORDER BY l.entry_id DESC LIMIT 5000`, args);
   }
 
   function getHandheldProduct(barcode) {
@@ -1748,7 +1994,11 @@ const DB = (() => {
       for (const line of order.lines) {
         addLine(line.name, line.qty, line.unit_cents, line.gst, line.upc,
           line.pos_id != null && line.pos_source === 'catalog' ? 'OTC' : 'CUSTOM');
-        if (line.pos_id != null) adjustStock(line.pos_source, line.pos_id, -line.qty);
+        if (line.pos_id != null) {
+          _writeStock({ source: line.pos_source, product_id: line.pos_id, entry_type: 'sale',
+            qty: line.qty, ref_type: 'txn', ref: transaction_id,
+            staff_name: 'Website', note: `Website order #${order.order_no}` });
+        }
       }
       if (order.shipping_cents) addLine('Shipping', 1, order.shipping_cents, true);
       if (order.discount_cents) addLine('Website discount', 1, -order.discount_cents, false);
@@ -1903,7 +2153,9 @@ const DB = (() => {
     _db.run('BEGIN');
     try {
       for (const { product, line } of items.values()) {
-        adjustStock(product.source, product.id, line.quantity);
+        _writeStock({ source: product.source, product_id: product.id, entry_type: 'receipt',
+          qty: line.quantity, ref_type: 'handheld', ref: body.requestId,
+          staff_name: staff.name, reason: 'Received on the handheld' });
         logEvent(staff.name, 'HANDHELD_RECEIVE',
           `${product.description} (${line.barcode}): +${line.quantity} · receipt ${body.requestId}`);
       }
@@ -1924,11 +2176,11 @@ const DB = (() => {
     if (!product || product.id !== body.id || product.source !== body.source ||
         product.quantity !== body.expected) return 'conflict';
 
-    const table = product.source === 'custom' ? 'custom_products' : 'products';
-    const idColumn = product.source === 'custom' ? 'custom_product_id' : 'product_id';
     _db.run('BEGIN');
     try {
-      run(`UPDATE ${table} SET qty_on_hand=? WHERE ${idColumn}=?`, [body.quantity, product.id]);
+      _writeStockCount({ source: product.source, product_id: product.id,
+        counted_qty: body.quantity, ref_type: 'handheld', ref: body.requestId,
+        staff_name: staff.name, reason: 'Shelf count on the handheld' });
       run('INSERT INTO handheld_counts VALUES (?,?,?)', [body.requestId, request, staff.staff_id]);
       logEvent(staff.name, 'HANDHELD_COUNT',
         `${product.description} (${body.barcode}): ${product.quantity ?? 'untracked'} → ${body.quantity}`);
@@ -2231,7 +2483,10 @@ const DB = (() => {
     effectivePrice, saleIsActive,
     queryCatalogProducts, queryCustomProducts, getProductFacets, splitTags, normTags: _normTags,
     getCategoryCounts, renameCategory,
-    exportDb, updateCatalogProduct, adjustStock, getHandheldProduct, recordHandheldCount, getLowStockProducts, searchProducts,
+    exportDb, updateCatalogProduct, getHandheldProduct, recordHandheldCount, getLowStockProducts, searchProducts,
+    // Stock ledger (2.1.55)
+    postStock, postStockCount, getStockHistory, getStockSummary, getStockMovements,
+    stockLabel, STOCK_IN, STOCK_OUT, STOCK_SET, STOCK_TYPES, STOCK_ADJUST_TYPES, STOCK_LABELS,
     setGoogleProduct, getGoogleSelectedProducts, canSyncShopProduct, setShopProduct, getShopProducts, productPhotoHash, productPhotoKeys, productPhotoHashes, rememberShopListings, recordWebOrder,
     getHandheldProductPage, getProductPhoto, saveHandheldProductPage, recordHandheldReceipt,
     queueHandheldShelfTags, getHandheldShelfTags, clearHandheldShelfTags,

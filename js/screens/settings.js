@@ -3604,6 +3604,38 @@ class SettingsScreen {
                 placeholder="Supplier info, storage instructions…">${esc(p?.notes || '')}</textarea>
             </div>
 
+            <!-- Stock movements (2.1.55). The Qty on Hand box above is still the
+                 figure; this is where it came from. An adjustment posts as soon
+                 as it is confirmed — a movement is its own record, not part of
+                 this form — so it does not wait for Save. -->
+            ${p ? `
+            <details class="form-group" id="mp-stock" style="background:var(--surface2);
+                     border-radius:var(--radius);padding:12px 14px;">
+              <summary style="cursor:pointer;font-weight:700;">Stock movements</summary>
+              <div style="display:grid;grid-template-columns:1.1fr .7fr 1.4fr auto;gap:8px;
+                          align-items:end;margin:12px 0 10px;">
+                <div class="form-group" style="margin:0;">
+                  <label>Adjustment</label>
+                  <select id="mp-adj-type">
+                    ${DB.STOCK_ADJUST_TYPES.map(t =>
+                      `<option value="${t}">${esc(DB.stockLabel(t))}</option>`).join('')}
+                  </select>
+                </div>
+                <div class="form-group" style="margin:0;">
+                  <label>Units</label>
+                  <input type="number" id="mp-adj-qty" step="1" min="1" placeholder="e.g. 2" />
+                </div>
+                <div class="form-group" style="margin:0;">
+                  <label>Reason</label>
+                  <input type="text" id="mp-adj-reason" maxlength="200"
+                         placeholder="Crushed in transit" />
+                </div>
+                <button type="button" class="btn btn-outline btn-sm" id="mp-adj-post">Post</button>
+              </div>
+              <div id="mp-adj-msg" style="font-size:12px;margin-bottom:8px;"></div>
+              <div id="mp-stock-list" style="max-height:260px;overflow:auto;"></div>
+            </details>` : ''}
+
             <!-- Schedule / Controlled flag. This is a LEGAL control (it drives the
                  counselling popup and the BTC log) — not a merchandising category.
                  Category / Brand / Tags above are for that. -->
@@ -3812,6 +3844,61 @@ class SettingsScreen {
         };
       }
 
+      /* Stock movements. Out-types are entered as a plain count of units and
+         the LEDGER applies the sign from the type (gotcha 19b) — a form that
+         asks for "-2" is a form somebody eventually types "2" into. */
+      const stockList = modal.querySelector('#mp-stock-list');
+      if (stockList) {
+        const qtyEl = modal.querySelector('#mp-qty');
+        const msgEl = modal.querySelector('#mp-adj-msg');
+        const renderStock = () => {
+          const rows = DB.getStockHistory(photoSource, photoId, { limit: 100 });
+          if (!rows.length) {
+            stockList.innerHTML = `<div style="color:var(--text-muted);font-size:12px;">
+              No movements recorded yet.</div>`;
+            return;
+          }
+          stockList.innerHTML = `<table class="table" style="font-size:12px;">
+            <thead><tr><th>When</th><th>Movement</th><th style="text-align:right;">Change</th>
+              <th style="text-align:right;">On hand</th><th>Reason</th><th>By</th></tr></thead>
+            <tbody>${rows.map(r => `<tr>
+              <td style="white-space:nowrap;">${esc(String(r.entry_date).replace('T', ' ').slice(0, 16))}</td>
+              <td>${esc(DB.stockLabel(r.entry_type))}${r.ref ? ` <span style="color:var(--text-muted);">${esc(String(r.ref))}</span>` : ''}</td>
+              <td style="text-align:right;color:${r.qty > 0 ? 'var(--success)' : r.qty < 0 ? 'var(--danger)' : 'var(--text-muted)'};">
+                ${r.entry_type === 'count' ? `counted ${r.counted_qty} vs ${r.expected_qty}`
+                  : `${r.qty > 0 ? '+' : ''}${r.qty}`}</td>
+              <td style="text-align:right;">${r.balance_after ?? ''}</td>
+              <td>${esc(r.reason || r.note || '')}</td>
+              <td>${esc(r.staff_name || '')}</td>
+            </tr>`).join('')}</tbody></table>`;
+        };
+        renderStock();
+        modal.querySelector('#mp-adj-post').addEventListener('click', () => {
+          const type   = modal.querySelector('#mp-adj-type').value;
+          const units  = parseFloat(modal.querySelector('#mp-adj-qty').value);
+          const reason = modal.querySelector('#mp-adj-reason').value.trim();
+          msgEl.style.color = 'var(--danger)';
+          if (!Number.isFinite(units) || units === 0) { msgEl.textContent = 'Enter the number of units.'; return; }
+          if (type === 'edit' && !reason) { msgEl.textContent = 'A manual correction needs a reason.'; return; }
+          try {
+            DB.postStock({ source: photoSource, product_id: photoId, entry_type: type,
+              qty: units, reason: reason || null, staff_name: Auth.current()?.name || null });
+          } catch (e) { msgEl.textContent = e.message; return; }
+          DB.logEvent(Auth.current()?.name, 'STOCK_ADJUST',
+            `${photoSource} ${photoId}: ${DB.stockLabel(type)} ${units}${reason ? ' — ' + reason : ''}`);
+          /* Keep the figure on the form in step with the ledger, or Save would
+             post the pre-adjustment number back as a second correction. */
+          const now = DB.getStockSummary(photoSource, photoId);
+          if (qtyEl) qtyEl.value = now.onHand;
+          if (p) p.qty_on_hand = now.onHand;
+          modal.querySelector('#mp-adj-qty').value = '';
+          modal.querySelector('#mp-adj-reason').value = '';
+          msgEl.style.color = 'var(--success)';
+          msgEl.textContent = `Posted. On hand is now ${now.onHand}.`;
+          renderStock();
+        });
+      }
+
       modal.querySelector('#mp-save').addEventListener('click', () => {
         const errEl    = modal.querySelector('#mp-err');
         if (draftPhoto && (!Auth.isAdmin() || DB.getProductPhoto(photoSource, photoId) !== photo)) {
@@ -3862,7 +3949,7 @@ class SettingsScreen {
             price_override: price, unit_cost: unitCost,
             sale_price: salePrice, sale_start: saleStart, sale_end: saleEnd,
             gst_applicable: gst, pst_applicable: pst,
-            qty_on_hand: qty, qty_threshold: threshold, location, notes,
+            qty_threshold: threshold, location, notes,
             schedule_flag: scheduleSave,
             category, brand, tags,
           });
@@ -3875,7 +3962,7 @@ class SettingsScreen {
               description: desc, upc, price: price ?? 0, unit_cost: unitCost,
               sale_price: salePrice, sale_start: saleStart, sale_end: saleEnd,
               gst_applicable: gst, pst_applicable: pst,
-              qty_on_hand: qty, qty_threshold: threshold, location, notes,
+              qty_threshold: threshold, location, notes,
               schedule_flag: scheduleSave,
               sku, category, brand, tags,
             });
@@ -3888,6 +3975,28 @@ class SettingsScreen {
               qty_on_hand: qty, qty_threshold: threshold, location, notes,
               schedule_flag: scheduleSave,
               sku, category, brand, tags });
+          }
+        }
+        /* Stock is a ledger MOVEMENT, not a field (2.1.55). The update calls
+           above no longer write qty_on_hand, so a new figure typed here posts
+           a signed correction instead — the history then says who changed the
+           number and by how much, which is the whole point of the ledger.
+           A new product's figure becomes its opening balance inside
+           DB.saveCustomProduct. */
+        if (p && qty !== null && qty !== undefined && qty !== '') {
+          const before = p.qty_on_hand ?? 0;
+          const after  = Number(qty);
+          if (Number.isFinite(after) && after !== before) {
+            try {
+              DB.postStock({ source: photoSource, product_id: savedProductId,
+                entry_type: 'edit', qty: after - before,
+                reason: 'Changed on the product card',
+                staff_name: Auth.current()?.name || null });
+            } catch (e) {
+              errEl.style.display = 'block';
+              errEl.textContent = 'Stock was not changed: ' + e.message;
+              return;
+            }
           }
         }
         DB.setShopProduct(photoSource, savedProductId, syncToShop);

@@ -399,6 +399,43 @@ fill in the server details, then enter your address and password and click **Sen
 - **Quick Action Buttons** — custom buttons on the POS screen
 - **Barcode Scanning** — how Rx barcodes are parsed (ProPharm, Positec, WinRx, Generic)
 
+#### Stock movements *(since 2.1.55)*
+
+Every change to a front-shop product's on-hand figure is now recorded, so **Qty on
+Hand** always has a movement behind it. Open a product on the Products page and
+expand **Stock movements** to see when, what, how much, the figure afterwards, the
+reason and who did it.
+
+Movements post themselves from the screen that causes them — a sale at the till, a
+received McKesson invoice, a handheld receipt or shelf count, a website order. What
+you post by hand on the product card is the rest:
+
+| Adjustment | Use it for |
+|---|---|
+| **Damaged** | Broken, crushed or otherwise unsellable |
+| **Expired** | Taken off the shelf past its date |
+| **Loss or theft** | Shrinkage |
+| **Returned to supplier** | Sent back to the wholesaler |
+| **Found on shelf** | Stock that was there but not on the books |
+| **Customer return** | A returned item put back on sale |
+| **Manual correction** | Anything else — a reason is required |
+
+Enter the number of units as a **positive** figure; the adjustment type decides
+whether stock goes up or down. An adjustment is posted the moment you press
+**Post** — it does not wait for Save, because a movement is its own record.
+
+Typing a new figure straight into **Qty on Hand** still works and is recorded as a
+manual correction for the difference. A shelf count records what was counted and
+what the book said, then applies the difference as a separate line, so the variance
+is still readable afterwards.
+
+Stock on the shelf when you upgrade to 2.1.55 is written in as an **opening
+balance**, so the history explains the figure from the first day rather than from
+the first adjustment.
+
+> Narcotic and controlled stock is **not** kept here — it has its own count book
+> with stricter rules (see section 8).
+
 ---
 
 ## 5. Daily Use
@@ -1137,4 +1174,4 @@ Copy it from the old account to the new one.
 
 ---
 
-*Pharmacy POS — User & Setup Guide · v2.1.54*
+*Pharmacy POS — User & Setup Guide · v2.1.55*

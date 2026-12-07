@@ -48,7 +48,7 @@ is a Mac (this repo). **Claude cannot run the app** — the user tests on Window
 - **Must stay in sync with** `electron-app/package.json` `"version"` (that names the installer `.exe`).
 - Shown in-app on the **login screen** and **Settings top-right**.
 - Scheme: `MAJOR.MINOR.PATCH`. Most builds = PATCH bump.
-- **Current version: 2.1.54**
+- **Current version: 2.1.55**
 - When making a build, bump both files and note it in the Work Log below.
 
 ---
@@ -411,6 +411,36 @@ pharmacy-pos/
     because the sync being waited on may have been started by the five-minute timer or by the
     POS's own Sync now button.
 
+23. **Front-shop stock is a LEDGER, and `_writeStock` in `db.js` is the ONLY thing that may
+    write `qty_on_hand`.** Until 2.1.55 stock was a bare number: `adjustStock(source,id,delta)`
+    ran `SET qty_on_hand = qty_on_hand + ?` from the till, from McKesson receiving, from the
+    handheld and from website orders, and the product card set it absolutely — five writers,
+    no history, so "why does this say 3?" had no answer and damage, expiry, supplier returns,
+    cycle counts, *last received* and *units sold* had nowhere to live. `stock_ledger` is now
+    the record of movement and **`qty_on_hand` is a projection of it**, written only by
+    `_writeStock`, so the two cannot drift (the gotcha 12 rule). A test fails if a second
+    `qty_on_hand=?` appears anywhere in `db.js`, or if `DB.adjustStock` comes back.
+    **(a) The sign comes from the entry TYPE, never the caller** (`STOCK_IN` / `STOCK_OUT`),
+    the same rule as the narcotic book (19b). `STOCK_SET` — `opening`, `count_adjust`, `edit` —
+    is the deliberate exception: a correction is signed by whoever makes it. A form must ask
+    for a positive count of units, never a negative number.
+    **(b) `_writeStock` takes no transaction and no save**, so a caller already inside one (a
+    sale, a handheld receipt) calls it directly; everyone else uses `postStock(entries)`, which
+    is ONE transaction and ONE save for the whole batch. A `for` loop around a saving helper is
+    the fault 2.1.25 was spent removing (gotcha 21) — an invoice and a cart are exactly that
+    shape, and both post once.
+    **(c) A front-shop count DOES move the number, unlike the narcotic book.** The shelf count
+    has always set it and this is stock control, not a regulatory perpetual inventory. It
+    writes a zero-qty `count` row carrying counted vs the expected **snapshotted at that
+    moment**, plus a signed `count_adjust` for the difference — so the variance stays
+    reproducible after it is applied, which is the half of gotcha 19 that still matters here.
+    **(d) The sale path wraps its post.** A stock row must never turn a completed sale into an
+    error on the screen (2.1.26), so a failure is logged as `STOCK_POST_FAILED` rather than
+    thrown — and rather than swallowed, which is this project's other recurring fault.
+    **(e) An install upgrading gets one `opening` row per tracked product**, written once when
+    the table is created. Without it the first adjustment reads as though the stock appeared
+    from nowhere. Tests: `node tests/stock-ledger.test.js`.
+
 ---
 
 ## What's Been Built (feature state)
@@ -457,6 +487,67 @@ pharmacy-pos/
 ---
 
 ## Work Log (newest first — append new entries here)
+
+### 2026-12-06 — Front-shop stock becomes a ledger (POS 2.1.55)
+**Asked, after a gap analysis of fifteen inventory features the owner mocked up for the
+handheld: "Yes, start it."** This is phase 1 of that list — the foundation six of those
+features sit on. No `main.js`/`preload.js` change, but **rebuild** so `resources/app/` keeps up.
+
+- **WHY THIS FIRST.** Stock adjustment, damaged inventory, expiry, supplier returns, cycle
+  counting and inventory history are not six features, they are one: a record of movement.
+  Built separately they would have become six ways to change `qty_on_hand`, which is how the
+  old app came to show two different AR balances (gotcha 12). The handheld mockup's *Last
+  received*, *Sold in last 30 days* and *Stock discrepancies* could not be rendered from the
+  old schema **at all** — `transaction_items` carries no product link, so per-product sales
+  could only be matched on description text.
+- **`stock_ledger`, built like `narcotic_ledger`** — signed qty, local timestamps, the movement
+  types front-shop stock actually has, `ref_type`/`ref` pointing back at the sale, invoice or
+  handheld batch that caused it, and `balance_after` stored on the row so history reads back
+  without re-summing the table per line. Gotcha 23 holds the rules.
+- **Five writers became one.** `adjustStock` is **deleted**, not deprecated — a second way in is
+  the whole problem. The till, McKesson invoice receiving, manual Receive Stock, handheld
+  receipts, handheld counts, website orders and the product card all post movements now.
+  `updateCatalogProduct` / `updateCustomProduct` no longer carry `qty_on_hand` at all, and
+  `saveCustomProduct` turns a figure typed on the Add form into an **opening balance** rather
+  than writing it. A test fails if a second `qty_on_hand=?` ever appears in `db.js`.
+- **Two call sites became bulk** (gotcha 21). A cart and a received invoice are each a burst of
+  writes; both now collect and post **once** — one transaction, one save — where before they
+  were a loop around a per-row write.
+- **The sale's post is wrapped, and the failure is LOGGED.** A sale is a money path: a stock row
+  must not turn a completed sale into an error on screen (2.1.26). It writes
+  `STOCK_POST_FAILED` to the audit log instead of failing the sale or going quiet.
+- **Counts keep their variance.** The handheld shelf count behaves exactly as before — it still
+  sets the number — but now writes the count (counted vs expected, snapshotted) and the
+  correction that settles it as two rows, so the discrepancy is still readable afterwards.
+- **On the product card: Stock movements.** The history, and seven adjustments — damaged,
+  expired, loss or theft, returned to supplier, found, customer return, manual correction.
+  Units are entered as a positive count and the type carries the sign; a manual correction
+  demands a reason. An adjustment posts on **Post**, not on Save, and the Qty on Hand box is
+  re-read from the ledger straight after so Save cannot post the stale figure back as a second
+  correction. README §4j documents it in the same release.
+- **Tests — new `tests/stock-ledger.test.js`, 16 tests**, the real `db.js` on a real SQLite
+  database: the sign surviving a caller that passes it backwards, corrections keeping theirs,
+  `balance_after` agreeing with what the rest of the POS reads, an unknown type or product
+  refused with nothing written, a bad line rolling back its whole batch, the count's two rows
+  and the variance surviving later movements, a typed figure becoming an opening balance then a
+  correction then nothing when unchanged, the update functions unable to set stock, the summary
+  answering *last received* and *sold recently*, the **real backfill block lifted out of
+  `db.js` by text** and run against a database that already has stock, and the one-writer rule
+  across four files. All 18 suites green.
+- **Three of my own expectations were wrong, not the code.** Two `deepEqual`s compared arrays
+  built with db.js's own `Array.prototype` from the other `vm` realm (the 2.1.46 trap, and the
+  second time it has cost a run), and my slice of the backfill block stopped one brace short —
+  the `indexOf` trap again, caught because the test asserts its slice compiles. Eleventh time.
+  `tests/product-browse.test.js` needed the real stock writer and a `stock_ledger` table rather
+  than a stub, since `saveCustomProduct` now records an opening balance.
+- **Not run on Windows.** **First things on the till:** open any front-shop product on the
+  Products page — **Stock movements** should show one *Opening balance* row matching its Qty on
+  Hand. Then ring one OTC sale and reopen it: a *Sold* line with the transaction number. Then
+  post a Damaged adjustment and check the figure and the audit log.
+- **Still to come on this list** (unchanged by this release): purchase orders as an editable
+  entity, expiry and lot records, multiple barcodes per product, pack-size conversion, product
+  activation, and the handheld screens themselves — which are phase 2 and read off this ledger.
+- `?v=`: `version.js`(84), `db.js`(55), `pos.js`(98), `settings.js`(107), `reports.js`(32).
 
 ### 2026-12-06 — The product count printed the array (POS 2.1.54)
 **Reported with a screenshot of the result line reading
