@@ -137,6 +137,74 @@ const GoogleFeed = (() => {
     return 'in_stock';
   }
 
+  /* The LOCAL PRODUCT spec (answer/14779112) does not define availability at
+     all, so a product row is read against the ordinary product data rules,
+     whose supported values are in_stock / out_of_stock / preorder /
+     backorder. limited_availability belongs to the LOCAL INVENTORY spec
+     (answer/14819809) and ONLY there - sending it in the product file is
+     what Merchant Center reports as "Deprecated value [availability]".
+     The thresholds still live in availabilityFor; this only folds the one
+     value the product file may not carry, so the two files can never
+     disagree about what is on the shelf. */
+  function productAvailability(qty) {
+    const a = availabilityFor(qty);
+    return a === 'limited_availability' ? 'in_stock' : a;
+  }
+
+  /* Google's local product spec, verbatim: "do not use BLOCK CAPITALS", and
+     the title is "Text (string), fewer than 70 characters". The McKesson
+     catalogue is written in capitals throughout, so every title this POS
+     published was shouting and was up to 150 characters long - Merchant
+     Center reports it as "Excessive capitalization [title]".
+     Only a title that really IS block capitals is rewritten. A name somebody
+     typed in mixed case is left exactly as typed, because a rewrite there
+     could only make it worse. */
+  const TITLE_KEEP_UPPER = new Set([
+    'SPF', 'UV', 'IU', 'USP', 'NPN', 'DIN', 'HD', 'AM', 'PM', 'XL', 'XXL', 'XS',
+  ]);
+  /* Units that follow a number and belong in lower case. An allow-list, not
+     "lowercase whatever follows a digit": that rule turned the brand 3M into
+     3m. A suffix this does not recognise is left exactly as it was. */
+  const TITLE_UNITS = new Set([
+    'MG', 'G', 'KG', 'MCG', 'UG', 'ML', 'L', 'CL', 'DL', 'MM', 'CM',
+    'OZ', 'LB', 'CT', 'PK', 'EA', 'X', 'S', "'S", 'MM',
+  ]);
+  const TITLE_MAX = 69;                      // "fewer than 70 characters"
+
+  function isShouting(s) {
+    const letters = s.replace(/[^A-Za-z]/g, '').length;
+    if (letters < 4) return false;           // "3M" is not shouting
+    return s.replace(/[^A-Z]/g, '').length / letters >= 0.7;
+  }
+
+  /* A token starting with a digit is a measure - 500MG, 100'S, 12X - and a
+     measure reads correctly in lower case, except for the units that are
+     genuinely capitalised (1000IU). A token that merely CONTAINS a digit may
+     be part of the name (D3, B12), so it is capitalised like any word. */
+  function titlePart(part) {
+    if (!part) return part;
+    if (TITLE_KEEP_UPPER.has(part)) return part;
+    const m = part.match(/^([0-9][0-9.,]*)(.*)$/);
+    if (m) return m[1] + (TITLE_UNITS.has(m[2].toUpperCase()) ? m[2].toLowerCase() : m[2]);
+    return part.charAt(0).toUpperCase() + part.slice(1).toLowerCase();
+  }
+
+  function cleanTitle(raw) {
+    let s = String(raw || '').replace(/\s+/g, ' ').trim();
+    if (!s) return '';
+    if (isShouting(s)) {
+      s = s.split(' ')
+           .map(w => w.split(/([-/])/).map(titlePart).join(''))
+           .join(' ');
+    }
+    if (s.length > TITLE_MAX) {
+      const cut = s.slice(0, TITLE_MAX);
+      const sp  = cut.lastIndexOf(' ');
+      s = (sp > 20 ? cut.slice(0, sp) : cut).trim();   // never cut mid-word
+    }
+    return s;
+  }
+
   /* A stable id, unique across the two product tables. Prefixed because a
      custom product's SKU is hand-typed and could collide with a McKesson
      item number. Whatever is chosen here must never change for a product:
@@ -323,7 +391,7 @@ const GoogleFeed = (() => {
     const gtin = gtinFor(p);
     if (!gtin) return { skip: 'no barcode (GTIN/UPC)' };
 
-    const title = String(p.description || '').trim();
+    const title = cleanTitle(p.description);
     if (!title) return { skip: 'no product name' };
 
     const key = productKey(p) || { source: '', pid: '' };
@@ -344,12 +412,12 @@ const GoogleFeed = (() => {
     const price = priceFor(p, ctx.currency);
     if (!price) return { skip: 'no retail price' };
 
-    const avail = availabilityFor(p.qty_on_hand);
+    const avail = productAvailability(p.qty_on_hand);
     if (!avail) return { skip: 'stock not tracked' };
 
     const row = {
       id,
-      title:       title.slice(0, 150),
+      title,
       description: String(p.notes || '').trim() || title,
       image_link:  image,
       availability: avail,
@@ -544,7 +612,8 @@ const GoogleFeed = (() => {
   return {
     INVENTORY_COLUMNS, LOCAL_INVENTORY_COLUMNS, STORE_COLUMNS, PRODUCT_COLUMNS, inventoryColumns,
     INVENTORY_FILE, STORE_FILE, PRODUCT_FILE,
-    localTimestamp, availabilityFor, productId, productKey, gtinFor, excludedReason,
+    localTimestamp, availabilityFor, productAvailability, cleanTitle, isShouting,
+    productId, productKey, gtinFor, excludedReason,
     fillTemplate, priceFor, feedRow, productRow, buildInventory, buildProducts,
     buildStore, toDelimited, runNow, syncNow, syncStatus,
   };

@@ -879,7 +879,7 @@ The POS writes two files to the configured feed folder.
 
 | File | What it is | Which Merchant Center source reads it |
 |------|-----------|----------------------------------------|
-| `pos_inventory.txt` | How many of each are on the shelf. Columns depend on the route picked in 13d. | Supplemental sources → add local inventory, **or** Point of sale sources if a provider submits for you |
+| `pos_inventory.txt` | How many of each are on the shelf. Columns depend on the route picked in 13d. | A **Local product inventory** data source — *not* a supplemental source — **or** Point of sale sources if a provider submits for you |
 | `pos_products.txt` | The **product feed**: id, name, description, photo address, availability, price, brand, barcode, condition. Written only when a product photo address is set. | Product sources → Add product source (a **primary** source) |
 | `pos_store.txt` | One row: your store code and its postal address | Point of sale sources, store data |
 
@@ -898,6 +898,15 @@ address from `pos_products.txt` into a browser before registering anything** —
 does not load, Google rejects every row. A product with **no photo in the POS
 is left out and counted** — Google will not take a product without a picture.
 
+**The product name is tidied on the way out, and the catalogue is not changed.** Google's rules
+for a local product say *"do not use BLOCK CAPITALS"* and that a name must be **under 70
+characters**; the McKesson catalogue is written in capitals throughout, so a name that really is
+block capitals is rewritten into ordinary case for the feed (`OPTION+ BLOOD PRESSURE MONITOR` →
+`Option+ Blood Pressure Monitor`) and a long one is shortened at a word. Measures come down with it
+(`500MG` → `500mg`) while units that are genuinely capitalised do not (`1000IU`, `SPF`), and a name
+somebody typed in mixed case is sent exactly as typed. What you see in **Settings → Products** is
+untouched — this only affects what Google is sent.
+
 Both files use the **same id** for a product, which is what lets Google join them. Uploads go
 products first, then inventory, for the same reason.
 
@@ -910,7 +919,13 @@ POS covers both.
    - `pos_products.txt` → **Data sources → Product sources → Add product source**, as a file
      with that name. **Register this one first** — a stock row for a product Google has not been
      told about has nothing to attach to, which is why the POS uploads products before stock.
-   - `pos_inventory.txt` → the source that matches your route (read section 13d first).
+   - `pos_inventory.txt` → the source that matches your route (read section 13d first). On the
+     ordinary route that is a **Local product inventory** data source. **It must not be a
+     supplemental source.** A supplemental source adds columns to a product feed and is never
+     read as stock, so the file uploads, processes without an error and shows a recent
+     timestamp while every product in the account still reports **Missing local inventory
+     data**. If yours is already registered that way, delete it and add it again under the
+     right type.
 
    Then take the username, password and SHA256 fingerprint from
    **Data sources → SFTP and Google Cloud Storage**. The POS connects to
@@ -953,7 +968,7 @@ writes, because the two routes use different file formats:
 
 | Route | What it involves | What the POS writes |
 |-------|------------------|---------------------|
-| **I submit my own stock** (the default) | **Data sources → Supplemental sources → add local inventory**. No provider needed. Tops up a product feed, so register `pos_products.txt` first. | `store_code, id, availability, price, quantity` — Google's local inventory specification, and **no `target_customer_id`**, the column being refused. No store file. |
+| **I submit my own stock** (the default) | **Data sources → add a Local product inventory source**, *not* a supplemental source. No provider needed. Register `pos_products.txt` first — a stock row needs a product to attach to. | `store_code, id, availability, price, quantity` — Google's local inventory specification, and **no `target_customer_id`**, the column being refused. No store file. |
 | **A data provider submits for me** | Point of sale sources. Only if Google has authorised an account for your Merchant Center ID. | The eight-column POS inventory format, plus `pos_store.txt`. |
 
 Register the stock file under **one** source, not both: the file name is what links a file to a
@@ -1207,4 +1222,4 @@ Copy it from the old account to the new one.
 
 ---
 
-*Pharmacy POS — User & Setup Guide · v2.1.63*
+*Pharmacy POS — User & Setup Guide · v2.1.65*

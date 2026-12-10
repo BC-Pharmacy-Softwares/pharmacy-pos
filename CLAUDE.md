@@ -48,7 +48,7 @@ is a Mac (this repo). **Claude cannot run the app** — the user tests on Window
 - **Must stay in sync with** `electron-app/package.json` `"version"` (that names the installer `.exe`).
 - Shown in-app on the **login screen** and **Settings top-right**.
 - Scheme: `MAJOR.MINOR.PATCH`. Most builds = PATCH bump.
-- **Current version: 2.1.63**
+- **Current version: 2.1.65**
 - When making a build, bump both files and note it in the Work Log below.
 
 ---
@@ -299,10 +299,20 @@ pharmacy-pos/
     fixes this**: there is no authorisation behind the upload. Do not "fix" this by changing the
     number, and do not reopen the question without new evidence.
     **The merchant's OWN route, which IS open:** a **primary product source** (Data sources →
-    Product sources) plus **Supplemental sources → add local inventory**. The local inventory
-    source carries **no `target_customer_id`** — `store_code`, `id`, `quantity`, `price`,
+    Product sources) plus a **Local product inventory data source** — **NOT a supplemental
+    source**, which is what this file and the POS said from 2.1.48 to 2.1.64 and what 2.1.65
+    corrected. Google's *How to fix: Missing inventory data* (answer/14980864) says to use the
+    Local product inventory type; a supplemental source adds columns to a product feed and is
+    never read as stock, so the file uploads, processes with **no error at all** and shows a
+    recent timestamp while every product reports **"Missing local inventory data"**. The local
+    inventory source carries **no `target_customer_id`** — `store_code`, `id`, `quantity`, `price`,
     `availability` — and *"Use the same ID values in both your product data and local inventory
     data"*, which is why `productId()` is asked by both builders and neither invents one.
+    **The local INVENTORY spec's required three are `id`, `store_code` and `availability`**
+    (answer/14819809); `price` and `quantity` are optional, and `store_code` "must match the
+    store codes that you submitted in your Business Profiles" and is **case-sensitive**. The
+    attribute is **`id`** — Merchant Center's own banner calls it `[item_id]`, which is loose
+    wording and must not be used to "fix" a correct header.
     The **local product data spec** (answer/14779112, not the online one) is shorter than people
     expect: **id, title, description and image_link required**; `gtin` required for a new product
     that has one; `brand` required for a new product; `price` recommended here and required in the
@@ -348,6 +358,25 @@ pharmacy-pos/
     **(c) An unknown is left out and counted, never sent as a fact.** No GTIN, no price, or an
     untracked `qty_on_hand` means the row is skipped with a reason on screen. Google requires
     availability to match the shelf, and a wrong "in stock" sends a customer across town.
+    **(d) THE TWO FILES ARE TWO SPECIFICATIONS, AND `availability` IS WHERE THEY DIFFER.**
+    The **local inventory** spec (answer/14819809) defines it and requires it, with four values:
+    `in_stock` · `limited_availability` (1–2 on hand) · `on_display_to_order` ·
+    `out_of_stock`. The **local product** spec (answer/14779112) **does not define
+    `availability` at all**, so a product row is read against the ordinary product data rules,
+    whose values are `in_stock` / `out_of_stock` / `preorder` / `backorder`. One function
+    wrote both files, so a product with 1–2 on hand went to Google as `limited_availability`
+    in the product feed and was reported as **"Deprecated value [availability]"** (2.1.64).
+    `productAvailability()` folds that one value; the thresholds still live only in
+    `availabilityFor()`, so the two files can never disagree about the shelf. This is the same
+    shape as 2.1.50 — **check WHICH spec a column belongs to before sharing a builder.**
+    **(e) A TITLE MUST NOT SHOUT, and is under 70 characters.** The local product spec says
+    verbatim *"do not use BLOCK CAPITALS"* and *"Text (string), fewer than 70 characters"* — and
+    the McKesson catalogue is written in capitals throughout, so every title published was
+    shouting and allowed up to 150 characters. `cleanTitle()` rewrites a name that really IS
+    block capitals and leaves a mixed-case one exactly as typed; the **catalogue row is never
+    changed**, only what Google is sent. Measures come down (`500MG`→`500mg`) through a unit
+    allow-list, never "lowercase whatever follows a digit" — that rule turned the brand `3M`
+    into `3m`.
     The timestamp is **local with a UTC offset, never `toISOString()`** — that is the 1.4.7 bug
     (every evening sign-off filed under the next day) waiting to happen again.
     **The POS writes the files; it does not upload them.** Delivery is SFTP or Google Cloud Storage
@@ -526,6 +555,144 @@ pharmacy-pos/
 ---
 
 ## Work Log (newest first — append new entries here)
+
+### 2026-12-09 — The stock file was being registered in the wrong place (POS 2.1.65)
+**Reported with a screenshot of Merchant Center's *Missing local inventory data — Limits
+visibility in Canada*, then Google's own fix article.** No `main.js`/`preload.js` change, but
+**rebuild** so `resources/app/` keeps up. *Ships with 2.1.64 under the one tag — see that entry.*
+
+- **THE FAULT IS MINE, and it is in what the POS TOLD the owner to do, not in the file.** Google's
+  *How to fix: Missing inventory data* (answer/14980864) says under *Data source file formats* to
+  use the **Local product inventory** data source type for local inventory data and **not a
+  supplemental source**. 2.1.48 introduced the merchant route and 2.1.50 implemented it, and both
+  said *"Data sources → Supplemental sources → add local inventory"* — twice on the settings page,
+  twice in README §13c, and **in gotcha 20 itself**, which is how it would have been re-derived.
+  A supplemental source adds columns to a product feed; it is never read as stock. **So the file
+  uploads, processes with no error and shows a recent timestamp, and every product in the account
+  still reports "Missing local inventory data"** — silent success, this project's recurring fault
+  (1.4.10, 1.4.13, 1.4.16, 1.4.18, 2.1.1, 2.1.27), landing on the one instruction the owner had no
+  way to check for himself.
+- **The file itself is right, and that was checked before anything was rewritten.** The local
+  inventory spec's required attributes are **`[id]`, `[store_code]`, `[availability]`**; the POS
+  writes those three plus `price` and `quantity`, both optional. **The attribute is `id`, not
+  `item_id`** — Merchant Center's banner writes `[item_id]`, which is loose wording, and "fixing"
+  a correct header to match it would have broken the feed. `LOCAL_INVENTORY_COLUMNS` did not move
+  and a test pins it.
+- **Both places now name the type AND say what the wrong one does**, because "use X, not Y" with
+  no symptom attached is not enough to recognise an account that already has Y: the page and the
+  guide say that a supplemental source processes without any error at all, and that one already
+  registered must be deleted and added again under the right type.
+- **TWO MORE CAUSES OF THE SAME BANNER, NOT FIXED HERE BECAUSE NEITHER IS OURS**, and the entry
+  says so rather than implying this release closes the issue.
+  **(1) The store code.** Google requires it to match the linked Business Profile exactly,
+  case-sensitive. 2.1.51 found this install holding `18023747254945183290` — the **Business
+  Profile ID** — with the profile's own Store code field **empty**. If that was never corrected,
+  no row attaches to any store and nothing else matters. **`SettingsHealth` still warns only when
+  the store code is BLANK**, not when it is a twenty-digit number that is plainly the wrong field.
+  That is a real gap and the next thing worth doing here.
+  **(2) The website crawl.** 2.1.52 recorded that pill4.me's product pages carry schema.org
+  markup, so Merchant Center can learn products from the crawl under the website's own skus
+  (`POS-C53965`). Those ids can never match a `MK-…` inventory row, so they show this issue for
+  ever; Google's page says a product id is case-sensitive and must match exactly, and suggests a
+  separate data source for online-only products. Which of the three it is can only be read off
+  **Products → Needs attention → download the .csv**, which is on the till.
+- **Tests — `tests/google-feed.test.js` 277** (was 261), one new section, and **all eight wording
+  assertions were run against the pre-fix tree and fail on it**, so they test the fault rather
+  than passing for free: the page names the Local product inventory type, never says Supplemental
+  sources, says the wrong type fails silently, says how to put an existing one right, keeps the
+  provider route's Point of sale wording untouched, and is findable in search by the wrong word as
+  well as the right one; the guide the same, and its numbered steps still register the product
+  source first. Plus a new check that `version.js`, `package.json` and the guide's footer all name
+  one version. **All 23 suites green.**
+- **One assertion of mine was wrong rather than the code, and it is the `indexOf` trap again.** I
+  compared `indexOf('Product sources')` against `indexOf('Local product inventory')` over the whole
+  guide to prove products are registered first — but §13c's table lists the stock file in its first
+  row, so the comparison was never about the steps at all. It now slices the numbered steps out and
+  **asserts the slice was found** before testing it (2.1.20, 2.1.21, 2.1.51). Sixteenth time.
+- **Not run on Windows, and nothing here can be proved from the Mac** — this release is what two
+  screens say. **First things on the till, in this order:** (1) Merchant Center → Data sources →
+  look at what type `pos_inventory.txt` is registered as; if it is a supplemental source, delete it
+  and add it again as **Local product inventory**. (2) Check the Store code against Business
+  Profile → Advanced settings — the **Store code** field, not the Business Profile ID — and allow
+  up to 24 hours for it to reach Merchant Center. (3) Products → Needs attention → download the
+  .csv and read which ids are listed; `MK-…`/`CP-…` are ours, `POS-…` are the website's.
+- `?v=`: `version.js`(94), `settings.js`(110). No renderer logic changed — wording and the guide.
+
+### 2026-12-08 — Two of Google's five product issues were ours (POS 2.1.64)
+*Never released on its own: 2.1.64 and 2.1.65 were written in one working tree and ship as the
+single commit tagged `v2.1.65`. The version files only ever read 2.1.64 in passing, so no
+PC reports it — the same situation as 2.1.48 → 2.1.49, and deliberately not the 1.4.20 one, where
+a version was documented and then never tagged at all.*
+**Reported with a screenshot of one product's *Needs attention (4)*: Missing product page ·
+Pending initial review ×2 · Unverified inventory · Deprecated value [availability] ·
+Excessive capitalization [title] — "other error has been fixed but new one".** The domain
+issue of the previous release really is gone. No `main.js`/`preload.js` change, but
+**rebuild** so `resources/app/` keeps up.
+
+- **Sorted into ours and Google's before anything was written**, because three of the five
+  cannot be fixed from this repository and a release that "fixes" them would be a lie.
+- **OURS (1) — "Deprecated value [availability]".** `availabilityFor()` was writing
+  `limited_availability` into **both** files, and that value exists only in the local
+  **inventory** specification. The local **product** specification does not define
+  `availability` at all, so Google reads a product row against the ordinary product data
+  rules, where the values are `in_stock` / `out_of_stock` / `preorder` / `backorder`.
+  Every front-shop product with **1 or 2 on hand** therefore went up carrying a value the
+  product feed may not carry. New `productAvailability()` folds just that one value to
+  `in_stock`; the inventory file is unchanged, because there the value is correct, required,
+  and means what Google's own thresholds say it means. **The thresholds did not move** — it
+  calls `availabilityFor()`, so the two files cannot start disagreeing about the shelf
+  (gotcha 12's rule, now gotcha 20(d)).
+- **OURS (2) — "Excessive capitalization [title]".** Google's local product spec says
+  verbatim *"do not use BLOCK CAPITALS"*, and the title is *"Text (string), fewer than 70
+  characters"*. The McKesson catalogue is written in capitals throughout and the POS published
+  `p.description` as-is with a **150**-character cap, so every title was shouting and some
+  were twice the allowed length. New `cleanTitle()`: `OPTION+ BLOOD PRESSURE MONITOR` →
+  `Option+ Blood Pressure Monitor`, shortened **at a word** when over 69.
+  - **Only a title that really IS block capitals is rewritten** (≥70% of its letters upper, at
+    least four letters). A name somebody typed by hand in mixed case is sent exactly as typed —
+    a rewrite there could only make it worse.
+  - **Measures come down through an allow-list, not a rule.** My first version lower-cased
+    anything following a digit, which gave `500mg` and `100's` correctly and then turned the
+    brand **`3M` into `3m`**. It now lower-cases only a recognised unit, so `1000IU` and
+    `SPF` keep their capitals and an unrecognised suffix is left exactly as it was.
+  - **The catalogue row is NOT touched.** This is what Google is sent; Settings → Products
+    still shows McKesson's own text, which is what the till and the shelf tags need.
+  - `description` falls back to the **cleaned** title rather than the shouted one.
+- **NOT OURS (3), and the entry says so rather than implying a fix.** *Pending initial review*
+  ×2 is Google's queue after a source is first registered — nothing to do but wait.
+  *Unverified inventory* is Google's **inventory verification** programme checking the shelf
+  against the feed, which gotcha 20 already records as a condition of local listings; it is not
+  a feed fault. *Missing product page* is the `link` column, which is **required only when the
+  account is enabled for "product page with in-store availability"** — and the POS deliberately
+  writes no link unless a template is set, because **the ids do not map to the website's URLs**:
+  the shop serves `/shop/hydrasense-eye-drops` (a name slug) while the feed's id is `MK-…`.
+  A template cannot express that, so nothing was guessed. **The website side must say whether a
+  product page can be addressed by POS id** before this one can be closed.
+- **The answer to that, written up for the website side as `docs/website-product-page.md`
+  (2026-12-09).** The website already keys every product on the sync's **`source`/`id` pair**
+  (`DB.getShopProducts`) — it is what the photo filenames (`catalog-53965-<hash>.jpg`) and the
+  skus (`POS-C37788`) encode — so it needs one route, `GET /shop/p/[source]/[id]`, 301 to the
+  canonical slug page and 404 on an unknown id, kept out of the sitemap. Then the POS is **one
+  box, no code**: Product page address = `https://www.pill4.me/shop/p/{source}/{pid}`. Probed
+  live first: `/shop/by-sku/…`, `/p/…`, `/shop/<sku>` and `/product/<sku>` all **404**, so no id
+  route exists today; the sitemap has **86** `/shop/<slug>` pages against 41 feed rows, so the
+  pages themselves are very likely a superset. Two traps recorded there: the `link` column is
+  **all or nothing**, so one 404ing id would publish a dead link and *"your products will be
+  disapproved"*; and `link` is required **only** for "product page with in-store availability",
+  so switching that off in Merchant Center closes the issue with no website work at all.
+- **Tests — `tests/google-feed.test.js` 261** (was 229), two new sections. Both value sets
+  side by side on the same product, the product file proved to carry none of the inventory-only
+  values, the thresholds proved to live in one function; and for the title: block capitals
+  rewritten, mixed case untouched, `500mg` down but `1000IU` / `SPF` / `3M` kept, hyphens,
+  whitespace, a blank name still skipped, the 70-character limit cutting at a word and never
+  mid-word, the description fallback, and the old `slice(0, 150)` gone. **All 23 suites green.**
+- **Not run on Windows, and nothing of ours has been accepted by Google yet.** Both fixes come
+  from Google's published specs read this morning, not from a feed that passed. **First thing on
+  the till:** install this build, **Build the feed now**, and open `pos_products.txt` in
+  Notepad — no title in block capitals, none 70 characters or longer, and no
+  `limited_availability` anywhere in that file (it should still be in `pos_inventory.txt`).
+  Then upload and read the processing results.
+- `?v=`: `version.js`(93), `google-feed.js`(8).
 
 ### 2026-12-07 — A shelf location is a shelf location (POS 2.1.63)
 **Reported: "even for APK, unable to see or push Location of Threshold."** No

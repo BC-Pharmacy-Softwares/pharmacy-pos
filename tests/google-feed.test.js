@@ -24,6 +24,7 @@ const healthSrc = read('js/utils/settings-health.js');
 const schedSrc = read('js/utils/scheduler.js');
 const indexSrc = read('index.html');
 const mainSrc  = read('electron-app/main.js');
+const readmeSrc = read('README.md');
 
 let passed = 0, failed = 0;
 const check = (name, actual, expected) => {
@@ -71,7 +72,8 @@ const DB = {
 const GF = new Function('DB', 'WebcatParser',
   slice(feedSrc, '  const INVENTORY_COLUMNS', '  function _b64(', 'feed core') +
   `; return { INVENTORY_COLUMNS, STORE_COLUMNS, PRODUCT_COLUMNS, INVENTORY_FILE, STORE_FILE,
-              PRODUCT_FILE, localTimestamp, availabilityFor, productId, productKey, gtinFor,
+              PRODUCT_FILE, localTimestamp, availabilityFor, productAvailability,
+              cleanTitle, isShouting, productId, productKey, gtinFor,
               fillTemplate, priceFor, excludedReason, feedRow, productRow, buildInventory,
               buildProducts, buildStore, toDelimited, LOCAL_INVENTORY_COLUMNS,
               inventoryColumns };`)(DB, WebcatParser);
@@ -376,7 +378,7 @@ ok('and says the file itself is not at fault', /with nothing wrong with the file
 ok('the Merchant Center ID box says whose ID it is',
   /target_customer_id<\/code>, which Google defines as the/.test(setSrc));
 ok('the page offers the merchant-own route as well',
-  /Supplemental sources/.test(setSrc) && /product feed/.test(setSrc));
+  /Local product inventory<\/strong> data source/.test(setSrc) && /product feed/.test(setSrc));
 ok('there is a box to confirm Merchant Center accepted it', setSrc.includes('id="gf-authorized"'));
 ok('it is saved with the rest, in one write (gotcha 4)',
   /Config\.setMany\(\{[\s\S]{0,600}google_feed_authorized/.test(setSrc));
@@ -595,6 +597,148 @@ async function checkSyncFlow() {
       return r.syncError;
     })()), 'Product feed: Network unavailable');
 }
+
+
+/* Merchant Center, 2026-12-08, on a product: "Deprecated value [availability]"
+   and "Excessive capitalization [title]". Both were ours.
+
+   The LOCAL PRODUCT spec (answer/14779112) does not define availability at
+   all, so a product row is read against the ordinary product data rules,
+   whose values are in_stock / out_of_stock / preorder / backorder.
+   limited_availability is defined ONLY by the LOCAL INVENTORY spec
+   (answer/14819809), where it is required and means 1-2 on hand. One
+   function was writing it into both files. */
+console.log('\n14. the product feed never publishes a value the product spec has not got');
+
+check('1 on hand is limited in the inventory file',  GF.availabilityFor(1), 'limited_availability');
+check('2 on hand is limited in the inventory file',  GF.availabilityFor(2), 'limited_availability');
+check('1 on hand is in stock in the product file',   GF.productAvailability(1), 'in_stock');
+check('2 on hand is in stock in the product file',   GF.productAvailability(2), 'in_stock');
+check('0 is out of stock in both',                   GF.productAvailability(0), 'out_of_stock');
+check('3 is in stock in both',                       GF.productAvailability(3), 'in_stock');
+check('not tracked is still unknown, not a guess',   GF.productAvailability(null), null);
+
+ok('the product file carries none of the four inventory-only values',
+  ['limited_availability', 'on_display_to_order'].every(v =>
+    [0, 1, 2, 3, 40].every(q => GF.productAvailability(q) !== v)));
+
+check('a real product row with 2 on hand says in stock',
+  GF.productRow(pbase({ qty_on_hand: 2 }), PCTX).row.availability,
+  'in_stock');
+check('the same product in the inventory file still says limited',
+  GF.feedRow(pbase({ qty_on_hand: 2 }), CTX).row.availability, 'limited_availability');
+
+ok('the thresholds are not written out twice - productAvailability asks availabilityFor',
+  /function productAvailability[\s\S]{0,200}availabilityFor\(/.test(feedSrc));
+
+console.log('\n15. a title is not shouted, and is under Google’s 70 characters');
+
+check('block capitals become a readable name',
+  GF.cleanTitle('OPTION+ BLOOD PRESSURE MONITOR'), 'Option+ Blood Pressure Monitor');
+check('a name already typed in mixed case is left exactly as it was',
+  GF.cleanTitle('Hydrasense Eye Drops'), 'Hydrasense Eye Drops');
+check("a mixed-case name with an apostrophe is untouched",
+  GF.cleanTitle("Advil Liqui-Gels 72's"), "Advil Liqui-Gels 72's");
+check('a measure reads as a measure',
+  GF.cleanTitle("TYLENOL EXTRA STRENGTH 500MG 100'S"), "Tylenol Extra Strength 500mg 100's");
+check('a unit that is genuinely capitalised stays that way',
+  GF.cleanTitle('VITAMIN D3 1000IU TABLETS'), 'Vitamin D3 1000IU Tablets');
+check('SPF is not turned into Spf',
+  GF.cleanTitle('NEUTROGENA SPF 60 SUNSCREEN 88ML'), 'Neutrogena SPF 60 Sunscreen 88ml');
+check('a brand that begins with a digit is not lower-cased',
+  GF.cleanTitle('3M NEXCARE BANDAGES'), '3M Nexcare Bandages');
+check('a hyphenated name capitalises both halves',
+  GF.cleanTitle('AFTER-BITE GEL'), 'After-Bite Gel');
+check('a blank name is still blank, so the row is still skipped',
+  GF.cleanTitle('   '), '');
+check('runs of whitespace are squashed',
+  GF.cleanTitle('AURO   DRI  EAR'), 'Auro Dri Ear');
+
+ok('a short all-caps word is not treated as shouting', !GF.isShouting('3M'));
+ok('a catalogue line IS treated as shouting', GF.isShouting('HYDRASENSE EYE DROPS 10ML'));
+ok('a mixed-case line is not', !GF.isShouting('Hydrasense Eye Drops'));
+
+const longName = 'COMPOUND W SKIN TAG REMOVER FREEZE OFF 8 APPLICATIONS KIT EXTRA LARGE SIZE';
+const longOut  = GF.cleanTitle(longName);
+ok('a long title is brought under 70 characters', longOut.length < 70);
+ok('and is never cut in the middle of a word', !longName.toLowerCase().startsWith('x') &&
+  longName.toLowerCase().split(' ').includes(longOut.toLowerCase().split(' ').pop()));
+ok('and does not end in a space', longOut === longOut.trim());
+
+const shout = GF.productRow(pbase({ description: 'HYDRASENSE EYE DROPS 10ML' }), PCTX).row;
+check('the product row publishes the cleaned title',
+  shout.title, 'Hydrasense Eye Drops 10ml');
+check('and the description falls back to the cleaned title, not the shouted one',
+  shout.description, 'Hydrasense Eye Drops 10ml');
+check('a note of its own is still preferred over the title',
+  GF.productRow(pbase({ description: 'HYDRASENSE EYE DROPS', notes: 'Saline nasal spray.' }), PCTX).row.description,
+  'Saline nasal spray.');
+
+ok('the old 150-character slice is gone',
+  !/title\.slice\(0,\s*150\)/.test(feedSrc));
+ok('no built title reaches 70 characters',
+  (() => {
+    FAKE_DB = { queryCatalogProducts: () => ({ rows: [pbase({ description: longName })], pages: 1 }) };
+    const built = GF.buildProducts({ categories: ['OTC'],
+      imageTemplate: PCTX.imageTemplate, photoHashes: PCTX.photoHashes });
+    FAKE_DB = {};
+    return built.rows.length === 1 && built.rows[0].title.length < 70;
+  })());
+
+console.log('\n16. the stock file is a Local product inventory source, not a supplemental one (2.1.65)');
+/* Google's "How to fix: Missing inventory data" (answer/14980864) says to use the
+   Local product inventory data source type for local inventory data and NOT a
+   supplemental source. 2.1.48 to 2.1.64 said the opposite, on screen and in the
+   guide. A supplemental source adds columns to a product feed and is never read
+   as stock, so the file uploaded, processed without an error and showed a recent
+   timestamp while every product still reported "Missing local inventory data". */
+const routeSrc = setSrc.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
+ok('the comment stripper left the page markup behind',
+  routeSrc.includes('Local product inventory'));
+ok('the page names the data source type Google asks for',
+  /<strong>Local product inventory<\/strong> data source/.test(routeSrc));
+ok('and never sends anyone to a supplemental source for the stock file',
+  !/Supplemental sources/.test(routeSrc));
+ok('it says plainly that a supplemental source is the wrong type',
+  /Not a\s+supplemental source/.test(routeSrc));
+ok('and that one fails without reporting any error at all',
+  /processes with no error at all/.test(routeSrc));
+ok('an install that already has the wrong source is told how to put it right',
+  /delete it and add it again under the right type/.test(routeSrc));
+ok('the route radio still says which route this is',
+  /I do &mdash; my own stock/.test(routeSrc));
+ok('the provider route is untouched and still names Point of sale sources',
+  /Point of sale sources/.test(routeSrc));
+ok('search finds the route setting by the wrong word as well as the right one',
+  /supplemental source local product inventory/.test(setSrc));
+ok('the guide no longer sends anyone to a supplemental source either',
+  !/Supplemental sources/.test(readmeSrc) &&
+  /\*\*Local product inventory\*\* data source/.test(readmeSrc));
+ok('and the guide names the symptom, so it is recognisable from Merchant Center',
+  /Missing local inventory\s+data/.test(readmeSrc));
+/* The table lists the stock file first, so comparing indexOf over the whole guide
+   says nothing. The claim worth pinning is the ORDER OF THE NUMBERED STEPS, so the
+   slice is taken first and asserted to have been found (the indexOf trap, 2.1.21). */
+const regSteps = (() => {
+  const a = readmeSrc.indexOf('1. In Merchant Center, register each file against');
+  const b = readmeSrc.indexOf('2. In POS, open', a);
+  return a > 0 && b > a ? readmeSrc.slice(a, b) : '';
+})();
+ok('the registration steps were found', regSteps.length > 200);
+ok('the guide still registers the product source first',
+  regSteps.indexOf('`pos_products.txt`') < regSteps.indexOf('`pos_inventory.txt`') &&
+  /\*\*Register this one first\*\*/.test(regSteps));
+ok('and the stock step is where the supplemental-source warning lives',
+  /must not be a\s+supplemental source/.test(regSteps));
+ok('the columns themselves did not move — id, store_code and availability are the required three',
+  JSON.stringify(GF.LOCAL_INVENTORY_COLUMNS) ===
+    JSON.stringify(['store_code', 'id', 'availability', 'price', 'quantity']));
+ok('version.js, package.json and the guide all name the same version',
+  (() => {
+    const v = (read('js/version.js').match(/APP_VERSION = '([^']+)'/) || [])[1];
+    const pkg = JSON.parse(read('electron-app/package.json')).version;
+    return !!v && v === pkg && readmeSrc.includes('v' + v);
+  })());
 
 checkSyncFlow().then(() => {
   console.log(`\n${passed} passed, ${failed} failed\n`);

@@ -114,7 +114,7 @@ const SETTINGS_SEARCH = [
   { t: 'Google has accepted the feed',      tab: 'google', sel: '#gf-authorized',    k: 'google invalid target customer no permission upload data provider authorised rejected' },
   { t: 'Google product photo address',      tab: 'google', sel: '#gf-image',         k: 'google product feed image link photo address primary source picture' },
   { t: 'Google product page address',       tab: 'google', sel: '#gf-link',          k: 'google product feed link landing page url' },
-  { t: 'Google feed route (who submits)',   tab: 'google', sel: '#gf-route-merchant', k: 'google point of sale supplemental source route provider merchant local inventory format' },
+  { t: 'Google feed route (who submits)',   tab: 'google', sel: '#gf-route-merchant', k: 'google point of sale supplemental source local product inventory route provider merchant format' },
   { t: 'Google feed folder',                tab: 'folders', sel: '#fd-google',       k: 'google local inventory feed file folder merchant center' },
   { t: 'Add a staff member',                tab: 'staff', sel: '#new-staff-name',      k: 'employee new user person' },
   { t: 'Staff PIN / change PIN',            tab: 'staff', sel: '#new-staff-pin',       k: 'password login code' },
@@ -5134,7 +5134,11 @@ class SettingsScreen {
             <input type="radio" name="gf-route" value="merchant" id="gf-route-merchant"
                    ${provider ? '' : 'checked'} />
             <span><strong>I do &mdash; my own stock</strong>. Data sources &rarr;
-              <strong>Supplemental sources</strong> &rarr; add local inventory. No provider
+              a <strong>Local product inventory</strong> data source. <strong>Not a
+              supplemental source</strong> &mdash; Google's own &ldquo;Missing inventory
+              data&rdquo; article says to use the Local product inventory type for this, and a
+              supplemental source only adds columns to a product feed, so it is never read as
+              stock. No provider
               needed. Writes <code>store_code, id, availability, price, quantity</code>, which is
               what Google's local inventory specification asks for.</span>
           </label>
@@ -5325,8 +5329,12 @@ class SettingsScreen {
               <td style="padding:6px 8px 6px 0;"><code>pos_inventory.txt</code> &mdash; how many of
                 each are on the shelf</td>
               <td style="padding:6px 8px 6px 0;">The source for the route picked at the top of
-                this page: <strong>Supplemental sources &rarr; add local inventory</strong>, or
-                Point of sale sources if a provider submits for you</td>
+                this page: a <strong>Local product inventory</strong> data source, or
+                Point of sale sources if a provider submits for you.
+                <strong>Not a supplemental source.</strong> One registered that way uploads and
+                processes with no error at all, and every product still reads
+                &ldquo;Missing local inventory data&rdquo;. If yours is already a supplemental
+                source, delete it and add it again under the right type.</td>
             </tr>
           </table>
           <p>Products are uploaded <strong>before</strong> stock figures, because a stock row for a
