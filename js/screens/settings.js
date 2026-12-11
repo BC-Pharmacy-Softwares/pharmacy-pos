@@ -114,7 +114,7 @@ const SETTINGS_SEARCH = [
   { t: 'Google has accepted the feed',      tab: 'google', sel: '#gf-authorized',    k: 'google invalid target customer no permission upload data provider authorised rejected' },
   { t: 'Google product photo address',      tab: 'google', sel: '#gf-image',         k: 'google product feed image link photo address primary source picture' },
   { t: 'Google product page address',       tab: 'google', sel: '#gf-link',          k: 'google product feed link landing page url' },
-  { t: 'Google feed route (who submits)',   tab: 'google', sel: '#gf-route-merchant', k: 'google point of sale supplemental source local product inventory route provider merchant format' },
+  { t: 'Google feed route (who submits)',   tab: 'google', sel: '#gf-route-merchant', k: 'google point of sale supplemental source local product inventory route provider merchant format pointy data provider request expired rejected' },
   { t: 'Google feed folder',                tab: 'folders', sel: '#fd-google',       k: 'google local inventory feed file folder merchant center' },
   { t: 'Add a staff member',                tab: 'staff', sel: '#new-staff-name',      k: 'employee new user person' },
   { t: 'Staff PIN / change PIN',            tab: 'staff', sel: '#new-staff-pin',       k: 'password login code' },
@@ -5180,6 +5180,20 @@ class SettingsScreen {
           customer&rdquo;</em> and publishes nothing &mdash; every row read, then refused on
           permission, with nothing wrong with the file. <strong>If that is what you are seeing,
           switch to &ldquo;I do &mdash; my own stock&rdquo; above.</strong>
+          <div style="margin-top:10px;">
+            <strong>And picking a provider in Merchant Center does not authorise YOUR
+            upload.</strong> That step emails the <em>provider</em> your shop name, your Merchant
+            Center ID and a <em>POS data provider account ID</em>, and the data goes up under
+            that account &mdash; never under your own SFTP. Google then gives them
+            <strong>14 days</strong> to send something; if nothing arrives the request is
+            rejected, and Google emails you to say it &ldquo;expired because we haven't received
+            the data from your point-of-sales or inventory data provider&rdquo;, inviting you to
+            pick the provider again. <strong>Do not, unless a real provider is genuinely
+            connected to your stock</strong> &mdash; another 14 days ends the same way.
+            <strong>Pointy is not this POS.</strong> It is Google's own Local Inventory app, and
+            it reads stock from a till Google supports or from the Pointy box wired to your
+            barcode scanner, neither of which is this one.
+          </div>
           <label style="display:flex;align-items:flex-start;gap:8px;margin-top:10px;">
             <input type="checkbox" id="gf-authorized" ${c.google_feed_authorized === 'true' ? 'checked' : ''} />
             <span>Merchant Center has accepted this feed &mdash; it reports no

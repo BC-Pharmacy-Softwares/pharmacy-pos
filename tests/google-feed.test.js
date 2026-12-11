@@ -740,6 +740,63 @@ ok('version.js, package.json and the guide all name the same version',
     return !!v && v === pkg && readmeSrc.includes('v' + v);
   })());
 
+console.log('\n17. an expired provider request is explained, on the route it belongs to (2.1.66)');
+
+/* Sliced out of the comment-stripped source, so a comment cannot satisfy any of
+   this — and each slice is asserted to have been FOUND before it is tested. A
+   moved anchor makes indexOf return -1 and the assertions vacuous; that has cost
+   this project four releases (2.1.20, 2.1.21, 2.1.51, 2.1.65). */
+const provNote = (() => {
+  const a = routeSrc.indexOf('id="gf-note-provider"');
+  const b = routeSrc.indexOf('<label for="gf-merchant">', a);
+  return a > 0 && b > a ? routeSrc.slice(a, b) : '';
+})();
+ok('the provider note was found', provNote.length > 400);
+
+const merchNote = (() => {
+  const a = routeSrc.indexOf('id="gf-note-merchant"');
+  const b = routeSrc.indexOf('id="gf-note-provider"', a);
+  return a > 0 && b > a ? routeSrc.slice(a, b) : '';
+})();
+ok('the merchant note was found too', merchNote.length > 200);
+
+ok('the page says picking a provider does not authorise your own upload',
+  /does not authorise YOUR\s+upload/.test(provNote));
+ok('it names the account the data really goes up under',
+  /POS data provider account ID/.test(provNote) &&
+  /never under your own SFTP/.test(provNote));
+ok("it gives Google's 14-day window",
+  /14 days/.test(provNote));
+ok('it quotes the expiry email, so the email is recognisable from the inbox',
+  /haven't received\s+the data from your point-of-sales/.test(provNote));
+ok('and says plainly not to send the request again',
+  /Do not, unless a real provider is genuinely/.test(provNote));
+ok('Pointy is named and ruled out rather than left to be guessed at',
+  /Pointy is not this POS/.test(provNote));
+ok('none of it lands on the merchant route, which has no provider to explain',
+  !/Pointy/.test(merchNote) && !/14 days/.test(merchNote));
+ok('search finds the route setting by Pointy as well as by the other words',
+  /pointy data provider request expired/.test(setSrc));
+
+ok('the guide carries the same warning',
+  /Picking a provider in Merchant Center does not authorise your own upload/.test(readmeSrc) &&
+  /\*\*14 days\*\*/.test(readmeSrc));
+ok('and the guide rules Pointy out too',
+  /\*\*Pointy is not this POS\*\*/.test(readmeSrc));
+ok('the fault table has a row for the email itself, with the one wrong move named',
+  /expired \/ was not received/.test(readmeSrc) &&
+  /Do not re-send the request unless a real provider is connected/.test(readmeSrc));
+/* The builder's own header has named Pointy since 2.1.23 — a historical note,
+   not an instruction — so this strips comments before looking, and asserts the
+   stripper left real code behind so it cannot pass by emptying the file. */
+const gfCode = read('js/utils/google-feed.js')
+  .replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
+ok('the comment stripper left the feed builder behind',
+  gfCode.includes('LOCAL_INVENTORY_COLUMNS'));
+ok('the provider-request explanation lives on the page only, never a second copy in the builder',
+  !/Pointy|14 days|data provider account/.test(gfCode));
+
+
 checkSyncFlow().then(() => {
   console.log(`\n${passed} passed, ${failed} failed\n`);
   process.exitCode = failed ? 1 : 0;

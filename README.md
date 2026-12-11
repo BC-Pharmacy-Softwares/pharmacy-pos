@@ -961,6 +961,17 @@ If you see that on **Data sources → your POS inventory file**, **nothing is wr
 POS writes**. The rows parsed; the account is not permitted to send them. No Merchant Center ID you
 can type into the POS changes that — the fix is in Merchant Center, not here.
 
+**Picking a provider in Merchant Center does not authorise your own upload either.** That step
+emails the *provider* your shop name, your Merchant Center ID and a *POS data provider account
+ID*, and the data goes up under **that** account, never under your own SFTP. Google then gives
+them **14 days** to send something, and if nothing arrives the request is rejected. You get an
+email saying it *"expired because we haven't received the data from your point-of-sales or
+inventory data provider"*, inviting you to pick the provider again — **don't, unless a real
+provider is genuinely connected to your stock**, because another 14 days ends the same way. In
+particular **Pointy is not this POS**: it is Google's own Local Inventory app, and it reads stock
+from a till Google supports or from the Pointy box wired to your barcode scanner, neither of
+which is this one.
+
 **The two ways forward, both outside the POS:**
 
 **Pick your route at the top of the Google Local Listings page.** It changes the columns the POS
@@ -991,6 +1002,7 @@ itself.
 | A lot of "no retail price" | The product has no selling price. McKesson's **cost** is never used as one. |
 | Feed written but nothing on Google | Check the last upload in POS and the source processing results in Merchant Center. The store code is case-sensitive. |
 | **"Invalid target customer" / "No permission to upload data for this customer"** | **Not a file fault.** Point of sale sources is Google's route for an approved data provider submitting for its retailers — see section 13d. Nothing is published until Google authorises it. |
+| An email: your request to let a provider send POS data **expired / was not received** | A provider you picked in Merchant Center sent Google nothing within 14 days, so the request was rejected. Nothing in the POS caused it and nothing in the POS fixes it. Do not re-send the request unless a real provider is connected to your stock — see section 13d. |
 | ⚠ "Google has not been confirmed as accepting the inventory feed" | The daily upload is on and nobody has confirmed Merchant Center accepts it. Read the source's processing results, then tick the box on the settings page or switch the daily upload off. |
 | Products rejected in Merchant Center | Most often the store code, or a healthcare-policy category. Merchant Center names the reason per product. |
 
@@ -1222,4 +1234,4 @@ Copy it from the old account to the new one.
 
 ---
 
-*Pharmacy POS — User & Setup Guide · v2.1.65*
+*Pharmacy POS — User & Setup Guide · v2.1.66*

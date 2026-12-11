@@ -48,7 +48,7 @@ is a Mac (this repo). **Claude cannot run the app** — the user tests on Window
 - **Must stay in sync with** `electron-app/package.json` `"version"` (that names the installer `.exe`).
 - Shown in-app on the **login screen** and **Settings top-right**.
 - Scheme: `MAJOR.MINOR.PATCH`. Most builds = PATCH bump.
-- **Current version: 2.1.65**
+- **Current version: 2.1.66**
 - When making a build, bump both files and note it in the Work Log below.
 
 ---
@@ -298,6 +298,27 @@ pharmacy-pos/
     `target_customer_id` is the ID it carries. So the column was never wrong and **no value of it
     fixes this**: there is no authorisation behind the upload. Do not "fix" this by changing the
     number, and do not reopen the question without new evidence.
+    **CONFIRMED FROM THE OTHER SIDE on 2026-12-10 — and it CLOSES the question rather than
+    reopening it.** Merchant Center emailed the owner: *"Your request to allow Pointy to provide
+    point-of-sales sales and inventory data to show local products on Google has expired because
+    we haven't received the data from your point-of-sales or inventory data provider."* So this
+    account HAD picked a provider — **Pointy**, which is Google's own Local Inventory app — and
+    the request lapsed. Google's onboarding page (answer/15243706) gives the mechanism: *"If you
+    don't send data to Google within 14 days from this email's send date, we mark the request
+    rejected."* The email says "expired" and the page says "rejected"; same thing, so nobody
+    should hunt Merchant Center for an "expired" status. **Nothing could ever have arrived:** the
+    Local Inventory app reads stock from a till Google supports (Clover, Square, Lightspeed) or
+    from the Pointy box wired to the barcode scanner, and this POS is neither. **The
+    authorisation attaches to the PROVIDER's account, not to this account's SFTP** — the email to
+    the provider carries a *POS data provider account ID*, and that is what the data goes up
+    under. Google does not say so in as many words (both onboarding pages were fetched and
+    neither answers it), so that is a conclusion and not a quote — but it is the only reading
+    consistent with our own upload being refused from our own SFTP. **A live provider request
+    would not have changed that refusal, and re-sending one changes nothing either**, which is
+    exactly what the expiry email invites you to do. There IS a Local Inventory app on the Clover
+    app market and Canada is supported, but this pharmacy's Clover is a payment terminal only —
+    the POS sends it an amount, never a product list — so it holds no catalogue for that app to
+    publish. Not checked on the device; inferred from how the bridge works.
     **The merchant's OWN route, which IS open:** a **primary product source** (Data sources →
     Product sources) plus a **Local product inventory data source** — **NOT a supplemental
     source**, which is what this file and the POS said from 2.1.48 to 2.1.64 and what 2.1.65
@@ -555,6 +576,69 @@ pharmacy-pos/
 ---
 
 ## Work Log (newest first — append new entries here)
+
+### 2026-12-10 — The Pointy request expired, and that closes the question (POS 2.1.66)
+**Reported with a screenshot of a Merchant Center email: *"Your request to allow Pointy to provide
+point-of-sales sales and inventory data to show local products on Google has expired because we
+haven't received the data from your point-of-sales or inventory data provider."*** No
+`main.js`/`preload.js` change, but **rebuild** so `resources/app/` keeps up. **Nothing in the feed
+or the files changed — this is wording and a record.**
+
+- **THIS IS THE OTHER HALF OF THE HANDSHAKE GOTCHA 20 DESCRIBES, arriving from the far side, and
+  it CONFIRMS the closure rather than reopening it.** This account had picked **Pointy** as its
+  POS/inventory data provider. Google's onboarding page (answer/15243706) gives the mechanism:
+  picking a provider *"sends an email to you with the retailer name, Merchant Center ID, and POS
+  data provider account ID"*, and *"If you don't send data to Google within 14 days from this
+  email's send date, we mark the request rejected."* Nothing arrived, so it lapsed. The email says
+  **expired** and the page says **rejected** — the same thing, which is worth knowing before
+  somebody hunts Merchant Center for an "expired" status.
+- **Nothing could ever have arrived.** Pointy is Google's own Local Inventory app (gotcha 20 has
+  recorded the 2020 absorption since 2.1.23). It reads stock from a till Google supports — Clover,
+  Square, Lightspeed — or from the Pointy box wired to the barcode scanner. This POS is neither, so
+  the fourteen days were always going to run out. Checked while here: the app is **not**
+  discontinued and Canada is supported, so it is a rebrand, not a shutdown.
+- **IT DOES NOT REOPEN THE PROVIDER ROUTE, and the entry says why rather than implying it.** The
+  authorisation attaches to the **provider's** account — that *POS data provider account ID* in
+  the email — not to this account's SFTP. **Google does not say that in as many words**: both
+  onboarding pages were fetched and neither answers it, so it is a conclusion and not a quote. It
+  is the only reading consistent with our own upload being refused from our own SFTP with
+  *"Invalid target customer"*, and with the Merchant API line gotcha 20 already quotes. **A live
+  request would not have changed that refusal.**
+- **THE ONE WRONG MOVE IS THE ONE THE EMAIL INVITES**, which is why both the page and the guide now
+  name it: Google offers to let you select the provider again. That starts another fourteen days
+  waiting for data from a provider nothing is connected to, and ends identically.
+- **A trap worth naming and NOT ours: the Clover app market carries a Local Inventory on Google
+  app.** This pharmacy has a Clover, so it looks like a route. It is not — the Clover here is a
+  payment terminal only (the POS sends it an amount, never a product list), so it holds no
+  catalogue for that app to publish. **Not checked on the device**; inferred from how the bridge
+  works, and recorded as an inference.
+- **The warning goes on the PROVIDER panel and nowhere else.** The owner is on the merchant route,
+  where there is no provider and so nothing to explain; a permanent note about an impossible
+  situation is the badge that is always lit (gotcha 11, and 2.1.51 was spent moving exactly this
+  kind of text onto the route it applies to). A test fails if any of it leaks onto the merchant
+  note.
+- **Tests — `tests/google-feed.test.js` 292** (was 277), one new section, and **10 of the 12 new
+  assertions were run against the pre-fix tree and fail on it**. The two that pass pre-fix are
+  meant to: *"the provider note was found"* is the guard against the `indexOf` trap and must hold
+  both before and after, and *"no second copy in the builder"* is a standing one-place rule, not
+  new behaviour. **All 23 suites green.**
+- **One assertion of mine was wrong rather than the code, and it is the comment trap this file
+  already records four times** (2.1.23, 2.1.25, 2.1.57, 2.1.62). I searched `google-feed.js` for
+  the word *Pointy* to prove the builder was untouched — and its header comment has said *"the one
+  that used to be branded Pointy"* since 2.1.23. It strips comments first now, with a positive
+  assertion so the stripper cannot pass by emptying the file, and tests the real claim: the
+  explanation lives on the page and is never copied into the builder. **Seventeenth time.**
+- **Not run on Windows, and nothing here needs to be** — no renderer logic changed, only what two
+  screens say. **In Merchant Center, in this order:** (1) **do not** re-send the provider request;
+  (2) if **Data sources** still shows a Point of sale / provider entry, it is left over from the
+  refused attempt and can go — the request and the source are separate things, so the email does
+  not say whether one is still there; (3) 2.1.65's three steps are untouched by any of this and
+  are still the actual path — the source **type** for `pos_inventory.txt`, the **Store code**
+  against Business Profile, and the **Needs attention** .csv.
+- **Still the next real gap, unchanged and still not done:** `SettingsHealth` warns when the store
+  code is **blank** but not when it is a twenty-digit Business Profile ID, which is the mistake
+  2.1.51 found on this very install.
+- `?v=`: `version.js`(95), `settings.js`(111). No renderer logic changed — wording and the guide.
 
 ### 2026-12-09 — The stock file was being registered in the wrong place (POS 2.1.65)
 **Reported with a screenshot of Merchant Center's *Missing local inventory data — Limits
