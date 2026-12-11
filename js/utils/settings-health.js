@@ -211,6 +211,36 @@ const SettingsHealth = (() => {
          that fails is still reported on the page and in the sync result. */
       if (c.google_feed_route === 'provider' && c.google_feed_authorized !== 'true')
         add('google', 'warn', 'Google Local Listings is on the Point of sale route, which Google accepts only from an approved data provider — it may be publishing nothing.', '#gf-route-merchant');
+
+      /* A PRODUCT DROPPED FROM THE FEED FOR A PHOTO THAT WOULD NOT LOAD.
+         2.1.67 made the feed check every address before publishing it, which
+         stopped Google disapproving those rows — but the products now simply
+         vanish from the feed, and the only place that says so is a line on
+         this page. That is the silent-failure trap in a new shape, so it is
+         reported where the owner actually looks: the ⚠ badge.
+
+         Grounded in a build that REALLY dropped photos, never on the opt-in
+         mismatch alone. The photo address is a template that may point
+         anywhere — this pharmacy serves its pictures from a storage host
+         rather than from the shop's own domain — so "in the feed but not
+         ticked for Website shop" is not by itself a fault, and warning on it
+         would be a badge that is always lit (gotcha 11). It clears as soon as
+         one build publishes every address.
+
+         The shop-tick count rides along as the likely FIX rather than as the
+         trigger: the shop sync is the only thing that uploads a photo, so a
+         product ticked here and not there has a picture in the POS and
+         nothing at the far end. Read off the code, not confirmed against the
+         till, which is why it is worded as the first thing to check. */
+      const feedStatus = (window.GoogleFeed && GoogleFeed.syncStatus) ? GoogleFeed.syncStatus() : {};
+      const dropped = Number(feedStatus.photoUnreachable) || 0;
+      if (dropped > 0) {
+        const gap = DB.googleFeedPhotosNotOnShop ? DB.googleFeedPhotosNotOnShop(gCats) : 0;
+        add('google', 'warn',
+          `${dropped} product${dropped === 1 ? '' : 's'} ${dropped === 1 ? 'was' : 'were'} left out of the last Google feed because ${dropped === 1 ? 'its' : 'their'} photo address did not load.` +
+          (gap ? ` ${gap} product${gap === 1 ? '' : 's'} in the feed ${gap === 1 ? 'is' : 'are'} not ticked for Website shop, which is the only thing that uploads a photo — start there.` : ''),
+          '#gf-image');
+      }
     }
 
     if (c.auto_backup_enabled !== 'true') add('backup', 'warn', 'Nightly backup is off.', '#auto-backup-enabled');

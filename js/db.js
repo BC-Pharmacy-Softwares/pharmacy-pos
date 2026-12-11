@@ -1628,14 +1628,21 @@ const DB = (() => {
     return { sql: where.length ? 'WHERE ' + where.join(' AND ') : '', params };
   }
 
+  /* "This product has a photo", in ONE place. The browse filter and the
+     Google-feed count below both ask it, and a second copy is how the two
+     would start disagreeing about which products have a picture. */
+  function _hasPhotoSql(table) {
+    const catalog = table === 'products';
+    const source = catalog ? 'catalog' : 'custom';
+    const id = catalog ? 'products.product_id' : 'custom_products.custom_product_id';
+    return `EXISTS (SELECT 1 FROM product_photos AS photo
+        WHERE photo.source='${source}' AND photo.product_id=${id} AND photo.jpeg != '')`;
+  }
+
   function _page(table, opts, cols, extra) {
     const pageSize = Math.max(1, parseInt(opts.pageSize, 10) || 50);
     if (opts.photos === 'with' || opts.photos === 'without') {
-      const catalog = table === 'products';
-      const source = catalog ? 'catalog' : 'custom';
-      const id = catalog ? 'products.product_id' : 'custom_products.custom_product_id';
-      const exists = `EXISTS (SELECT 1 FROM product_photos AS photo
-        WHERE photo.source='${source}' AND photo.product_id=${id} AND photo.jpeg != '')`;
+      const exists = _hasPhotoSql(table);
       const photoCondition = opts.photos === 'with' ? exists : `NOT ${exists}`;
       extra = extra ? `${extra} AND ${photoCondition}` : photoCondition;
     }
@@ -1981,6 +1988,38 @@ const DB = (() => {
       .filter(product => canSyncShopProduct(product, 'catalog')),
       ...all('SELECT * FROM custom_products WHERE sync_to_google=1')
         .filter(product => canSyncShopProduct(product, 'custom'))];
+  }
+
+  /* HOW MANY PRODUCTS THE GOOGLE FEED PUBLISHES HAVE A PHOTO THE WEBSITE HAS
+     NEVER BEEN GIVEN, which is the likeliest reason Merchant Center answers
+     "Broken image link" (2026-12-11, six products).
+
+     The two opt-ins are independent and nothing joins them: `getShopProducts`
+     reads `sync_to_shop=1` and is the only thing that ever uploads a photo,
+     while the Google feed opts in by category plus `sync_to_google`. So a
+     product ticked for Google and not for the shop has a picture in the POS,
+     an address in the feed, and nothing at the far end.
+
+     ONE query per table, never one per product (gotcha 21). Whether a product
+     COULD be shop-synced at all is asked of `canSyncShopProduct` rather than
+     re-written as SQL here — a DIN or Rx product can never be ticked, so
+     counting it would be advice the owner cannot act on. */
+  function googleFeedPhotosNotOnShop(categories) {
+    const cats = [...new Set((categories || [])
+      .map(c => String(c || '').trim()).filter(Boolean))];
+    let count = 0;
+    for (const [source, table] of [['catalog', 'products'], ['custom', 'custom_products']]) {
+      const inCats = cats.length ? ` OR category IN (${cats.map(() => '?').join(',')})` : '';
+      /* Discontinued rows never reach the feed, so they must not reach this
+         count either — the catalogue browse excludes them the same way. */
+      const live = table === 'products' ? ` AND COALESCE(product_status,'A') != 'D'` : '';
+      const rows = all(
+        `SELECT * FROM ${table}
+          WHERE COALESCE(sync_to_shop,0)=0 AND (sync_to_google=1${inCats})${live}
+            AND ${_hasPhotoSql(table)}`, cats);
+      count += rows.filter(product => canSyncShopProduct(product, source)).length;
+    }
+    return count;
   }
 
   /* SHA-256 hex of the stored base64 JPEG, which is what the website
@@ -2679,7 +2718,7 @@ const DB = (() => {
     // Stock ledger (2.1.55)
     postStock, postStockCount, getStockHistory, getStockSummary, getStockMovements,
     stockLabel, STOCK_IN, STOCK_OUT, STOCK_SET, STOCK_TYPES, STOCK_ADJUST_TYPES, STOCK_LABELS,
-    setGoogleProduct, getGoogleSelectedProducts, canSyncShopProduct, setShopProduct, getShopProducts, productPhotoHash, productPhotoKeys, productPhotoHashes, rememberShopListings, recordWebOrder,
+    setGoogleProduct, getGoogleSelectedProducts, googleFeedPhotosNotOnShop, canSyncShopProduct, setShopProduct, getShopProducts, productPhotoHash, productPhotoKeys, productPhotoHashes, rememberShopListings, recordWebOrder,
     getHandheldProductPage, getProductPhoto, saveHandheldProductPage, recordHandheldReceipt,
     getHandheldStock, getHandheldLowStock, getHandheldActivity, recordHandheldAdjust,
     getOrderRequests, recordOrderRequest, markOrderRequestsOrdered, removeOrderRequest,

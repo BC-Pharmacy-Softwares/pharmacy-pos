@@ -48,7 +48,7 @@ is a Mac (this repo). **Claude cannot run the app** — the user tests on Window
 - **Must stay in sync with** `electron-app/package.json` `"version"` (that names the installer `.exe`).
 - Shown in-app on the **login screen** and **Settings top-right**.
 - Scheme: `MAJOR.MINOR.PATCH`. Most builds = PATCH bump.
-- **Current version: 2.1.67**
+- **Current version: 2.1.68**
 - When making a build, bump both files and note it in the Work Log below.
 
 ---
@@ -360,6 +360,18 @@ pharmacy-pos/
     writes nothing at all** rather than an empty file — that would withdraw the whole catalogue
     from Google over one outage — and a check that cannot run publishes as before while SAYING
     the addresses went unchecked.
+    **2.1.68 reports the drop through `SettingsHealth`**, because a product that silently
+    vanishes from the feed is a quieter failure than the one 2.1.67 removed. `runNow` records
+    `photoUnreachable` / `linkUnreachable` into the `pos_google_sync_status` blob through
+    **`recordStatus`, which MERGES** — `syncNow` calls `runNow` and used to overwrite the whole
+    blob, so a second writer would wipe the counts every time. It is recorded in `runNow` and not
+    `syncNow` because the daily scheduled build calls `runNow` directly whenever the SFTP upload
+    is off. The warning fires only on a build that really dropped photos and **never on the
+    opt-in mismatch alone** — the photo template may point anywhere, so a standing "not ticked
+    for Website shop" warning would be the badge that is always lit (gotcha 11).
+    `DB.googleFeedPhotosNotOnShop` supplies that count as the likely **fix**, and asks
+    `canSyncShopProduct` rather than re-writing it, so a DIN or Rx product nobody could tick is
+    never counted.
     **The merchant's OWN route, which IS open:** a **primary product source** (Data sources →
     Product sources) plus a **Local product inventory data source** — **NOT a supplemental
     source**, which is what this file and the POS said from 2.1.48 to 2.1.64 and what 2.1.65
@@ -617,6 +629,75 @@ pharmacy-pos/
 ---
 
 ## Work Log (newest first — append new entries here)
+
+### 2026-12-11 — A product dropped from the feed now lights the badge (POS 2.1.68)
+**Asked, after 2.1.67's report named the gap: "Yes, add it."** No `main.js`/`preload.js` change,
+but **rebuild** so `resources/app/` keeps up.
+
+- **WHY THIS IS NOT A TIDY-UP.** 2.1.67 stopped the feed publishing a photo address it had never
+  loaded, which stopped Google disapproving those rows — but the products now simply **vanish
+  from the feed**, and the only place that said so was a line on a settings page. That is a loud
+  failure traded for a quiet one, which is this project's oldest fault (1.4.10, 1.4.13, 1.4.16,
+  1.4.18, 2.1.1, 2.1.27). `SettingsHealth` now reports it, so it reaches the ⚠ badge the owner
+  sees every day rather than a page they open now and then.
+- **IT FIRES ON A BUILD THAT REALLY DROPPED PHOTOS, NEVER ON THE OPT-IN MISMATCH, and that
+  judgement is the whole design.** The obvious check — "in the Google feed but not ticked for
+  Website shop" — would have been wrong. The photo address is a **template that may point
+  anywhere**, and this pharmacy serves its pictures from a Supabase storage host rather than from
+  the shop's own domain, so a product can be absent from the shop and have a perfectly good
+  address. Warning on that alone is the badge that is always lit, which nobody reads (gotcha 11,
+  and 2.1.51 was spent undoing exactly this). The warning is grounded in a measured failure and
+  **clears as soon as one build publishes every address**; the shop-tick count rides along as the
+  likely **fix**, not as the trigger.
+- **THE BUG I FOUND WHILE WIRING IT, and it would have made the whole release do nothing.**
+  `syncNow` wrote `localStorage.setItem(KEY, JSON.stringify({ error, lastSuccess }))` — the
+  **whole blob** — and `syncNow` CALLS `runNow`. So counts recorded by the build would have been
+  wiped by the upload result moments later, every time, and the badge could never have lit. There
+  is one writer now, `recordStatus`, which merges. Reproduced against HEAD's own code shape in
+  the pre-fix run: after HEAD's `syncNow` the status reads `{"error":"","lastSuccess":222}` and
+  the counts are gone.
+- **Recorded in `runNow`, not `syncNow`, and that matters.** `scheduler.js` calls
+  `syncNow()` only when the SFTP upload is on and **`runNow()` directly when it is off** — so a
+  status written in `syncNow` would miss the nightly build entirely, which is the run that
+  matters. A test pins that branch in the scheduler rather than trusting the reading.
+- **The count only counts products the owner CAN tick.** `googleFeedPhotosNotOnShop` walks both
+  doors into the feed (an individual `sync_to_google` tick and a ticked category), wants a photo
+  and `sync_to_shop=0` — and then asks the real **`canSyncShopProduct`** rather than re-writing
+  its rule in SQL. A DIN, Rx, discontinued or behind-the-counter product can never be shop-synced,
+  so counting it would be advice nobody can act on. **One query per table, never one per product**
+  (gotcha 21): 200 extra products still cost two queries, measured.
+- **"Has a photo" is now defined once.** The browse filter had the `EXISTS … jpeg != ''` clause
+  inline and the new count needed the same question; two copies is how the two would come to
+  disagree about which products have a picture, so both call `_hasPhotoSql` (gotcha 12's rule in
+  a small place). A test fails if a second copy of that clause appears.
+- **The Google Local Listings page shows the same count** beside the Website-shop paragraph
+  2.1.67 added, reading the same helper — not a second count of its own.
+- **Tests — new `tests/google-feed-health.test.js`, 49**, the real `db.js` count on a real SQLite
+  database with the real `canSyncShopProduct` and the real `WebcatParser` injected, and the real
+  health block lifted out of `settings-health.js` by text and asserted to compile first.
+  **41 of the 49 fail against HEAD**, measured rather than asserted: all 16 of the count (the
+  function does not exist), 10 of the 18 warning assertions (HEAD raises nothing after a build
+  drops six photos), all 10 of the status (including the clobber reproduced above) and all 5 of
+  the page and one-place rules. **The 8 that pass pre-fix are meant to** — they assert the
+  warning stays SILENT (a clean build, a feed never built, junk in the status, a pharmacy not
+  using Google, a missing `GoogleFeed`), and that must hold both before and after. **All 25
+  suites green.**
+- **Three assertions of mine were wrong rather than the code. Nineteenth time.** All three asked
+  the count with `[]` for categories after the fixture had seeded a product that only reaches the
+  feed through a **ticked** category, so 1 was the right answer to the question I actually asked
+  and 2 was the answer to the one I meant. Named the category list in the fixture instead, and
+  added an assertion that states the baseline before the three build on it.
+- **Not run on Windows, and the warning has never been seen on a till.** Nothing here can be
+  exercised from the Mac beyond the logic. **First things on the till:** install this build and
+  press **Build the feed now**. If the result line reports photo addresses that did not load,
+  Settings should now show ⚠ on the Google Local Listings page with the same number, and **Fix →**
+  should land on the Product photo address box. If it names products not ticked for Website shop,
+  tick them, let the shop sync run, and build again — the warning should clear.
+- **The cause of the dead photos is still NOT confirmed against the till** (gotcha 20 says so).
+  The shop-tick count is the POS's best guess at the fix, worded as the first thing to check
+  rather than as the answer; the warning itself is true whatever the cause.
+- `?v=`: `version.js`(97), `db.js`(60), `settings-health.js`(17), `google-feed.js`(10),
+  `settings.js`(113).
 
 ### 2026-12-11 — Google accepted the feed, and then we read what it refused (POS 2.1.67)
 **Reported with Merchant Center's own *Needs attention* .csv (23 products) and four

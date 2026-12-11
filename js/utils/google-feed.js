@@ -640,6 +640,21 @@ const GoogleFeed = (() => {
       }
     }
 
+    /* WHAT THE ADDRESS CHECK FOUND, KEPT so SettingsHealth can warn about it
+       afterwards. The result line on the page says it already, but the page
+       is opened now and then while the ⚠ badge is seen every day, and a
+       product silently dropped from the feed is exactly the kind of quiet
+       failure this project keeps paying for.
+       Recorded HERE and not in syncNow because the daily scheduled build
+       calls runNow directly whenever the SFTP upload is switched off
+       (scheduler.js), so a status written only in syncNow would miss the
+       nightly run entirely — which is the run that matters. */
+    recordStatus({
+      lastBuild:        Date.now(),
+      photoUnreachable: (products && products.photoUnreachable) || 0,
+      linkUnreachable:  (products && products.linkUnreachable)  || 0,
+    });
+
     const upload = opts.upload
       ? await window.electronAPI.googleSftp('upload', { name: INVENTORY_FILE, data: inventory })
       : null;
@@ -661,6 +676,18 @@ const GoogleFeed = (() => {
   function syncStatus() {
     try { return JSON.parse(localStorage.getItem(SYNC_STATUS_KEY)) || {}; }
     catch (_) { return {}; }
+  }
+
+  /* MERGE, never replace. runNow records what the address check found and
+     syncNow records the upload's outcome — and syncNow CALLS runNow, so a
+     plain setItem of { error, lastSuccess } would wipe the counts written
+     moments earlier. One writer, so neither can clobber the other.
+     A store that refuses the write must not fail the feed build: the counts
+     are a report, and losing them is better than losing the file. */
+  function recordStatus(patch) {
+    try {
+      localStorage.setItem(SYNC_STATUS_KEY, JSON.stringify({ ...syncStatus(), ...patch }));
+    } catch (_) { /* nothing to do, and nothing worth failing a build for */ }
   }
 
   let syncing = false;
@@ -685,7 +712,7 @@ const GoogleFeed = (() => {
         : result.error;
       result.syncError = error;
       const lastSuccess = error ? syncStatus().lastSuccess : Date.now();
-      localStorage.setItem(SYNC_STATUS_KEY, JSON.stringify({ error, lastSuccess }));
+      recordStatus({ error, lastSuccess });
       return result;
     } finally {
       syncing = false;
@@ -698,7 +725,7 @@ const GoogleFeed = (() => {
     localTimestamp, availabilityFor, productAvailability, cleanTitle, isShouting,
     productId, productKey, gtinFor, excludedReason,
     fillTemplate, priceFor, feedRow, productRow, buildInventory, buildProducts,
-    verifyAddresses, applyLinkColumn,
+    verifyAddresses, applyLinkColumn, recordStatus,
     buildStore, toDelimited, runNow, syncNow, syncStatus,
   };
 })();

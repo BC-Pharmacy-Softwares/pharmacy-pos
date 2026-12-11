@@ -5105,6 +5105,9 @@ class SettingsScreen {
     const lastUpload = syncStatus.lastSuccess
       ? new Date(syncStatus.lastSuccess).toLocaleString()
       : 'None yet';
+    /* Standing count, beside the explanation rather than only in the result
+       line of a build somebody has to remember to run. */
+    const shopGap = DB.googleFeedPhotosNotOnShop ? DB.googleFeedPhotosNotOnShop(picked) : 0;
 
     content.innerHTML = `
       <div class="settings-section">
@@ -5284,6 +5287,7 @@ class SettingsScreen {
               there has a photo in the POS, an address in the feed and nothing at the far end.
               If products start disappearing from the count above, tick them for Website shop and
               let it sync.
+              ${shopGap ? `<div style="margin-top:6px;color:#664d03;"><strong>${shopGap} product${shopGap === 1 ? '' : 's'} in this feed ${shopGap === 1 ? 'has' : 'have'} a photo in the POS but ${shopGap === 1 ? 'is' : 'are'} not ticked for Website shop</strong>, so the website was never sent ${shopGap === 1 ? 'that picture' : 'those pictures'}. If your photo address points at the website, Google will not find ${shopGap === 1 ? 'it' : 'them'}.</div>` : ''}
             </div>
           </div>
         </div>
