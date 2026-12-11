@@ -271,6 +271,22 @@ const GoogleFeed = (() => {
   function excludedReason(p) {
     const flag = String(p.schedule_flag || '').trim().toLowerCase();
     if (flag === 'btc' || flag === 'btc_ctrl') return 'behind the counter';
+    /* A DIN means Health Canada licensed this as a DRUG, and on 2026-12-11
+       Merchant Center refused four of ours under Healthcare and medicines —
+       Gravol Ginger, Gravol Natural Source, Betadine Spray, Betadine Gargle,
+       every one an open-shelf OTC product. Google's Canada rule asks for
+       LegitScript or NABP accreditation, which this pharmacy does not hold,
+       so a product with a DIN cannot be published from this account however
+       ordinary it is. The website shop has refused them since 2.1.40 for its
+       own reason (no dependable Rx/OTC field); the Google feed was the only
+       route still sending them, because the CATEGORY opt-in walks the
+       catalogue directly while `getGoogleSelectedProducts` was already
+       filtered. Asks DB so there is one definition of "this is a drug".
+       NOTE this does NOT catch a natural health product carrying an NPN
+       rather than a DIN — Magnesium Citrate and Coenzyme Q10 were refused
+       the same day and would still go up. Those are an appeal, not a rule
+       (docs/google-healthcare-appeal.md). */
+    if (DB.hasDin(p)) return 'a drug (has a DIN)';
     // gotcha 13: 'N' means narcotic, it has never meant "no". Ask the one
     // helper that knows, never re-test the letter here.
     if (WebcatParser.isNarcotic(p.narcotic_indicator)) return 'narcotic or controlled';

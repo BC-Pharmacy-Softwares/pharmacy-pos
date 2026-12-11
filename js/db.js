@@ -1953,11 +1953,20 @@ const DB = (() => {
         product.din ? _normDin(product.din) : null]);
   }
 
+  /* A Drug Identification Number means Health Canada licensed this as a DRUG.
+     THE ONE PLACE that decides it, because two callers now act on it and a
+     second copy is how they would come to disagree (gotcha 12): the website
+     shop has refused DIN products since 2.1.40, and the Google feed since
+     2.1.69. An all-zero DIN is McKesson's way of writing "none". */
+  function hasDin(product) {
+    return !!String(product && product.din || '').replace(/^0+$/, '').trim();
+  }
+
   function canSyncShopProduct(product, source) {
     // The catalog has no dependable Rx/OTC field for DIN-linked records.
     const rxLabel = /\b(?:rx|prescription)\b/i;
     return !!product && product.product_status !== 'D' &&
-      !String(product.din || '').replace(/^0+$/, '').trim() &&
+      !hasDin(product) &&
       ![product.family_group, product.category, product.description].some(value => rxLabel.test(value || '')) &&
       isHandheldRetail(product, source);
   }
@@ -2718,7 +2727,7 @@ const DB = (() => {
     // Stock ledger (2.1.55)
     postStock, postStockCount, getStockHistory, getStockSummary, getStockMovements,
     stockLabel, STOCK_IN, STOCK_OUT, STOCK_SET, STOCK_TYPES, STOCK_ADJUST_TYPES, STOCK_LABELS,
-    setGoogleProduct, getGoogleSelectedProducts, googleFeedPhotosNotOnShop, canSyncShopProduct, setShopProduct, getShopProducts, productPhotoHash, productPhotoKeys, productPhotoHashes, rememberShopListings, recordWebOrder,
+    setGoogleProduct, getGoogleSelectedProducts, googleFeedPhotosNotOnShop, hasDin, canSyncShopProduct, setShopProduct, getShopProducts, productPhotoHash, productPhotoKeys, productPhotoHashes, rememberShopListings, recordWebOrder,
     getHandheldProductPage, getProductPhoto, saveHandheldProductPage, recordHandheldReceipt,
     getHandheldStock, getHandheldLowStock, getHandheldActivity, recordHandheldAdjust,
     getOrderRequests, recordOrderRequest, markOrderRequestsOrdered, removeOrderRequest,

@@ -48,7 +48,7 @@ is a Mac (this repo). **Claude cannot run the app** — the user tests on Window
 - **Must stay in sync with** `electron-app/package.json` `"version"` (that names the installer `.exe`).
 - Shown in-app on the **login screen** and **Settings top-right**.
 - Scheme: `MAJOR.MINOR.PATCH`. Most builds = PATCH bump.
-- **Current version: 2.1.68**
+- **Current version: 2.1.69**
 - When making a build, bump both files and note it in the Work Log below.
 
 ---
@@ -629,6 +629,64 @@ pharmacy-pos/
 ---
 
 ## Work Log (newest first — append new entries here)
+
+### 2026-12-11 — A DIN means a drug, and Google will not take one from us (POS 2.1.69)
+**Asked, after reading the research on Google's healthcare policy: "Yes, skip DIN".** No
+`main.js`/`preload.js` change, but **rebuild** so `resources/app/` keeps up.
+
+- **WHY, and it is settled rather than guessed.** Google's Merchant Center healthcare policy,
+  read on 2026-12-11, allows non-prescription drug listings in Canada only from merchants
+  *"accredited by the LegitScript [Healthcare Merchant Certification and Monitoring Program] or
+  the National Association of Boards of Pharmacy"* and *"also certified by Google"*. This
+  pharmacy holds none of those. **And being a physical shop is not a way out:** Google's local
+  inventory page says participants *"must adhere to Shopping ads policies"*, and the listed
+  exceptions are all shipping-related, waived because there is nothing to ship. So a DIN product
+  cannot be published from this account however ordinary it is — Merchant Center proved it on
+  2026-12-11 by refusing Gravol Ginger, Gravol Natural Source, Betadine Spray and Betadine
+  Gargle, every one an open-shelf OTC product.
+- **THE LEAK WAS THE CATEGORY OPT-IN, and that is the part worth remembering.**
+  `getGoogleSelectedProducts()` already filtered individually-ticked products through
+  `canSyncShopProduct`, which has refused DIN products since 2.1.40 — so the *individual* route
+  was clean and looked like the whole story. But `eachSelectedProduct` walks the catalogue
+  through `queryCatalogProducts` for every ticked **category**, with no such filter, so a
+  medicine reached the feed by sitting in a ticked category. Two routes into one feed, one of
+  them filtered. The rule therefore belongs in `excludedReason`, which that file already
+  describes as running *"AFTER the category opt-in, as a second net"*, and a test ticks a
+  category to prove it.
+- **ONE definition of "this is a drug", in `db.js`.** New `DB.hasDin(product)`, called by both
+  `canSyncShopProduct` and the feed's `excludedReason`. The test lifts the real function out of
+  `db.js` and injects it, so the feed is proved to ask that one rather than keep a copy — the
+  gotcha 12 rule. An **all-zero DIN is McKesson's way of writing "none"**, and reading it as a
+  DIN would have silently withdrawn the entire front shop from the feed; a test pins it.
+- **The call is unconditional, deliberately.** My first version was `DB.hasDin ? DB.hasDin(p) :
+  false`, and the whole suite passed unchanged — because the test's fake DB has no `hasDin`, so
+  the rule quietly did nothing. That is this project's recurring fault (silent success) written
+  into the fix for a different one. It now throws if the rule is missing, and the fixture
+  carries the real one.
+- **WHAT THIS DOES NOT COVER, said in the code, the guide and the page rather than left to be
+  discovered.** Google refused two Health Canada licensed **supplements** the same day under
+  *misleading claims* — Option+ Magnesium Citrate and Option+ Coenzyme Q10. Those carry an
+  **NPN**, not a DIN, so this rule does not catch them and they will go up again. They are an
+  appeal, not a rule: the POS sends no marketing text at all (the description falls back to the
+  product name), so there is no claim in the data to be misleading.
+- **`docs/google-healthcare-appeal.md` (commit `a21d095`, not part of this release)** holds the
+  drafted appeal, the six product ids and the argument, so it is not rewritten from memory. It
+  ends by asking Google to say plainly whether accreditation is required of a licensed physical
+  pharmacy submitting only local inventory — either answer is useful, and without the question a
+  refusal comes back with no reason.
+- **Tests — `tests/google-feed.test.js` 345** (was 328), new section 19, and the behaviour change
+  was **run against HEAD**: `excludedReason` on the real Gravol row returns `''` there, i.e. the
+  pre-fix tree really does publish it. Covers the reason string, blank / absent / all-zero /
+  leading-zero DINs, a drug ticked only by its category being dropped from **both** files with
+  the same reason, the one-definition rule, and that the code admits the NPN gap.
+  **All 25 suites green.**
+- **Not run on Windows.** **First thing on the till:** install this build, press **Build the feed
+  now**, and read the *Left out* line — it should now say *N a drug (has a DIN)*. Those products
+  can stay ticked; they are counted out rather than sent and disapproved.
+- **Still open, and it is not ours:** the two NPN supplements, and whether Google accepts the
+  appeal. If it does, this rule may want a switch rather than a deletion — do not simply remove
+  it without the accreditation in hand.
+- `?v=`: `version.js`(98), `db.js`(61), `google-feed.js`(11), `settings.js`(114).
 
 ### 2026-12-11 — A product dropped from the feed now lights the badge (POS 2.1.68)
 **Asked, after 2.1.67's report named the gap: "Yes, add it."** No `main.js`/`preload.js` change,

@@ -862,6 +862,7 @@ These are **never** published, whatever you tick:
 |------------|-----|
 | Anything behind the counter (BTC or controlled BTC) | Not a self-serve shelf product |
 | Anything flagged narcotic or controlled | Same |
+| **Anything that carries a DIN** | A Drug Identification Number means Health Canada licensed it as a **drug**, and Google will not take a drug — even an ordinary open-shelf one — from a pharmacy that is not accredited by LegitScript or NABP. On 2026-12-11 it refused four of ours on exactly this ground. Since v2.1.69 they are left out and counted rather than sent and disapproved. **This does not catch a natural health product with an NPN instead of a DIN** — see `docs/google-healthcare-appeal.md`. |
 | Discontinued products | No longer stocked |
 | Prescriptions | Rx never reaches the POS product list at all — it comes from WinRx |
 
@@ -1237,4 +1238,4 @@ Copy it from the old account to the new one.
 
 ---
 
-*Pharmacy POS — User & Setup Guide · v2.1.68*
+*Pharmacy POS — User & Setup Guide · v2.1.69*

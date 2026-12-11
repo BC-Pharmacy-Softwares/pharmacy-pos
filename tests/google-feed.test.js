@@ -57,6 +57,12 @@ const DBPrice = new Function('localDateStr',
   slice(dbSrc, '  function saleIsActive', '  function updateCustomProduct', 'effectivePrice') +
   '; return { effectivePrice, saleIsActive };')(d => d.toISOString().slice(0, 10));
 
+/* The REAL "is this a drug" rule, so the feed is proved to ask db.js rather
+   than keep a second copy of it. */
+const DBDin = new Function(
+  slice(dbSrc, '  function hasDin', '  function canSyncShopProduct', 'hasDin') +
+  '; return { hasDin };')();
+
 /* The REAL narcotic rule (gotcha 13: 'N' has never meant "no"). */
 const WebcatParser = new Function(
   slice(webcatSrc, '  function narcoticClass', '  function _upc', 'isNarcotic') +
@@ -66,6 +72,7 @@ const WebcatParser = new Function(
 let FAKE_DB = {};
 const DB = {
   effectivePrice: DBPrice.effectivePrice,
+  hasDin: DBDin.hasDin,
   queryCatalogProducts: o => (FAKE_DB.queryCatalogProducts || (() => ({ rows: [], pages: 1 })))(o),
   queryCustomProducts:  o => (FAKE_DB.queryCustomProducts  || (() => ({ rows: [], pages: 1 })))(o),
 };
@@ -897,6 +904,63 @@ ok('and says plainly when nothing was checked',
 ok('the guide carries the fault and what it costs',
   /Broken image link/.test(readmeSrc) && /Product page unavailable/.test(readmeSrc));
 }
+
+/* ═══ 19 ══════════════════════════════════════════════════════════════════ */
+console.log('\n19. a product with a DIN is a drug, and Google will not take it (2.1.69)');
+
+/* On 2026-12-11 Merchant Center refused four of ours under Healthcare and
+   medicines — all open-shelf OTC, all DIN-carrying. Google's Canada rule asks
+   for LegitScript or NABP accreditation this pharmacy does not hold, so a DIN
+   product cannot be published from this account however ordinary it is. */
+check('a DIN product is refused, with a reason that says why',
+  GF.excludedReason(base({ din: '02242456' })), 'a drug (has a DIN)');
+check('the Gravol that Google actually refused would now never be sent',
+  GF.productRow(base({ product_id: 9, description: 'Gravol Ginger Liquid Gel 24', din: '02248000' }), PCTX).skip,
+  'a drug (has a DIN)');
+ok('an ordinary front-shop product is untouched',
+  !GF.excludedReason(base({ din: null })));
+check('no DIN column at all is not a drug', GF.excludedReason(base({})), '');
+check('a blank DIN is not a drug',          GF.excludedReason(base({ din: '   ' })), '');
+/* McKesson writes "none" as a run of zeros, and reading that as a DIN would
+   silently withdraw the whole front shop from the feed. */
+check('an all-zero DIN is "none", not a drug', GF.excludedReason(base({ din: '0000000' })), '');
+check('but a real DIN with a leading zero IS one',
+  GF.excludedReason(base({ din: '02242456' })), 'a drug (has a DIN)');
+
+/* It must sit in excludedReason, which runs AFTER the category opt-in as a
+   second net — the category walk goes at the catalogue directly, so a rule
+   applied only to individually-ticked products would miss exactly the four
+   that were refused. */
+FAKE_DB = { queryCatalogProducts: () => ({ rows: [
+  base({ product_id: 11, mckesson_item_no: '111111', category: 'Cough & Cold', description: 'Betadine Gargle 240ml', din: '02238342' }),
+  base({ product_id: 12, mckesson_item_no: '222222', category: 'Cough & Cold', description: 'Tissues 100s' }),
+], pages: 1 }) };
+let dinBuilt = GF.buildInventory({ merchantId: '1', storeCode: '0001', categories: ['Cough & Cold'] });
+check('a drug ticked only by its CATEGORY is still left out', dinBuilt.rows.length, 1);
+check('and it is the tissues that went up', dinBuilt.rows[0].id, 'MK-222222');
+check('counted by reason, like every other exclusion',
+  dinBuilt.skipped['a drug (has a DIN)'], 1);
+dinBuilt = GF.buildProducts({ categories: ['Cough & Cold'], imageTemplate: PCTX.imageTemplate,
+  photoHashes: new Map([['catalog:11', 'aaaaaaaaaaaaaaaa1111'], ['catalog:12', 'bbbbbbbbbbbbbbbb2222']]) });
+check('the product feed leaves it out too, so the two files still agree', dinBuilt.rows.length, 1);
+check('with the same reason', dinBuilt.skipped['a drug (has a DIN)'], 1);
+
+ok('the feed asks db.js rather than keeping its own idea of what a drug is',
+  /DB\.hasDin\(/.test(feedCode) && !/\bdin\b\s*\|\|/.test(feedCode));
+ok('and it is unconditional, so a missing rule throws instead of publishing drugs',
+  !/DB\.hasDin \?/.test(feedCode));
+/* The website shop has refused DIN products since 2.1.40 for its own reason.
+   Two copies of "this is a drug" is how they would drift apart. */
+ok('db.js defines it once and both callers use that one',
+  (codeOnly(dbSrc).match(/function hasDin/g) || []).length === 1 &&
+  (codeOnly(dbSrc).match(/hasDin\(/g) || []).length >= 2);
+ok('the guide says what is left out and why',
+  /has a DIN|carries a DIN/.test(readmeSrc));
+/* Google refused two Health Canada licensed SUPPLEMENTS the same day, and an
+   NPN is not a DIN — this rule does not catch them, and the code says so
+   rather than leaving a future session to assume it does. */
+ok('the code admits the rule does not cover an NPN supplement',
+  /NPN/.test(feedSrc));
 
 checkSyncFlow().then(checkAddressVerification).then(() => {
   console.log(`\n${passed} passed, ${failed} failed\n`);

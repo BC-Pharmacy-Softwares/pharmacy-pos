@@ -5255,7 +5255,15 @@ class SettingsScreen {
             A product can be included by category or selected individually in Products. It needs a barcode, a selling
             price and a stock figure. Anything missing one of those is left out and counted, never
             guessed at &mdash; Google requires the availability you send to match the shelf.
-          </div>
+            <div style="margin-top:8px;">
+              <strong>Anything with a DIN is left out, whatever category it is in.</strong> A Drug
+              Identification Number means Health Canada licensed it as a drug, and Google will not
+              take a drug &mdash; even an ordinary open-shelf one like a Gravol or a Betadine gargle
+              &mdash; from a pharmacy that is not accredited by LegitScript or NABP. Ticking a
+              category that contains medicines is safe: they are counted out rather than sent and
+              disapproved. A natural health product carrying an <strong>NPN</strong> rather than a
+              DIN is not caught by this and may still be refused by Google.
+            </div>
         </div>
 
         <div class="form-group">
