@@ -5275,6 +5275,16 @@ class SettingsScreen {
             &mdash; if the picture does not load, Google will reject every row.
             Products with no photo in the POS are left out and counted. Leave blank and no
             product feed is written.
+            <div style="margin-top:8px;">
+              <strong>Every address is now loaded before it is published</strong>, and a product
+              whose photo will not open is left out rather than sent to Google as a dead picture.
+              <strong>A photo only reaches the website when the product is ticked for
+              &ldquo;Website shop&rdquo;</strong> &mdash; that sync is the only thing that uploads
+              one, and it is a separate tick from this feed's. So a product opted in here but not
+              there has a photo in the POS, an address in the feed and nothing at the far end.
+              If products start disappearing from the count above, tick them for Website shop and
+              let it sync.
+            </div>
           </div>
         </div>
 
@@ -5285,7 +5295,11 @@ class SettingsScreen {
           <div style="font-size:12px;color:var(--text-muted);margin-top:4px;max-width:700px;">
             Same placeholders. Optional: Google needs a landing page only for
             &ldquo;product page with in-store availability&rdquo;, not for a free local listing.
-            It is written only if every product gets one.
+            It is written only if every product gets one, and every address is loaded first
+            &mdash; if any page will not open, the whole column is left out. Google disapproves a
+            row whose page is dead, so one bad address would cost every product; leaving the
+            column out costs only a feature a free local listing never needed. Leave this blank
+            unless the website really does serve a page per product.
           </div>
         </div>
 
@@ -5552,6 +5566,16 @@ class SettingsScreen {
         `<div style="color:var(--text-muted);">${esc(p.path || '')}</div>` +
         (left ? `<div style="color:var(--text-muted);">Left out: ${left}</div>` : '') +
         (p.noBrand ? `<div style="color:#664d03;">${p.noBrand} have no brand &mdash; Google asks for one on a new product.</div>` : '') +
+        (p.photoUnreachable ? `<div style="color:#664d03;">${p.photoUnreachable} photo address${p.photoUnreachable === 1 ? '' : 'es'} did not load,` +
+          ` so ${p.photoUnreachable === 1 ? 'that product was' : 'those products were'} left out rather than sent to Google as a dead picture.` +
+          ` A photo only reaches the website when the product is ticked for <strong>Website shop</strong> too.</div>` : '') +
+        (p.linkUnreachable ? `<div style="color:#664d03;">${p.linkUnreachable} product page address did not load, so the` +
+          ` <code>link</code> column was left out of the whole file. Google disapproves a row whose page will not open,` +
+          ` and the column is all or nothing &mdash; but a page is optional for a free local listing, so the products` +
+          ` themselves are unaffected.</div>` : '') +
+        (p.unchecked ? `<div style="color:#664d03;">The photo and page addresses were published without being checked &mdash;` +
+          ` ${esc(p.unchecked)}. Google refuses a product whose picture will not load, so open one` +
+          ` <code>image_link</code> out of the file in a browser.</div>` : '') +
         `</div>`;
     }
   }

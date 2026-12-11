@@ -1003,6 +1003,9 @@ itself.
 | Feed written but nothing on Google | Check the last upload in POS and the source processing results in Merchant Center. The store code is case-sensitive. |
 | **"Invalid target customer" / "No permission to upload data for this customer"** | **Not a file fault.** Point of sale sources is Google's route for an approved data provider submitting for its retailers — see section 13d. Nothing is published until Google authorises it. |
 | An email: your request to let a provider send POS data **expired / was not received** | A provider you picked in Merchant Center sent Google nothing within 14 days, so the request was rejected. Nothing in the POS caused it and nothing in the POS fixes it. Do not re-send the request unless a real provider is connected to your stock — see section 13d. |
+| **Broken image link** on some products | The photo address in the feed does not open. Since v2.1.67 the POS loads every address before publishing it and leaves those products out instead, so the count on the Google Local Listings page will say how many. The usual cause is that **the photo was never uploaded to the website**: only the *Website shop* sync uploads one, and that is a separate tick from this feed's. Tick those products for Website shop, let it sync, then build the feed again. |
+| **Product page unavailable** on some products | The **Product page address** template is producing addresses the website does not serve. Since v2.1.67 the POS loads them first and, if any fails, leaves the `link` column out of the whole file — Google disapproves a row whose page will not open, and the column is all or nothing. The products are unaffected: a landing page is needed only for "product page with in-store availability", never for a free local listing. Clear the Product page address box unless the website really does serve a page per product. |
+| **Healthcare and medicine: prescription drugs / over-the-counter / misleading claims** | **Google's policy, not a feed fault, and nothing in the POS fixes it.** Google restricts medicines to pharmacies certified by LegitScript or NABP, and it applies that to ordinary over-the-counter stock too — antacids, Gravol, Betadine, vitamins. The only ways out are that certification or leaving those products out of the feed: untick the category in Settings → Google Local Listings, or untick the individual products in Settings → Products. |
 | ⚠ "Google has not been confirmed as accepting the inventory feed" | The daily upload is on and nobody has confirmed Merchant Center accepts it. Read the source's processing results, then tick the box on the settings page or switch the daily upload off. |
 | Products rejected in Merchant Center | Most often the store code, or a healthcare-policy category. Merchant Center names the reason per product. |
 
@@ -1234,4 +1237,4 @@ Copy it from the old account to the new one.
 
 ---
 
-*Pharmacy POS — User & Setup Guide · v2.1.66*
+*Pharmacy POS — User & Setup Guide · v2.1.67*

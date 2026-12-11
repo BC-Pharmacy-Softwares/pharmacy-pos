@@ -44,6 +44,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
 
   /** Save a base64 PDF to a local folder path — returns { ok, path?, error? } */
   googleSftp: (action, value) => ipcRenderer.invoke('google-sftp', action, value),
+  checkUrls: (urls) => ipcRenderer.invoke('check-urls', urls),
   savePdfFile: (params) => ipcRenderer.invoke('save-pdf-file', params),
 
   /** Make a McKesson PharmaClik SOAP call (runs in Node, no CORS) — returns { ok, status, body } */

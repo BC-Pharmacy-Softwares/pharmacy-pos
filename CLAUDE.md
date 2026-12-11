@@ -48,7 +48,7 @@ is a Mac (this repo). **Claude cannot run the app** — the user tests on Window
 - **Must stay in sync with** `electron-app/package.json` `"version"` (that names the installer `.exe`).
 - Shown in-app on the **login screen** and **Settings top-right**.
 - Scheme: `MAJOR.MINOR.PATCH`. Most builds = PATCH bump.
-- **Current version: 2.1.66**
+- **Current version: 2.1.67**
 - When making a build, bump both files and note it in the Work Log below.
 
 ---
@@ -319,6 +319,47 @@ pharmacy-pos/
     app market and Canada is supported, but this pharmacy's Clover is a payment terminal only —
     the POS sends it an amount, never a product list — so it holds no catalogue for that app to
     publish. Not checked on the device; inferred from how the bridge works.
+    **2026-12-11 — THE MERCHANT ROUTE IS WORKING. The first file of ours Google has ever
+    accepted.** The owner sent Merchant Center's own *Needs attention* .csv and four screenshots,
+    and they settle three questions this file has carried since 2.1.23. (1) **`pos_products.txt`
+    is registered and being read** — it is named in the *Data source* column of every row of the
+    All products table, 125 products are in the account, and products show green ✓ *"showing on
+    Google but has limited discoverability"*. (2) **The local inventory source is being read
+    too**: *Missing local inventory data*, the whole subject of 2.1.65, appears **nowhere** in a
+    23-product issue list, while *Unverified inventory* and the *Local inventory ads* traffic
+    type do — and *Unverified inventory* is Google's shelf-verification programme, which can only
+    be reached once local inventory exists. (3) **The store code must therefore be right**, since
+    no row reports an invalid or missing one. Do not re-open any of the three. The 125 are more
+    than the ~42 ours writes, so the rest are the website crawl of 2.1.52 — but every one of the
+    23 needing attention is an `MK-…`, i.e. ours.
+    **THE CEILING IS NOT TECHNICAL, AND THIS IS THE THING TO KNOW BEFORE SPENDING ANOTHER
+    RELEASE HERE.** Six of the 23 are refused under Google's **Healthcare and medicines** policy:
+    *Prescription drugs* (4 — Gravol Ginger, Gravol Natural Source, Betadine Spray, Betadine
+    Gargle), *over-the-counter* (2), *misleading claims* (2 — Magnesium Citrate, Coenzyme Q10).
+    Every one is ordinary front-shop stock, and Google's text is *"providers must be certified by
+    LegitScript or NABP"*. So gotcha 20(a)'s warning — that the policy is written around
+    accredited **online** pharmacies — is now confirmed in practice rather than feared:
+    **Google will not take a shop-counter medicine from an uncertified account, and no change to
+    this POS alters that.** The only moves are the certification or leaving those products out of
+    the feed. Do not "fix" these in code.
+    **AND THE FAULT THAT WAS OURS: the feed published two addresses it had never checked**
+    (fixed in 2.1.67). *Broken image link* on 6 products, *Product page unavailable* on 8. Both
+    the `image_link` and the `link` are built by `fillTemplate` from a template aimed at somebody
+    else's website, so the POS asserted as fact two things it had no grounds for — which is
+    precisely what rule (c) below forbids. **The likely cause of the dead photos, and a trap
+    worth naming: a photo only reaches the website through the WEBSITE SHOP sync.**
+    `getShopProducts` reads `WHERE sync_to_shop=1` and is the only caller of `uploadPhotos`,
+    while the Google feed opts in by category and `sync_to_google`. Two independent ticks, so a
+    product in the feed but not in the shop has a photo in the POS, an address in the feed and
+    nothing at the far end. **Not confirmed against the till** — the database is encrypted and
+    this is read off the code — but the fix does not depend on which cause it is.
+    `verifyAddresses` loads every address before publishing: a dead **photo** drops its product
+    (Google will not take a product with no picture anyway), a dead **page** drops the `link`
+    COLUMN and keeps every product (link is optional for a free local listing, and the column is
+    all or nothing, so one dead page would otherwise cost every row). **Every photo failing
+    writes nothing at all** rather than an empty file — that would withdraw the whole catalogue
+    from Google over one outage — and a check that cannot run publishes as before while SAYING
+    the addresses went unchecked.
     **The merchant's OWN route, which IS open:** a **primary product source** (Data sources →
     Product sources) plus a **Local product inventory data source** — **NOT a supplemental
     source**, which is what this file and the POS said from 2.1.48 to 2.1.64 and what 2.1.65
@@ -576,6 +617,92 @@ pharmacy-pos/
 ---
 
 ## Work Log (newest first — append new entries here)
+
+### 2026-12-11 — Google accepted the feed, and then we read what it refused (POS 2.1.67)
+**Reported with Merchant Center's own *Needs attention* .csv (23 products) and four
+screenshots.** ⚠ `electron-app/main.js` + `preload.js` changed (one new IPC) →
+**REBUILD REQUIRED.**
+
+- **FIRST, THE THING NOBODY HAS BEEN ABLE TO SAY SINCE 2.1.23: THE MERCHANT ROUTE WORKS.**
+  `pos_products.txt` is named in the *Data source* column of every row of the All products
+  table, the account holds 125 products, and products carry a green ✓ *"showing on Google but
+  has limited discoverability"*. **No file of ours had ever been accepted before today.** Two
+  more questions close with it: *Missing local inventory data* — the whole subject of 2.1.65 —
+  appears **nowhere** in a 23-product issue list, while *Unverified inventory* and *Local
+  inventory ads* do, and that is Google's shelf-verification programme, which is only reachable
+  once local inventory exists; and no row reports a bad store code, so **the store code is
+  right**. Steps 1 and 2 of the plan I gave the owner yesterday are both answered yes.
+- **THE CEILING IS GOOGLE'S POLICY, NOT OUR CODE, AND THAT IS THE REAL FINDING.** Six of the 23
+  are refused under **Healthcare and medicines**: *Prescription drugs* ×4 (Gravol Ginger, Gravol
+  Natural Source, Betadine Spray, Betadine Gargle), *over-the-counter* ×2, *misleading claims*
+  ×2 (Magnesium Citrate, Coenzyme Q10). Every one is ordinary front-shop stock, and Google's
+  own text is *"providers must be certified by LegitScript or NABP"*. Gotcha 20(a) has warned
+  since 2.1.23 that the policy is written around accredited **online** pharmacies; it is now
+  confirmed rather than feared. **No change to this POS fixes any of them** — the moves are that
+  certification or unticking those products. The entry says so rather than letting a future
+  session spend a release on it.
+- **AND THE HALF THAT WAS OURS: the feed published two addresses it had never checked.**
+  *Broken image link* on 6 products, *Product page unavailable* on 8. `fillTemplate` builds both
+  the `image_link` and the `link` from a template aimed at somebody else's website, so the POS
+  asserted as fact two things it had no grounds for — **which is exactly what rule (c) of gotcha
+  20 forbids, and I wrote that rule.** New `verifyAddresses` loads every address before the file
+  is written.
+- **The two failures cost deliberately different things, and the asymmetry is the design.** A
+  dead **photo** drops its product — Google will not take a product with no picture, so a row
+  with a broken one is disapproved anyway. A dead **page** drops the `link` COLUMN and keeps
+  every product: `link` is optional for a free local listing, and the column is all or nothing
+  (*"If you do not provide a valid link, your products will be disapproved"*), so one dead page
+  would otherwise cost all 42 rows to save a feature this account never needed.
+- **TWO WAYS THIS COULD HAVE BEEN WORSE THAN THE BUG, both guarded.** If **every** photo address
+  fails, that is a website that is down or a template that is wrong, not forty products that
+  lost their picture overnight — so it writes **nothing** and leaves yesterday's file in place,
+  rather than publishing an empty feed that withdraws the whole catalogue from Google. And if
+  the check **cannot run** (no desktop bridge, no network, an answer this build cannot read) it
+  publishes as before and **says on the page that the addresses went unchecked** — a silent
+  fall-back to the old behaviour is how this fault survived from 2.1.48 to 2.1.66.
+- **THE LIKELY CAUSE OF THE DEAD PHOTOS IS A TRAP WORTH NAMING, and it is NOT confirmed.** A
+  photo only reaches the website through the **Website shop** sync: `getShopProducts` reads
+  `WHERE sync_to_shop=1` and is the only caller of `uploadPhotos`, while the Google feed opts in
+  by category and `sync_to_google`. **Two independent ticks**, so a product in the feed but not
+  in the shop has a photo in the POS, an address in the feed and nothing at the far end. That is
+  read off the code, not off the till — the database is encrypted and this is a Mac — so it is
+  recorded as the likely cause and the page says it in those terms. **The fix does not depend on
+  which cause it is**, which is the point of checking the address rather than guessing at it.
+- **The new IPC is the one place an arbitrary address from the renderer is fetched, so it is
+  narrow on purpose:** http(s) only, no credentials in the address, HEAD (one GET retry for a
+  host that answers 403/405/501, or a working photo would be reported broken), the body thrown
+  away unread, an 8-second timeout, 6 connections at a time, 400 addresses at most, and the
+  **private network refused outright** through the same `isPrivateIPv4` the terminal socket uses
+  — a feed template must never become a way to reach WinRx or the Clover bridge from a settings
+  box. The refusal is on the address **as written**: a public name resolving to a private
+  address is not caught, and the comment says so instead of implying otherwise.
+- **Tests — new `tests/google-url-check.test.js`, 41**, the real block lifted out of `main.js`
+  and run against a **real http server over the real fetch** (only the address is swapped past
+  the guard, which rightly refuses 127.0.0.1): a 200, a 404, a host that refuses HEAD being
+  retried with GET and passing, a host that never answers giving up inside the limit, the body
+  never downloaded, and every private/loopback/link-local/file:/data:/sign-in address refused
+  while `172.32` and a public name that merely looks local are not. Plus de-duplication, the
+  cap, and the concurrency ceiling measured rather than asserted.
+  **`tests/google-feed.test.js` 328** (was 292), new section 18: both products kept when the
+  addresses load, the six and the eight reproduced as the two distinct outcomes, the brand count
+  re-made after a row goes, every photo failing writing nothing, all three
+  cannot-check paths still publishing and still reporting, and the link-column rule proved to
+  live in one function. **All 24 suites green.**
+- **Two assertions of mine were wrong rather than the code. Eighteenth time.** One expected the
+  brand count to fall to 0 when both fixture products were brandless, so 2→1 was correct and my
+  fixture was the fault; the other matched the page's wording with a `.{0,20}` gap across a
+  template expression that is twice that. Both now test the claim — a brandless row that really
+  goes, and the sentence a pharmacist reads — rather than a guessed shape.
+- **Not run on Windows, and the address check has never met the real website.** It is exercised
+  against a local http server here. **First things on the till:** install this build, press
+  **Build the feed now**, and read the new lines under the product count — they will say how
+  many photo addresses did not load and whether the `link` column was dropped. Then open one
+  `image_link` out of `pos_products.txt` in a browser to confirm the check agrees with what you
+  see. If the photo count is high, tick those products for **Website shop** and let it sync.
+- **Still the next real gap, unchanged:** `SettingsHealth` warns when the store code is blank but
+  not when it is a twenty-digit Business Profile ID. Today's evidence says this install's store
+  code is now right, so it is no longer urgent here — but it is still a hole.
+- `?v=`: `version.js`(96), `google-feed.js`(9), `settings.js`(112).
 
 ### 2026-12-10 — The Pointy request expired, and that closes the question (POS 2.1.66)
 **Reported with a screenshot of a Merchant Center email: *"Your request to allow Pointy to provide

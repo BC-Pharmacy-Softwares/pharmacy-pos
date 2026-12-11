@@ -180,6 +180,77 @@ function terminalSocketExchange(netLib, opts, log, hooks) {
 }
 /* TERMINAL-SOCKET-END */
 
+/* CHECK-URL-BEGIN  (tests/google-url-check.test.js extracts this block) */
+
+/* The Google product feed publishes a photo address and a product page
+   address for every row, both built from a template against somebody else's
+   website, so the POS cannot know either one resolves. On 2026-12-11 Merchant
+   Center refused six products for a photo that would not load and eight for a
+   page that would not; every one of those addresses had been asserted as a
+   fact by a feed that never looked. This is where it looks.
+
+   It is also the ONE place an arbitrary address from the renderer is fetched,
+   so it is deliberately narrow: http(s) only, no credentials in the address,
+   the body thrown away unread, a hard timeout, and the private network
+   refused outright - a settings box must never become a way to probe the
+   pharmacy's own network or WinRx. The refusal is on the address AS WRITTEN:
+   a public name that resolves to a private address is not caught, which is
+   worth knowing rather than assuming otherwise. */
+const URL_CHECK_TIMEOUT_MS  = 8000;
+const URL_CHECK_CONCURRENCY = 6;
+const URL_CHECK_MAX         = 400;
+
+function urlCheckRefusal(raw) {
+  let u;
+  try { u = new URL(String(raw || '').trim()); } catch (_) { return 'not a web address'; }
+  if (u.protocol !== 'https:' && u.protocol !== 'http:') return 'not an http address';
+  if (u.username || u.password) return 'the address carries a sign-in';
+  const host = u.hostname.replace(/^\[|\]$/g, '').toLowerCase();
+  if (host === 'localhost' || host.endsWith('.localhost')) return 'a local address';
+  if (host === '::1' || /^(fe80:|fc|fd)/i.test(host))      return 'a local address';
+  if (isPrivateIPv4(host))                                  return 'a local address';
+  return '';
+}
+
+async function checkOneUrl(url, fetchImpl) {
+  const refusal = urlCheckRefusal(url);
+  if (refusal) return { url, ok: false, status: 0, reason: refusal };
+  const once = async (method) => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), URL_CHECK_TIMEOUT_MS);
+    try {
+      const res = await fetchImpl(url, { method, redirect: 'follow', signal: controller.signal });
+      try { if (res && res.body && res.body.cancel) await res.body.cancel(); } catch (_) {}
+      return res;
+    } finally { clearTimeout(timer); }
+  };
+  try {
+    let res = await once('HEAD');
+    /* A host that does not implement HEAD answers 403/405/501 to an address
+       that is perfectly good over GET. One retry, rather than reporting a
+       working photo as broken and dropping the product. */
+    if (res && !res.ok && [403, 405, 501].includes(res.status)) res = await once('GET');
+    const ok = !!(res && res.ok);
+    return { url, ok, status: (res && res.status) || 0,
+             reason: ok ? '' : `the server answered ${(res && res.status) || 0}` };
+  } catch (e) {
+    const timedOut = e && (e.name === 'AbortError' || e.name === 'TimeoutError');
+    return { url, ok: false, status: 0,
+             reason: timedOut ? 'no answer in 8 seconds' : 'could not be reached' };
+  }
+}
+
+async function checkUrlList(urls, fetchImpl) {
+  const list = [...new Set((Array.isArray(urls) ? urls : [])
+    .map(u => String(u || '').trim()).filter(Boolean))].slice(0, URL_CHECK_MAX);
+  const out = [];
+  let next = 0;
+  await Promise.all(Array.from({ length: Math.min(URL_CHECK_CONCURRENCY, list.length) },
+    async () => { while (next < list.length) { const i = next++; out.push(await checkOneUrl(list[i], fetchImpl)); } }));
+  return out;
+}
+/* CHECK-URL-END */
+
 let activeTerminalExchange = null;
 
 function appendTerminalLog(line) {
@@ -1056,6 +1127,13 @@ function registerIpcHandlers() {
     } finally {
       activeTerminalExchange = null;
     }
+  });
+
+  /* Used by the Google product feed before it publishes an address. Reads
+     nothing but the status line; see the CHECK-URL block for the limits. */
+  ipcMain.handle('check-urls', async (_, urls) => {
+    try { return { ok: true, results: await checkUrlList(urls, fetch) }; }
+    catch (e) { return { ok: false, error: e.message }; }
   });
 
   ipcMain.handle('terminal-socket-cancel', () => {

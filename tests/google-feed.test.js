@@ -76,7 +76,7 @@ const GF = new Function('DB', 'WebcatParser',
               cleanTitle, isShouting, productId, productKey, gtinFor,
               fillTemplate, priceFor, excludedReason, feedRow, productRow, buildInventory,
               buildProducts, buildStore, toDelimited, LOCAL_INVENTORY_COLUMNS,
-              inventoryColumns };`)(DB, WebcatParser);
+              inventoryColumns, verifyAddresses, applyLinkColumn };`)(DB, WebcatParser);
 
 const CTX = { merchantId: '112339909', storeCode: '0001', currency: 'CAD', timestamp: '2026-11-30T05:00:00-08:00' };
 const base = extra => Object.assign({
@@ -797,7 +797,108 @@ ok('the provider-request explanation lives on the page only, never a second copy
   !/Pointy|14 days|data provider account/.test(gfCode));
 
 
-checkSyncFlow().then(() => {
+/* ═══ 18 ══════════════════════════════════════════════════════════════════ */
+async function checkAddressVerification() {
+console.log('\n18. an address is loaded before it is published (2.1.67)');
+
+/* Two products, each with its own photo, so a dead one can be told from a
+   live one rather than inferred from a single row. */
+const VCTX = { imageTemplate: 'https://shop.example.com/p/{source}-{pid}-{hash16}.jpg',
+  linkTemplate: 'https://shop.example.com/product/{id}',
+  photoHashes: new Map([['catalog:7', 'aaaaaaaaaaaaaaaa1111'], ['catalog:8', 'bbbbbbbbbbbbbbbb2222']]) };
+const IMG7  = 'https://shop.example.com/p/catalog-7-aaaaaaaaaaaaaaaa.jpg';
+const IMG8  = 'https://shop.example.com/p/catalog-8-bbbbbbbbbbbbbbbb.jpg';
+const twoProducts = () => {
+  FAKE_DB = { queryCatalogProducts: () => ({ rows: [
+    base({ product_id: 7, mckesson_item_no: '123456', description: 'Vitamin D 1000 IU', category: 'Skin', brand: 'Option+' }),
+    base({ product_id: 8, mckesson_item_no: '842393', description: 'Tiger Balm Patches', category: 'Skin', brand: '' }),
+  ], pages: 1 }) };
+  return GF.buildProducts({ categories: ['Skin'], imageTemplate: VCTX.imageTemplate,
+    linkTemplate: VCTX.linkTemplate, photoHashes: VCTX.photoHashes });
+};
+/* A checker that answers from a set of dead addresses, and records what it
+   was asked — the feed must not ask once per product for one shared address. */
+const checker = (dead) => { const asked = []; const fn = async (urls) => {
+  asked.push(...urls); return new Map(urls.map(u => [u, !dead.includes(u)])); }; fn.asked = asked; return fn; };
+
+const built = twoProducts();
+check('the fixture really built two rows', built.rows.length, 2);
+ok('and the pre-check build still publishes both addresses unchecked',
+  built.rows.every(r => r.image_link && r.link));
+
+let chk = checker([]);
+let v = await GF.verifyAddresses(twoProducts(), chk);
+check('every address loading leaves both products in place', v.rows.length, 2);
+ok('nothing is reported as unreachable', !v.photoUnreachable && !v.linkUnreachable);
+ok('and the link column survives', v.columns.includes('link'));
+check('each distinct address was asked for exactly once', chk.asked.length, new Set(chk.asked).size);
+check('both photos and both pages were asked about', chk.asked.length, 4);
+
+/* THE SIX PRODUCTS MERCHANT CENTER REFUSED ON 2026-12-11. */
+v = await GF.verifyAddresses(twoProducts(), checker([IMG8]));
+check('a product whose photo will not load is left out', v.rows.length, 1);
+check('and it is the one with the dead photo that went', v.rows[0].image_link, IMG7);
+check('it is counted as unreachable', v.photoUnreachable, 1);
+check('and counted among the reasons on the page, like every other exclusion',
+  v.skipped['photo address did not load'], 1);
+check('the build counted the brandless row', built.noBrand, 1);
+check('and the count is re-made after it goes, so it cannot describe a row that is not there',
+  v.noBrand, 0);
+
+/* Every photo failing is a website that is down, not forty products that
+   lost their picture overnight. Publishing an empty file would withdraw the
+   lot from Google. */
+v = await GF.verifyAddresses(twoProducts(), checker([IMG7, IMG8]));
+check('no photo loading writes nothing at all', v.rows.length, 0);
+ok('and says why, naming both causes', /website is down|photo address is wrong/.test(v.error || ''));
+ok('the count is still reported', v.photoUnreachable === 2);
+
+/* THE EIGHT. A dead page costs the column, never the products: Google
+   disapproves a row whose page will not open, and link is optional for a
+   free local listing. */
+v = await GF.verifyAddresses(twoProducts(), checker(['https://shop.example.com/product/MK-842393']));
+check('a dead product page keeps every product', v.rows.length, 2);
+ok('but the link column is dropped from the file', !v.columns.includes('link'));
+ok('and from every row, not just the dead one', v.rows.every(r => !r.link));
+check('with the count reported', v.linkUnreachable, 1);
+ok('the photos were not blamed for it', !v.photoUnreachable);
+
+/* A check that cannot run must publish as before and SAY so. Falling back
+   silently is how this lasted from 2.1.48 to 2.1.66. */
+for (const [name, bad] of [['no checker at all', undefined],
+                           ['a checker that throws', async () => { throw new Error('offline'); }],
+                           ['an answer in a shape this build cannot read', async () => ['yes']]]) {
+  v = await GF.verifyAddresses(twoProducts(), bad);
+  check(`${name}: both products are still published`, v.rows.length, 2);
+  ok(`${name}: and the page is told they were not checked`, !!v.unchecked);
+}
+
+v = await GF.verifyAddresses({ error: 'no photo address', rows: [], columns: [] }, checker([]));
+check('a build that already failed is left exactly as it was', v.error, 'no photo address');
+
+ok('the write path checks the addresses before it writes the file',
+  /verifyAddresses\(\s*buildProducts\(/.test(feedSrc));
+ok('and the renderer answers null when it cannot check, never an empty verdict',
+  /checkUrls !== 'function'\) return null/.test(feedSrc));
+/* One place decides whether the column is written, so the build and the
+   check cannot come to different answers about it. */
+ok('the link-column rule lives in one function called by both',
+  (feedSrc.match(/applyLinkColumn\(/g) || []).length === 3);
+
+ok('the page reports a photo that would not load, and what it cost',
+  /photoUnreachable/.test(setSrc) && /did not load/.test(setSrc) &&
+  /left out rather than sent to Google as a dead picture/.test(setSrc));
+ok('and says a photo only reaches the website through the Website shop tick',
+  /only reaches the website when the product is ticked/.test(setSrc));
+ok('the page reports a dropped link column without implying products were lost',
+  /linkUnreachable/.test(setSrc) && /products[\s\S]{0,40}themselves are unaffected/.test(setSrc));
+ok('and says plainly when nothing was checked',
+  /published without being checked/.test(setSrc));
+ok('the guide carries the fault and what it costs',
+  /Broken image link/.test(readmeSrc) && /Product page unavailable/.test(readmeSrc));
+}
+
+checkSyncFlow().then(checkAddressVerification).then(() => {
   console.log(`\n${passed} passed, ${failed} failed\n`);
   process.exitCode = failed ? 1 : 0;
 }).catch(error => {

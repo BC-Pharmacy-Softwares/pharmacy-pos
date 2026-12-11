@@ -455,9 +455,90 @@ const GoogleFeed = (() => {
       if (!result.row.brand) out.noBrand++;
       out.rows.push(result.row);
     });
-    if (out.rows.length && out.rows.every(r => r.link)) out.columns.push('link');
-    else out.rows.forEach(r => { delete r.link; });
+    applyLinkColumn(out);
     return out;
+  }
+
+  /* 'link' is all or nothing: Google says a row without a valid one is
+     disapproved, so the column is written only when EVERY row has one.
+     verifyAddresses can delete links after the fact, so the decision lives
+     here rather than twice (gotcha 12's rule, in a small place). */
+  function applyLinkColumn(out) {
+    const at = out.columns.indexOf('link');
+    if (out.rows.length && out.rows.every(r => r.link)) {
+      if (at < 0) out.columns.push('link');
+    } else {
+      if (at >= 0) out.columns.splice(at, 1);
+      out.rows.forEach(r => { delete r.link; });
+    }
+  }
+
+  /* THE ADDRESSES ARE CHECKED BEFORE THEY ARE PUBLISHED, and this is the one
+     place that decides what a dead one costs.
+
+     Both addresses are built from a template against a website this POS does
+     not own, so until now the feed asserted two facts it had no grounds for.
+     On 2026-12-11 Merchant Center answered: six products refused for a photo
+     that would not load, eight for a page that would not. Rule (c) of gotcha
+     20 has said since 2.1.23 that an unknown is left out and counted, never
+     sent as a fact, and an address nobody has checked is exactly that.
+
+     `check` takes a list of addresses and answers a Map url -> true/false.
+     It is injected so this is testable without a network, and so a build with
+     no desktop bridge behind it degrades to the old behaviour rather than to
+     nothing. A dead PHOTO drops its product, because Google will not take a
+     product without a picture anyway. A dead PAGE drops the link COLUMN and
+     keeps every product, because link is optional for a free local listing -
+     losing the online product-page feature is cheaper than losing the rows. */
+  async function verifyAddresses(built, check) {
+    if (!built || built.error || !built.rows.length) return built;
+    if (typeof check !== 'function') { built.unchecked = 'they were not checked'; return built; }
+
+    const wanted = [...new Set([...built.rows.map(r => r.image_link),
+      ...built.rows.map(r => r.link)].filter(Boolean))];
+    let verdict = null;
+    try { verdict = await check(wanted); } catch (_) { verdict = null; }
+    /* Not reachable, no bridge, or an answer in a shape this build does not
+       understand: publish as before and SAY the addresses are unchecked. A
+       silent fall-back to the old behaviour is how this fault lasted from
+       2.1.48 to now. */
+    if (!(verdict instanceof Map)) { built.unchecked = 'they could not be checked'; return built; }
+    const good = url => verdict.get(url) === true;
+
+    const kept = built.rows.filter(r => good(r.image_link));
+    const lost = built.rows.length - kept.length;
+    /* Every photo failing is a website that is down or a template that is
+       wrong - not forty products that lost their picture overnight. Writing
+       an empty product feed would withdraw the lot from Google, which is far
+       worse than leaving yesterday's in place, so it refuses instead. */
+    if (lost && !kept.length) {
+      built.rows = [];
+      built.photoUnreachable = lost;
+      built.error = 'Not one photo address loaded, so nothing was written and the last product feed stays as it is. Either the website is down or the Product photo address is wrong.';
+      return built;
+    }
+    if (lost) {
+      built.photoUnreachable = lost;
+      built.skipped['photo address did not load'] =
+        (built.skipped['photo address did not load'] || 0) + lost;
+      built.rows = kept;
+      /* Counted during the build, so it describes rows that have since gone. */
+      built.noBrand = kept.filter(r => !r.brand).length;
+    }
+    built.linkUnreachable = built.rows.filter(r => r.link && !good(r.link)).length;
+    if (built.linkUnreachable) built.rows.forEach(r => { delete r.link; });
+    applyLinkColumn(built);
+    return built;
+  }
+
+  /* The renderer's half: null whenever the check cannot run, which
+     verifyAddresses reads as "unchecked" rather than as "every address is
+     bad". Packaged desktop only - the browser build has no bridge. */
+  async function checkUrlsVia(urls) {
+    if (!window.electronAPI || typeof window.electronAPI.checkUrls !== 'function') return null;
+    const res = await window.electronAPI.checkUrls(urls);
+    if (!res || !res.ok || !Array.isArray(res.results)) return null;
+    return new Map(res.results.map(r => [r.url, !!r.ok]));
   }
 
   function buildStore(opts = {}) {
@@ -540,8 +621,10 @@ const GoogleFeed = (() => {
        inventory file, which is the one that changes every day. */
     let products = null;
     if (imageTpl) {
-      products = buildProducts({ categories, selected, imageTemplate: imageTpl,
-        linkTemplate: linkTpl, photoHashes: await DB.productPhotoHashes() });
+      products = await verifyAddresses(
+        buildProducts({ categories, selected, imageTemplate: imageTpl,
+          linkTemplate: linkTpl, photoHashes: await DB.productPhotoHashes() }),
+        opts.checkUrls || checkUrlsVia);
       if (!products.error && products.rows.length) {
         const file = await window.electronAPI.savePdfFile({
           base64:     _b64(toDelimited(products.columns, products.rows)),
@@ -615,6 +698,7 @@ const GoogleFeed = (() => {
     localTimestamp, availabilityFor, productAvailability, cleanTitle, isShouting,
     productId, productKey, gtinFor, excludedReason,
     fillTemplate, priceFor, feedRow, productRow, buildInventory, buildProducts,
+    verifyAddresses, applyLinkColumn,
     buildStore, toDelimited, runNow, syncNow, syncStatus,
   };
 })();
