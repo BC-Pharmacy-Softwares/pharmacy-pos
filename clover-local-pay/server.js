@@ -252,6 +252,7 @@ function connect() {
     if (sock !== ws) return;
     opened    = true;
     lastHeard = Date.now();
+    lastError = null;
     console.log('[clover] Connected — sending PAIRING_REQUEST');
     // Use wsSend so PAIRING_REQUEST gets the same packageName as all other messages
     wsSend('PAIRING_REQUEST', {
@@ -313,7 +314,7 @@ function connect() {
     pairingStatus = 'disconnected';
     if (opened) {
       console.log('[clover] WebSocket closed.');
-      lastError = lastError || 'The Clover closed the connection. Reconnecting…';
+      if (authToken) lastError = lastError || 'The Clover closed the connection. Reconnecting…';
     }
     failPending();
     if (was === 'awaiting_code') {
@@ -388,8 +389,11 @@ function notReadyMessage() {
   if (pairingStatus === 'awaiting_code') {
     return `The Clover is asking to be paired again. Enter ${pairingCodeToShow} on the Clover, or go to Settings → Card Terminal.`;
   }
+  // Reachability first: "not paired" sends staff to a button that cannot work
+  // while the terminal is not answering at all.
+  if (lastError) return lastError;
   if (!authToken) return 'The Clover is not paired. Go to Settings → Card Terminal and press Pair with Device.';
-  return lastError || `No answer from the Clover at ${CLOVER_DEVICE_IP}.`;
+  return `No answer from the Clover at ${CLOVER_DEVICE_IP}.`;
 }
 
 /* Shared front half of a sale and a refund. Returns true when the terminal is
@@ -834,6 +838,7 @@ app.get('/clover/pair/status', (req, res) => {
     status:      pairingStatus,
     paired:      isLinked(),
     pairingCode: pairingCodeToShow || null,  // 4-digit code for user to enter on Clover
+    message:     lastError,                  // why no code is coming
   });
 });
 

@@ -2495,6 +2495,8 @@ class SettingsScreen {
           if (d.pairingCode && codeDisplay.textContent !== d.pairingCode) {
             codeDisplay.textContent = d.pairingCode;
             codeHint.textContent    = 'Type this code on the Clover device screen';
+          } else if (!d.pairingCode) {
+            codeHint.textContent    = d.message || 'Waiting for code from device…';
           }
         } catch(_) {}
       }, 2000);

@@ -48,7 +48,7 @@ is a Mac (this repo). **Claude cannot run the app** — the user tests on Window
 - **Must stay in sync with** `electron-app/package.json` `"version"` (that names the installer `.exe`).
 - Shown in-app on the **login screen** and **Settings top-right**.
 - Scheme: `MAJOR.MINOR.PATCH`. Most builds = PATCH bump.
-- **Current version: 2.1.70**
+- **Current version: 2.1.71**
 - When making a build, bump both files and note it in the Work Log below.
 
 ---
@@ -638,6 +638,21 @@ pharmacy-pos/
 ---
 
 ## Work Log (newest first — append new entries here)
+
+### 2026-12-14 — "Not paired" was hiding "not there" (POS 2.1.71)
+**Reported after installing 2.1.70: still not connecting; Test and Reconnect both say "The Clover is
+not paired".** `server.js` changed → **rebuild.**
+
+- **The message was mine and it misled.** 2.1.70 reported a missing pairing BEFORE a network
+  fault, so a terminal that did not answer at all still told staff to press Pair. The network
+  reason comes first now, and the Pair window shows it instead of waiting silently for a code.
+- **The actual fault that day was the ROUTER, and restarting it fixed it.** The Clover showed the
+  right IP (192.168.0.155), yet neither the till (wired, .102) nor the Mac (Wi-Fi) could reach it:
+  `Test-NetConnection 192.168.0.155 -Port 12345` on the till said False. So some of the bad
+  mornings may have been this, not the retry bug 2.1.70 fixed; nobody can say how many.
+  **Run that command on the till FIRST next time** — False means network, and no POS change or
+  pairing can help.
+- Tests: `tests/clover-reconnect.test.js` 20. `?v=`: `version.js`(100), `settings.js`(116).
 
 ### 2026-12-14 — The Clover connects itself in the morning (POS 2.1.70)
 **Reported: "our clover integration via Network Pay Display is not stable. sometimes in morning,

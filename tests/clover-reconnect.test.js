@@ -257,6 +257,18 @@ test('first pairing: the code is shown, and the screen is told when it succeeds'
   assert.equal(fs.readFileSync(path.join(b.dir, '.clover-token'), 'utf8'), 'new-token');
 });
 
+test('an unpaired terminal that cannot be reached says so, not just "not paired"', async () => {
+  const b = boot({ token: null, device: 'off' });
+  await b.advance(3000);
+  assert.match(b.status().message, /No answer from the Clover at 192\.168\.0\.155/);
+  b.call('POST /clover/pair/start');
+  await b.advance(3000);
+  assert.match(b.call('GET /clover/pair/status').data.message, /No answer/);
+  b.st.device = 'mute';                      // reachable now, only unpaired
+  await b.advance(11_000);
+  assert.match(b.status().message, /not paired/);
+});
+
 test('the log carries no pairing token or cardholder data, and is dated', async () => {
   const b = boot();
   await b.advance(1000);
