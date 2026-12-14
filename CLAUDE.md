@@ -48,7 +48,7 @@ is a Mac (this repo). **Claude cannot run the app** — the user tests on Window
 - **Must stay in sync with** `electron-app/package.json` `"version"` (that names the installer `.exe`).
 - Shown in-app on the **login screen** and **Settings top-right**.
 - Scheme: `MAJOR.MINOR.PATCH`. Most builds = PATCH bump.
-- **Current version: 2.1.71**
+- **Current version: 2.1.72**
 - When making a build, bump both files and note it in the Work Log below.
 
 ---
@@ -638,6 +638,19 @@ pharmacy-pos/
 ---
 
 ## Work Log (newest first — append new entries here)
+
+### 2026-12-14 — The narcotic count sheet prints as a form (POS 2.1.72)
+**Reported: "Narcotic Blind Count sheet is not being printed properly on Letter size paper."**
+No `main.js`/`preload.js` change, but **rebuild** so `resources/app/` keeps up.
+
+- **Page 1 was nearly empty.** `report-print.js` put `page-break-inside: avoid` on every section, so
+  a table longer than the space left moved whole to page 2. Reproduced with 70 drugs through
+  headless Chrome. This hit EVERY long report, not only this one. Tables now break between rows;
+  KPI and signature blocks still stay together.
+- **"Write the quantity in the box" — there were no boxes.** A table section that gives `widths`
+  prints as a form: borders, fixed columns, taller rows. Drug names on the sheet are escaped too.
+- Tests: `tests/printing.test.js` 14. Rendered at 70 and 3 drugs on Letter; **not seen on the
+  pharmacy's printer.** `?v=`: `version.js`(101), `narcotics.js`(7 screen), `report-print.js`(3).
 
 ### 2026-12-14 — "Not paired" was hiding "not there" (POS 2.1.71)
 **Reported after installing 2.1.70: still not connecting; Test and Reconnect both say "The Clover is

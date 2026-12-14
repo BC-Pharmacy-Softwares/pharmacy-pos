@@ -118,6 +118,10 @@ const ReportPrint = (() => {
         border-top: 2px solid #666;
         background: ${footBg};
       }
+      /* ── A table to be written on by hand: boxes, and room for a pen ── */
+      .rpt-form { table-layout: fixed; }
+      .rpt-form th, .rpt-form td { border: 1px solid #777; padding: 4px 6px; }
+      .rpt-form tbody td { height: 30px; overflow-wrap: anywhere; }
       .text-right  { text-align: right !important; }
       .text-center { text-align: center !important; }
       /* ── Footer ── */
@@ -134,7 +138,12 @@ const ReportPrint = (() => {
       @media print {
         body { background: #fff !important; }
         .no-print { display: none !important; }
-        .rpt-section { page-break-inside: avoid; }
+        /* Not on a section holding a table: a list longer than the space left
+           was pushed whole onto page 2, leaving page 1 with only the header.
+           Tables break between rows, and the heading stays with the first. */
+        .rpt-section:not(.rpt-section-table) { page-break-inside: avoid; }
+        .rpt-section-title { page-break-after: avoid; }
+        tr { page-break-inside: avoid; }
       }`;
   }
 
@@ -207,9 +216,13 @@ const ReportPrint = (() => {
           return `<td${right ? ' class="text-right"' : ''}>${cell}</td>`;
         }).join('')}</tr></tfoot>` : '';
 
-        return `<div class="rpt-section">
+        /* widths: ['34%', …] makes it a form to fill in by hand. */
+        const cols = sec.widths
+          ? `<colgroup>${sec.widths.map(w => `<col style="width:${w}">`).join('')}</colgroup>` : '';
+
+        return `<div class="rpt-section rpt-section-table">
           ${sec.title ? `<div class="rpt-section-title">${sec.title}</div>` : ''}
-          <table>${thead}${tbody}${tfoot}</table>
+          <table${sec.widths ? ' class="rpt-form"' : ''}>${cols}${thead}${tbody}${tfoot}</table>
         </div>`;
       }
 

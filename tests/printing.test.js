@@ -232,3 +232,32 @@ test('name tags do not feed a blank label either', () => {
   assert.ok(/height:\$\{p\.h\}mm/.test(block),
     'and the page box has a real height, unlike the shelf sheet before 2.1.60');
 });
+
+/* ───────────────────────── long tables and the count sheet (2.1.72) ──── */
+
+test('a long table starts on page 1, and the count sheet has boxes to write in', async () => {
+  let doc = '';
+  const RP = new Function('window', 'navigator', 'Config', REPORT_PRINT + '; return ReportPrint;')(
+    { open: () => ({ document: { write: d => { doc = d; }, close() {} } }) },
+    { language: 'en-CA' }, { get: async () => '' });
+
+  await RP.printReport([
+    { type: 'table', title: 'T', headers: ['A', 'B'], widths: ['60%', '40%'], rows: [['1', '2']] },
+    { type: 'html', html: 'sign here' }], {}, {});
+  // "avoid" on a table's section pushes the whole list to page 2.
+  assert.doesNotMatch(doc, /\.rpt-section\s*\{\s*page-break-inside/);
+  assert.match(doc, /\.rpt-section:not\(\.rpt-section-table\) \{ page-break-inside: avoid/);
+  assert.match(doc, /class="rpt-section rpt-section-table"/);
+  assert.match(doc, /<table class="rpt-form"><colgroup><col style="width:60%">/);
+  assert.match(doc, /\.rpt-form td \{ border: 1px solid/);
+
+  await RP.printReport([{ type: 'table', headers: ['A'], rows: [['1']] }], {}, {});
+  assert.match(doc, /<table><thead>/, 'an ordinary report table is unchanged');
+
+  const sheet = read('js/screens/narcotics.js');
+  const at = sheet.indexOf("headers: ['Drug', 'DIN', 'Unit', 'Counted', 'Initials', 'Notes']");
+  assert.ok(at > 0, 'the count sheet was found');
+  const widths = sheet.slice(at, at + 250).match(/widths:\s*\[([^\]]+)\]/)[1].match(/\d+/g).map(Number);
+  assert.equal(widths.length, 6);
+  assert.equal(widths.reduce((a, b) => a + b), 100);
+});

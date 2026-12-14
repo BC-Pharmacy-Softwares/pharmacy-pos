@@ -521,8 +521,10 @@ class NarcoticsScreen {
           box. Do not copy from the computer — the book figure is entered afterwards.</p>` },
         { type: 'table', title: 'Narcotic & controlled count sheet',
           headers: ['Drug', 'DIN', 'Unit', 'Counted', 'Initials', 'Notes'],
+          widths:  ['43%', '11%', '10%', '12%', '9%', '15%'],
           rows: rows.map(r => [
-            `${r.drug_name}${r.strength ? ' ' + r.strength : ''}`, r.din || '—', r.unit_label,
+            _narcEsc(`${r.drug_name}${r.strength ? ' ' + r.strength : ''}`),
+            _narcEsc(r.din || '—'), _narcEsc(r.unit_label),
             '&nbsp;', '&nbsp;', '&nbsp;']) },
         { type: 'html', html: `<p style="margin-top:24px;font-size:12px;">
             Counted by: ______________________  CPBC #: ____________  Date: ____________<br><br>

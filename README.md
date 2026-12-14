@@ -1253,4 +1253,4 @@ Copy it from the old account to the new one.
 
 ---
 
-*Pharmacy POS — User & Setup Guide · v2.1.71*
+*Pharmacy POS — User & Setup Guide · v2.1.72*
