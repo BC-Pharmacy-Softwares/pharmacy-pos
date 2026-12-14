@@ -246,6 +246,16 @@
     Scheduler.start();
     ShopSync.start();
 
+    /* Until 2.1.70 the bridge kept the terminal's address in the install folder,
+       which every update deletes. The POS has its own copy; hand it back. */
+    Config.getAll().then(c => {
+      if ((c.terminal_type || 'clover') !== 'clover' || !c.clover_device_ip) return;
+      return window.electronAPI?.restoreCloverEnv?.({
+        CLOVER_DEVICE_IP: c.clover_device_ip, CLOVER_DEVICE_PORT: c.clover_device_port,
+        CLOVER_POS_ID: c.clover_pos_id, PORT: c.clover_service_port,
+      });
+    }).catch(e => console.warn('Clover settings restore failed:', e.message));
+
     // Wire auto-lock
     Auth.setLockCallback(() => navigate('login'));
 

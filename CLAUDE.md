@@ -48,7 +48,7 @@ is a Mac (this repo). **Claude cannot run the app** — the user tests on Window
 - **Must stay in sync with** `electron-app/package.json` `"version"` (that names the installer `.exe`).
 - Shown in-app on the **login screen** and **Settings top-right**.
 - Scheme: `MAJOR.MINOR.PATCH`. Most builds = PATCH bump.
-- **Current version: 2.1.69**
+- **Current version: 2.1.70**
 - When making a build, bump both files and note it in the Work Log below.
 
 ---
@@ -583,6 +583,15 @@ pharmacy-pos/
     with `minWidth: 1100` can never fit. Tests: `node tests/printing.test.js`,
     `node tests/screens.test.js`.
 
+25. **THE CLOVER LINK: anything a bridge must remember lives in `userData/clover`, and `ws` is
+    only ever replaced through `dropSocket()`.** `clover-local-pay/` sits inside the install
+    folder, which every update deletes — the device IP and the pairing token were both kept there
+    until 2.1.70, so each release silently un-paired the terminal. Every socket handler starts
+    `if (sock !== ws) return`, because an old socket's late `close` used to overwrite the state of
+    the one that replaced it. Nothing may send a transaction without `claimTerminal()`, and the
+    heartbeat must never cut a link with a card in progress. In `main.js`, a child's `exit` may
+    only clear `cloverProcess` if it still IS that child. Tests: `node tests/clover-reconnect.test.js`.
+
 ---
 
 ## What's Been Built (feature state)
@@ -629,6 +638,50 @@ pharmacy-pos/
 ---
 
 ## Work Log (newest first — append new entries here)
+
+### 2026-12-14 — The Clover connects itself in the morning (POS 2.1.70)
+**Reported: "our clover integration via Network Pay Display is not stable. sometimes in morning,
+its really hard to connect them."** ⚠ `main.js` + `preload.js` + `server.js` changed →
+**REBUILD REQUIRED.** Gotcha 25 holds the rules.
+
+- **ROOT CAUSE — a failed connection attempt was never followed by another one.** The `close`
+  handler scheduled a retry only if the link had been `paired`/`ready`; a FAILED attempt closes
+  from `connecting`, which fell into the branch that did nothing. So a terminal asleep when the
+  POS opened, or away longer than 5 s, was lost until the app was restarted. Reproduced by running
+  the new test against HEAD: one attempt in 60 s, and no more ever. It now retries for as long as
+  the POS is open (2 s rising to 10 s).
+- **A sleeping terminal does not close its socket**, and nothing checked. The till believed it was
+  ready and the first sale waited 90 s. There is a 5 s ping now, and 20 s of silence means
+  reconnect — but only for a terminal that has ever answered a ping, so one that does not support
+  them is not cut off for ever, and never while a card is in progress.
+- **Every app update deleted the device IP and the pairing** (gotcha 25). Both moved to userData,
+  and the POS hands its own saved copy of the IP back at start-up (`restore-clover-env`). **This
+  one update will still need ONE pairing**: the old token is in the folder the installer removes.
+- **A bridge could outlive the POS.** Save Clover Device killed the old bridge, whose late `exit`
+  then nulled the reference to the NEW one, so closing the app left it running with the port and
+  the terminal; the next launch's bridge died on the port. Fixed by identity, plus an IPC channel
+  the bridge exits on. A bridge that crashes is now restarted; before, it stayed dead.
+- **A sale checks the link first** and reconnects if it must, up to 15 s, before anything is sent.
+  Cancelling during that wait means the card is never asked for. Failures say which of the causes
+  it is. A link lost mid-card now says it **may have gone through**, and the refund message no
+  longer tells staff to refund on the Clover without looking first.
+- **Settings → Card Terminal → Reconnect**, which keeps the pairing. Pair was the only button, and
+  it forgot the saved token, so pressing it in frustration made things worse. The Pair window also
+  never showed success: it polled for `paired`, a state that lasts milliseconds before `ready`.
+- **The bridge log was not safe to send, though the guide said so.** The `RAW ←` line bypassed the
+  redaction and wrote first6, cardholder name, expiry and the pairing token. Redacted now, and
+  every line is dated. **Logs written before 2.1.70 still hold it** — don't pass those around.
+- **Tests — new `tests/clover-reconnect.test.js`, 19**, the real `server.js` against a simulated
+  terminal and clock, plus the real process code out of `main.js`. Also run by hand over real TLS
+  WebSockets: late start, drop mid-sale, and a frozen process (noticed in 23 s, back 2 s after it
+  woke). All 26 suites green.
+- **NOT tried with a real Clover.** Unknown: whether Network Pay Display answers pings (if it does
+  not, silence is not detected and only the retry half helps), and whether it restarts by itself
+  after the Clover reboots. `clover-bridge.log` will show both — look for "gone quiet".
+- **Still possible, and not ours: the router giving the Clover a new IP overnight.** Reserve it.
+- **Found, not touched:** `/clover/display-order` still demands `paired`, so the cart has
+  effectively never been shown on the Clover's screen.
+- `?v=`: `version.js`(99), `clover.js`(7), `pos.js`(100), `settings.js`(115), `app.js`(21).
 
 ### 2026-12-11 — A DIN means a drug, and Google will not take one from us (POS 2.1.69)
 **Asked, after reading the research on Google's healthcare policy: "Yes, skip DIN".** No

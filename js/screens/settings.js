@@ -131,6 +131,7 @@ const SETTINGS_SEARCH = [
   { t: 'Clover device IP address',          tab: 'clover', sel: '#cl-device-ip',       k: 'card terminal payment debit credit' },
   { t: 'Pair with Clover',                  tab: 'clover', sel: '#btn-clover-pair',    k: 'pairing code terminal' },
   { t: 'Test the card terminal',            tab: 'clover', sel: '#btn-ping-clover',    k: 'clover connection' },
+  { t: 'Reconnect the Clover',               tab: 'clover', sel: '#btn-clover-reconnect', k: 'not connecting offline disconnected morning terminal' },
   { t: 'POS station name',                  tab: 'clover', sel: '#cl-pos-id',          k: 'clover' },
   { t: 'Card terminal log',                 tab: 'clover', sel: '#cl-log-path',        k: 'clover bridge log diagnostics troubleshoot card payment receipt details' },
   { t: 'Ask to print or email a receipt',   tab: 'printer', sel: '#sel-receipt-mode',  k: 'after sale receipt print email both none prompt automatic' },
@@ -2206,10 +2207,14 @@ class SettingsScreen {
         </div>
         <div class="form-group">
           <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+            <button class="btn btn-outline btn-sm" id="btn-clover-reconnect">&#8635; Reconnect</button>
             <button class="btn btn-primary btn-sm" id="btn-clover-pair">&#128279; Pair with Device</button>
             <span id="clover-pair-status" style="font-size:13px;"></span>
           </div>
           <div class="text-muted mt-2" style="font-size:12px;">
+            The POS reconnects by itself whenever the Clover comes back. If it does not, press
+            <strong>Reconnect</strong> first — it keeps the pairing. <strong>Pair</strong> is only for a
+            new device, or when the Clover asks for a code.<br>
             On the Clover device: open <strong>Network Pay Display</strong> → press <strong>Start</strong>,
             then click Pair here. Enter the manager password on the device — a 4-digit code will appear.
           </div>
@@ -2318,12 +2323,28 @@ class SettingsScreen {
       try {
         await Config.set('clover_local_url', url);
         const data = await CloverAPI.ping();
-        resultEl.textContent = data.ok ? `✓ Paired and ready (${data.status})` : `⚠ Service running — status: ${data.status}`;
+        resultEl.textContent = data.ok ? `✓ Paired and ready (${data.status})` : `⚠ Not connected — ${data.message || data.status}`;
         resultEl.style.color = data.ok ? 'var(--success)' : 'var(--warning)';
       } catch(e) {
         resultEl.textContent = `✗ Cannot reach service: ${e.message}`;
         resultEl.style.color = 'var(--danger)';
       }
+    });
+
+    content.querySelector('#btn-clover-reconnect').addEventListener('click', async (e) => {
+      const btn = e.currentTarget;
+      const out = content.querySelector('#clover-pair-status');
+      btn.disabled    = true;
+      out.textContent = 'Reconnecting…';
+      out.style.color = 'var(--text-muted)';
+      try {
+        await CloverAPI.connect({ force: true });
+        out.textContent = '✓ Connected';
+        out.style.color = 'var(--success)';
+      } catch (err) {
+        out.textContent = '⚠ ' + err.message;
+        out.style.color = 'var(--danger)';
+      } finally { btn.disabled = false; }
     });
 
     content.querySelector('#btn-clover-pair').addEventListener('click', async () => {

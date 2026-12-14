@@ -1248,7 +1248,7 @@ class POSScreen {
             // Non-cancel error — warn but still create the record
             console.warn('Clover refund error:', cloverErr.message);
             errEl.style.display = 'block';
-            errEl.textContent   = `⚠ Card terminal error: ${cloverErr.message} — record saved, process card refund manually on Clover.`;
+            errEl.textContent   = `⚠ Card terminal error: ${cloverErr.message} — record saved. Check the Clover: if the refund did not go through, process it there manually.`;
           }
         }
 
@@ -2231,6 +2231,8 @@ class POSScreen {
       });
 
       try {
+        setMsg('Connecting to the Clover…');
+        await CloverAPI.connect({ signal: controller.signal });
         setMsg('Showing order on terminal…');
         await CloverAPI.displayOrder(this._cart, totals, externalId).catch(() => {});
         setMsg(cardEntryMethods === CloverAPI.CARD_ENTRY.MANUAL
@@ -2287,6 +2289,8 @@ class POSScreen {
       });
 
       try {
+        setMsg('Connecting to the Clover…');
+        await CloverAPI.connect({ signal: controller.signal });
         setMsg('Showing order on terminal…');
         await CloverAPI.displayOrder(this._cart, totals, externalId).catch(() => {});
         setMsg(cardEntryMethods === CloverAPI.CARD_ENTRY.MANUAL

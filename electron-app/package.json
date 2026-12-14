@@ -1,6 +1,6 @@
 {
   "name": "pharmacy-pos",
-  "version": "2.1.69",
+  "version": "2.1.70",
   "description": "Pharmacy POS",
   "main": "main.js",
   "author": "Pharmacy POS",
@@ -77,6 +77,7 @@
           "!setup.bat",
           "!setup.sh",
           "!clover-local-pay/.env",
+          "!clover-local-pay/.clover-token",
           "!clover-local-pay/README.md",
           "!clover-local-pay/public/**"
         ]

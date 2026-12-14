@@ -47,6 +47,8 @@ let mainWindow    = null;
 let server        = null;
 let sqlPool       = null;
 let cloverProcess = null;
+let cloverRestartTimer = null;
+let cloverFailures     = 0;
 
 /* ------------------------------------------------------------------
    Start Clover Local Pay bridge (clover-local-pay/server.js)
@@ -261,6 +263,39 @@ function appendTerminalLog(line) {
   } catch (_) {}
 }
 
+/* Device settings + pairing token. These lived beside server.js, inside the
+   install folder — which every update deletes, so each new version forgot the
+   terminal and had to be set up and paired again (2.1.70). */
+function getCloverDataDir() {
+  const dir = path.join(app.getPath('userData'), 'clover');
+  fs.mkdirSync(dir, { recursive: true });
+  return dir;
+}
+
+function readCloverIp(envPath) {
+  try {
+    const m = fs.readFileSync(envPath, 'utf8').match(/^CLOVER_DEVICE_IP\s*=\s*(\d+\.\d+\.\d+\.\d+)/m);
+    return m ? m[1] : null;
+  } catch (_) { return null; }
+}
+
+function writeCloverEnv(vals) {
+  const envPath = path.join(getCloverDataDir(), '.env');
+  fs.writeFileSync(envPath,
+    `CLOVER_DEVICE_IP=${vals.CLOVER_DEVICE_IP || ''}\n` +
+    `CLOVER_DEVICE_PORT=${vals.CLOVER_DEVICE_PORT || '12345'}\n` +
+    `CLOVER_POS_ID=${vals.CLOVER_POS_ID || 'PharmacyPOS'}\n` +
+    `PORT=${vals.PORT || '3001'}\n`, 'utf8');
+  console.log('[clover] device settings saved:', envPath);
+}
+
+function stopCloverBridge() {
+  clearTimeout(cloverRestartTimer);
+  const child = cloverProcess;
+  cloverProcess = null;            // first, so its exit is not mistaken for a crash
+  if (child) { try { child.kill(); } catch (_) {} }
+}
+
 function startCloverBridge() {
   const cloverDir = app.isPackaged
     ? path.join(process.resourcesPath, 'app', 'clover-local-pay')
@@ -272,32 +307,24 @@ function startCloverBridge() {
     return;
   }
 
-  // Ensure .env exists — create a blank one if missing so server.js doesn't crash
-  const envPath     = path.join(cloverDir, '.env');
-  const envExample  = path.join(cloverDir, '.env.example');
+  const dataDir = getCloverDataDir();
+  const envPath = path.join(dataDir, '.env');
+
+  // Carry over settings saved beside server.js by an older version, if they survived.
   if (!fs.existsSync(envPath)) {
-    // Copy from .env.example if available, otherwise write minimal placeholder
-    if (fs.existsSync(envExample)) {
-      fs.copyFileSync(envExample, envPath);
-      console.log('Clover bridge: created .env from .env.example');
-    } else {
-      fs.writeFileSync(envPath,
-        '# Set CLOVER_DEVICE_IP to your Clover terminal IP address\n' +
-        'CLOVER_DEVICE_IP=\nCLOVER_DEVICE_PORT=12345\nCLOVER_POS_ID=PharmacyPOS\nPORT=3001\n');
-      console.log('Clover bridge: created blank .env');
+    const oldIp = readCloverIp(path.join(cloverDir, '.env'));
+    if (oldIp && oldIp !== '192.168.1.100') {          // the .env.example placeholder
+      fs.copyFileSync(path.join(cloverDir, '.env'), envPath);
+      const oldToken = path.join(cloverDir, '.clover-token');
+      if (fs.existsSync(oldToken)) fs.copyFileSync(oldToken, path.join(dataDir, '.clover-token'));
     }
   }
 
-  // Only start if a real device IP is configured
-  const envContent = fs.readFileSync(envPath, 'utf8');
-  const ipMatch    = envContent.match(/CLOVER_DEVICE_IP\s*=\s*(\d+\.\d+\.\d+\.\d+)/);
-  if (!ipMatch || ipMatch[1] === '192.168.1.100') {
-    console.log('Clover bridge: no real device IP in .env — skipping. Configure in Settings → API Credentials → Clover.');
+  stopCloverBridge();
+  if (!readCloverIp(envPath)) {
+    console.log('Clover bridge: no device IP yet — skipping. Configure in Settings → Card Terminal.');
     return;
   }
-
-  // Kill any existing bridge process before (re)starting
-  if (cloverProcess) { try { cloverProcess.kill(); } catch(_) {} cloverProcess = null; }
 
   console.log('Starting Clover Local Pay bridge (in-app, using Electron runtime)...');
 
@@ -305,43 +332,45 @@ function startCloverBridge() {
   // including the terminal's full payment payload — was discarded, and a card
   // problem could not be diagnosed at all (CLAUDE.md 1.4.12). Send its output to
   // a log file instead, trimmed when it gets large so it cannot grow unbounded.
-  let stdioTarget = 'ignore';
+  let fd = null;
   try {
     const logPath = getCloverLogPath();
     try {
       const st = fs.statSync(logPath);
       if (st.size > 2 * 1024 * 1024) fs.truncateSync(logPath, 0);
     } catch (_) { /* no log yet */ }
-    const fd = fs.openSync(logPath, 'a');
+    fd = fs.openSync(logPath, 'a');
     fs.writeSync(fd, `\n=== bridge started ${new Date().toISOString()} ===\n`);
-    stdioTarget = ['ignore', fd, fd];
   } catch (e) {
     console.warn('Clover bridge: could not open log file —', e.message);
   }
+  const out = fd == null ? 'ignore' : fd;
 
   // Run the bridge with Electron's OWN bundled Node runtime — no separate Node.js
   // install needed. ELECTRON_RUN_AS_NODE=1 makes the app binary behave as plain Node.
-  cloverProcess = spawn(process.execPath, [serverJs], {
+  const child = spawn(process.execPath, [serverJs], {
     cwd:   cloverDir,
-    env:   { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
-    stdio: stdioTarget,
+    env:   { ...process.env, CLOVER_DATA_DIR: dataDir, ELECTRON_RUN_AS_NODE: '1' },
+    // 'ipc' is how the bridge notices the POS has gone, even after a crash.
+    stdio: ['ignore', out, out, 'ipc'],
     detached: false,
   });
+  if (fd != null) { try { fs.closeSync(fd); } catch (_) {} }   // the child has its own copy
+  const startedAt = Date.now();
+  cloverProcess = child;
 
-  cloverProcess.on('error', (err) => {
-    console.warn('Clover bridge spawn error:', err.message, '— trying system node as fallback');
-    try {
-      cloverProcess = spawn('node', [serverJs], {
-        cwd: cloverDir, env: { ...process.env }, stdio: stdioTarget, detached: false,
-      });
-      cloverProcess.on('error', e => console.warn('Clover bridge unavailable:', e.message));
-    } catch (e) { console.warn('Clover bridge unavailable:', e.message); }
-  });
-
-  cloverProcess.on('exit', (code) => {
-    console.log('Clover bridge exited with code', code);
+  const down = (why) => {
+    console.warn('Clover bridge stopped:', why);
+    // Replaced or stopped on purpose. Clearing cloverProcess here regardless is
+    // how a restarted bridge was lost track of and outlived the app.
+    if (cloverProcess !== child) return;
     cloverProcess = null;
-  });
+    cloverFailures = Date.now() - startedAt > 60000 ? 0 : cloverFailures + 1;
+    clearTimeout(cloverRestartTimer);
+    cloverRestartTimer = setTimeout(startCloverBridge, Math.min(1000 * 2 ** cloverFailures, 30000));
+  };
+  child.on('error', err  => { if (!child.pid) down(err.message); });
+  child.on('exit',  code => down('exit code ' + code));
 }
 
 /* ------------------------------------------------------------------
@@ -1148,19 +1177,25 @@ function registerIpcHandlers() {
     } catch (e) { return { path: null, dir: null, exists: false, error: e.message }; }
   });
 
+  /* At start-up the POS offers the terminal settings it has saved. Used only if
+     the bridge has none, so an update can never leave the terminal unset. */
+  ipcMain.handle('restore-clover-env', async (_, vals) => {
+    try {
+      if (!vals?.CLOVER_DEVICE_IP || readCloverIp(path.join(getCloverDataDir(), '.env'))) {
+        return { ok: true, restored: false };
+      }
+      writeCloverEnv(vals);
+      startCloverBridge();
+      return { ok: true, restored: true };
+    } catch (e) {
+      console.error('[clover] restore-clover-env error:', e.message);
+      return { ok: false, error: e.message };
+    }
+  });
+
   ipcMain.handle('save-clover-env', async (_, vals) => {
     try {
-      const cloverDir = app.isPackaged
-        ? path.join(process.resourcesPath, 'app', 'clover-local-pay')
-        : path.join(__dirname, '..', 'clover-local-pay');
-      const envPath = path.join(cloverDir, '.env');
-      const content =
-        `CLOVER_DEVICE_IP=${vals.CLOVER_DEVICE_IP || ''}\n` +
-        `CLOVER_DEVICE_PORT=${vals.CLOVER_DEVICE_PORT || '12345'}\n` +
-        `CLOVER_POS_ID=${vals.CLOVER_POS_ID || 'PharmacyPOS'}\n` +
-        `PORT=${vals.PORT || '3001'}\n`;
-      fs.writeFileSync(envPath, content, 'utf8');
-      console.log('[clover] .env updated from Settings:', envPath);
+      writeCloverEnv(vals);
 
       // Restart the bridge with the new config
       startCloverBridge();
@@ -2702,7 +2737,7 @@ app.whenReady().then(() => {
 
 app.on('window-all-closed', () => {
   handheld?.stop();
-  if (cloverProcess) { try { cloverProcess.kill(); } catch(_) {} }
+  stopCloverBridge();
   if (server) server.close();
   if (sqlPool) sqlPool.close().catch(() => {});
   app.quit();

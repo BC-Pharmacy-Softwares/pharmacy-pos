@@ -52,6 +52,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
 
   /** Write Clover .env from Settings and restart the bridge — returns { ok, error? } */
   saveCloverEnv: (vals) => ipcRenderer.invoke('save-clover-env', vals),
+  /** Same values, used at start-up only if the bridge has no device IP — returns { ok, restored } */
+  restoreCloverEnv: (vals) => ipcRenderer.invoke('restore-clover-env', vals),
   /** Where the Clover bridge writes its log — { path, dir, exists } */
   getCloverLogPath: () => ipcRenderer.invoke('get-clover-log-path'),
   /** Card-terminal socket (Moneris): { host, port, data|null, timeoutMs, idleMs, ackMaxLen, label }

@@ -333,7 +333,13 @@ confirmed, use **Standalone terminal** with the same device.
 | Service Port | Default | `3001` |
 
 Click **Save Clover Device** → the payment bridge restarts automatically →
-click **Pair with Device** → enter the 4-digit code shown on the Clover screen.
+click **Pair with Device** → a 4-digit code appears in the POS → type it on the Clover.
+
+You only pair **once**. The POS reconnects by itself whenever the Clover comes back — after a
+night asleep, a restart or a Wi-Fi drop — and since v2.1.70 the pairing survives app updates too.
+
+> **Give the Clover a fixed IP address.** The POS finds it by IP, and a router can hand out a
+> different one overnight. In the router, add a **DHCP reservation** for the Clover.
 
 **Card terminal log.** Further down the same page is the path to `clover-bridge.log`, with an
 **📂 Open folder** button. It records everything the terminal sends back. If a card problem
@@ -1150,9 +1156,18 @@ Console tab → read the red error.
 - Make sure SQL Server allows **SQL Authentication** (Mixed Mode)
 
 ### Clover not connecting / red indicator
-- Open **Network Pay Display** on the Clover device and press Start
-- Settings → Card Terminal → confirm the device IP matches → Save Clover Device → Pair with Device
-- Both the PC and Clover must be on the same network
+1. Wake the Clover, open **Network Pay Display** and press Start. The POS retries every few
+   seconds, so give it about 15 seconds.
+2. Settings → Card Terminal → **Test** says what is wrong: no answer, Network Pay Display not
+   running, or not paired.
+3. Compare the **IP on the Clover's screen** with the one in the POS. If it changed, enter the new
+   one → **Save Clover Device**, then reserve it in the router so it cannot change again.
+4. Press **Reconnect** — it keeps the pairing. Use **Pair with Device** only for a new device, or
+   if the Clover asks for a code.
+5. Both the PC and the Clover must be on the same network.
+
+If the connection drops **while a card is being run**, look at the Clover before trying again: the
+payment may have gone through.
 
 ### Manual Card Entry doesn't show the keypad
 1. On the Clover device: **Setup → Payments** → make sure manual card entry is enabled
@@ -1238,4 +1253,4 @@ Copy it from the old account to the new one.
 
 ---
 
-*Pharmacy POS — User & Setup Guide · v2.1.69*
+*Pharmacy POS — User & Setup Guide · v2.1.70*

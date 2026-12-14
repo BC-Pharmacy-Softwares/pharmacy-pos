@@ -41,6 +41,13 @@ const CloverAPI = (() => {
     return resp.json();
   }
 
+  /* Wait until the terminal is really connected, reconnecting if it has gone
+     quiet. Throws with the reason if it cannot. force = drop and start again.
+     Never loses the saved pairing. */
+  async function connect({ signal = null, force = false } = {}) {
+    return _post('/clover/connect', { force }, signal);
+  }
+
   /* Show cart on the customer-facing terminal display.
      All monetary values are strings per Clover display-order spec. */
   async function displayOrder(items, totals, orderId) {
@@ -100,5 +107,5 @@ const CloverAPI = (() => {
     }, signal);
   }
 
-  return { isConfigured, ping, displayOrder, sale, cancel, refund, CARD_ENTRY };
+  return { isConfigured, ping, connect, displayOrder, sale, cancel, refund, CARD_ENTRY };
 })();

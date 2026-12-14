@@ -8,17 +8,34 @@
  *   1. On Clover: open "Network Pay Display" app → press Start
  *   2. Copy .env.example → .env, set CLOVER_DEVICE_IP
  *   3. npm start
- *   4. In POS Settings → API Credentials → Clover → click "Pair with Device"
+ *   4. In POS Settings → Card Terminal → click "Pair with Device"
  */
 
 'use strict';
 
-require('dotenv').config();
+const fs        = require('fs');
+const path      = require('path');
+
+/* Where the device settings and the pairing token live. The app passes a folder
+   in userData: this folder is inside the install directory, which every update
+   deletes — so each new version used to forget the terminal and its pairing. */
+const DATA_DIR = process.env.CLOVER_DATA_DIR || __dirname;
+
+require('dotenv').config({ path: path.join(DATA_DIR, '.env') });
 
 const express   = require('express');
 const WebSocket = require('ws');
-const fs        = require('fs');
-const path      = require('path');
+
+// A log with no times cannot answer "what happened this morning?"
+for (const level of ['log', 'error']) {
+  const write = console[level].bind(console);
+  console[level] = (...args) => write(new Date().toISOString(), ...args);
+}
+
+/* Never outlive the POS. An orphaned bridge keeps the port and the terminal, so
+   the next launch's bridge cannot start and the till talks to the stale one. */
+if (process.send) process.on('disconnect', () => process.exit(0));
+
 const { v4: uuidv4 } = require('uuid');
 
 const {
@@ -64,7 +81,7 @@ function normalizeCardEntry(v) {
 
 if (!CLOVER_DEVICE_IP) {
   console.log('[clover] CLOVER_DEVICE_IP not set — starting in offline mode (payment terminal not connected).');
-  console.log('[clover] Configure the device IP in Settings → API Credentials → Clover, then restart.');
+  console.log('[clover] Configure the device IP in Settings → Card Terminal, then restart.');
   // Start Express anyway so the POS can detect service is running (just not connected to device)
   const app = require('express')();
   app.use((req, res, next) => { res.setHeader('Access-Control-Allow-Origin','*'); res.setHeader('Access-Control-Allow-Methods','GET,POST,OPTIONS'); if(req.method==='OPTIONS'){res.sendStatus(204);return;} next(); });
@@ -77,7 +94,7 @@ if (!CLOVER_DEVICE_IP) {
 }
 
 const WSS_URL     = `wss://${CLOVER_DEVICE_IP}:${CLOVER_DEVICE_PORT}/remote_pay`;
-const TOKEN_FILE  = path.join(__dirname, '.clover-token');
+const TOKEN_FILE  = path.join(DATA_DIR, '.clover-token');
 const APP_ID          = 'com.pharmacypos.register';
 // packageName expected by the Clover Network Pay Display WebSocket router.
 // From Clover SDK source (WebSocketCloverDeviceConfiguration.getMessagePackageName):
@@ -96,6 +113,26 @@ let pendingSale         = null;  // {resolve, reject, timer}
 let pendingRefund       = null;  // {resolve, reject, timer}
 let reconnectTimer      = null;
 
+// ── Keeping the connection alive ──────────────────────────────────────────
+
+const HEARTBEAT_MS   = 5_000;    // ping the terminal this often
+const DEAD_AFTER_MS  = 20_000;   // nothing heard for this long = the link is dead
+const HANDSHAKE_MS   = 10_000;   // give up on one connection attempt
+const PAIR_REPLY_MS  = 20_000;   // connected, but no answer to our saved pairing
+const RETRY_MIN_MS   = 2_000;
+const RETRY_MAX_MS   = 10_000;
+const READY_WAIT_MS  = 15_000;   // how long a sale waits for a reconnect
+
+let lastHeard          = 0;      // when the terminal last sent anything, pongs included
+let deviceAnswersPings = false;  // only trust silence from a device that has ever ponged
+let pairedAt           = 0;
+let retryCount         = 0;
+let lastError          = null;   // why we are not connected, in words for the till
+let starting           = null;   // a sale/refund waiting for the link: { cancelled }
+
+const isLinked = () => pairingStatus === 'ready' || pairingStatus === 'paired';
+const delay    = ms => new Promise(r => setTimeout(r, ms));
+
 // ── Token persistence ─────────────────────────────────────────────────────
 
 function loadToken() {
@@ -109,8 +146,12 @@ function loadToken() {
 
 function saveToken(token) {
   authToken = token;
-  try { fs.writeFileSync(TOKEN_FILE, token, 'utf8'); } catch (_) {}
-  console.log('[clover] Pairing token saved.');
+  try {
+    fs.writeFileSync(TOKEN_FILE, token, 'utf8');
+    console.log('[clover] Pairing token saved.');
+  } catch (e) {
+    console.error('[clover] Could NOT save the pairing token — it will have to be paired again:', e.message);
+  }
 }
 
 function clearToken() {
@@ -135,28 +176,82 @@ function wsSend(method, payload = {}) {
   return true;
 }
 
-function scheduleReconnect() {
+/* Keep trying for as long as the POS is open. Until 2.1.70 a FAILED attempt was
+   never followed by another one: a terminal that was asleep or off when the POS
+   started, or that stayed away longer than 5 seconds, was lost until the app was
+   restarted. */
+function scheduleReconnect(ms) {
   if (reconnectTimer) return;
-  reconnectTimer = setTimeout(() => {
-    reconnectTimer = null;
-    if (pairingStatus !== 'paired' && pairingStatus !== 'connecting') {
-      console.log('[clover] Auto-reconnecting…');
-      connect();
-    }
-  }, 5000);
+  if (ms == null) ms = Math.min(RETRY_MIN_MS * 2 ** Math.min(retryCount, 10), RETRY_MAX_MS);
+  retryCount++;
+  reconnectTimer = setTimeout(() => { reconnectTimer = null; connect(); }, ms);
+}
+
+function stopReconnect() {
+  clearTimeout(reconnectTimer);
+  reconnectTimer = null;
+}
+
+/* The link went away with a card in progress. Nobody here knows whether it was
+   charged, so say that rather than inviting a second attempt. */
+function failPending() {
+  const fail = (p, what) => {
+    clearTimeout(p.timer);
+    p.reject(Object.assign(
+      new Error(`The connection to the Clover dropped during the ${what}. Look at the Clover before ` +
+                `trying again — the ${what} may have gone through.`),
+      { code: 'DISCONNECTED' }));
+  };
+  const sale = pendingSale, refund = pendingRefund;
+  pendingSale = pendingRefund = null;
+  if (sale)   fail(sale, 'payment');
+  if (refund) fail(refund, 'refund');
+}
+
+/* Abandon the current socket. `ws` is cleared first, so the old socket's late
+   'close' event cannot touch the connection that replaces it. */
+function dropSocket() {
+  const old = ws;
+  ws = null;
+  pairingStatus = 'disconnected';
+  stopReconnect();
+  failPending();
+  if (old) old.terminate();
+}
+
+function explainError(err) {
+  const text = `${err.code || ''} ${err.message || ''}`;
+  if (/ECONNREFUSED/.test(text)) {
+    return `The Clover at ${CLOVER_DEVICE_IP} is on, but Network Pay Display is not running. Open it on the Clover and tap Start.`;
+  }
+  if (/EHOSTUNREACH|ENETUNREACH|EHOSTDOWN|ETIMEDOUT|timed out/i.test(text)) {
+    return `No answer from the Clover at ${CLOVER_DEVICE_IP}. Check it is awake and on the network, and that the IP shown on its Network Pay Display screen is still ${CLOVER_DEVICE_IP}.`;
+  }
+  return `Could not connect to the Clover at ${CLOVER_DEVICE_IP}: ${err.message}`;
 }
 
 function connect() {
   if (ws && (ws.readyState === WebSocket.CONNECTING || ws.readyState === WebSocket.OPEN)) return;
+  stopReconnect();
 
   pairingStatus = 'connecting';
-  console.log(`[clover] Connecting to ${WSS_URL}`);
+  // Retries run all night; log the first few, then only now and then.
+  const chatty = retryCount < 3 || retryCount % 60 === 0;
+  if (chatty) console.log(`[clover] Connecting to ${WSS_URL}` + (retryCount ? ` (retry ${retryCount})` : ''));
 
-  ws = new WebSocket(WSS_URL, {
+  let opened    = false;
+  let pairTimer = null;
+  const sock = ws = new WebSocket(WSS_URL, {
     rejectUnauthorized: false,   // Clover uses a self-signed cert on the local network
+    handshakeTimeout:   HANDSHAKE_MS,
   });
 
-  ws.on('open', () => {
+  const heard = () => { lastHeard = Date.now(); clearTimeout(pairTimer); };
+
+  sock.on('open', () => {
+    if (sock !== ws) return;
+    opened    = true;
+    lastHeard = Date.now();
     console.log('[clover] Connected — sending PAIRING_REQUEST');
     // Use wsSend so PAIRING_REQUEST gets the same packageName as all other messages
     wsSend('PAIRING_REQUEST', {
@@ -166,20 +261,41 @@ function connect() {
       authenticationToken:  authToken || null,
       supportsShowOnDevice: true,
     });
+    /* A half-awake terminal can accept the connection and then say nothing. Only
+       with a saved token: a first pairing waits on somebody typing the manager
+       password, which must not be cut short. */
+    if (authToken) {
+      pairTimer = setTimeout(() => {
+        if (sock !== ws) return;
+        console.log('[clover] No answer to the saved pairing — reconnecting.');
+        lastError = 'The Clover accepted the connection but did not answer. Restart Network Pay Display on it.';
+        dropSocket();
+        scheduleReconnect();
+      }, PAIR_REPLY_MS);
+    }
   });
 
-  ws.on('message', (raw) => {
+  sock.on('pong', () => {
+    if (sock !== ws) return;
+    deviceAnswersPings = true;
+    heard();
+  });
+
+  sock.on('message', (raw) => {
+    if (sock !== ws) return;
+    heard();
     const text = raw.toString('utf8');
     let msg;
     try { msg = JSON.parse(text); } catch (_) { return; }
-    // Log full raw message for debugging (truncated)
     // Clover's envelope opens with a run of null fields (asyncInfo, attachment,
     // attachmentEncoding …), so a 300-char cap spent the whole budget on
     // boilerplate and cut off the payload — and often the method too, which made
     // the log useless for diagnosing a card fault (CLAUDE.md 1.4.13).
     if (msg.method !== 'ACK') {
-      const preview = text.length > 8000 ? text.substring(0, 8000) + '…[truncated]' : text;
-      console.log(`[clover] RAW ← method=${msg.method || '?'} ${preview}`);
+      // Redacted: this log is meant to be safe to send for support.
+      const safe = JSON.stringify(redactForLog(msg));
+      console.log(`[clover] RAW ← method=${msg.method || '?'} ` +
+                  (safe.length > 8000 ? safe.substring(0, 8000) + '…[truncated]' : safe));
     }
     // Clover sends payload as a JSON string — parse it
     let payload = msg.payload;
@@ -189,31 +305,115 @@ function connect() {
     handleMessage(msg.method, payload || {});
   });
 
-  ws.on('close', () => {
-    console.log('[clover] WebSocket closed.');
-    if (pendingSale) {
-      clearTimeout(pendingSale.timer);
-      pendingSale.reject(Object.assign(new Error('Clover device disconnected.'), { code: 'DISCONNECTED' }));
-      pendingSale = null;
+  sock.on('close', () => {
+    clearTimeout(pairTimer);
+    if (sock !== ws) return;             // replaced already; not ours to report
+    const was = pairingStatus;
+    ws = null;
+    pairingStatus = 'disconnected';
+    if (opened) {
+      console.log('[clover] WebSocket closed.');
+      lastError = lastError || 'The Clover closed the connection. Reconnecting…';
     }
-    if (pairingStatus === 'awaiting_code') {
-      pairingStatus = 'disconnected';
+    failPending();
+    if (was === 'awaiting_code') {
       console.log('[clover] Waiting for code to be entered on Clover screen — reconnecting in 8s…');
-      setTimeout(() => {
-        if (pairingCodeToShow) connect();
-      }, 8000);
-    } else if (pairingStatus === 'paired' || pairingStatus === 'ready') {
-      pairingStatus = 'disconnected';
+      scheduleReconnect(8000);
+    } else if (authToken || !opened || was === 'paired' || was === 'ready') {
       scheduleReconnect();
-    } else {
-      pairingStatus = 'disconnected';
     }
+    // Otherwise an unpaired terminal answered and turned us away. Retrying would
+    // put the pairing prompt back on its screen over and over.
   });
 
-  ws.on('error', err => {
-    console.error('[clover] WS error:', err.message);
+  sock.on('error', err => {
+    if (sock !== ws) return;
+    lastError = explainError(err);
+    if (chatty) console.error('[clover] WS error:', err.message);
     // 'close' fires after 'error', so reconnect is handled there
   });
+}
+
+/* A terminal that sleeps or drops off Wi-Fi does not close the connection — it
+   just goes quiet, and the till went on believing it was ready until a sale had
+   waited 90 seconds. Never cuts the link while a card is in progress. */
+function heartbeat() {
+  if (!isLinked() || !ws || ws.readyState !== WebSocket.OPEN) return;
+  if (deviceAnswersPings && !pendingSale && !pendingRefund && Date.now() - lastHeard > DEAD_AFTER_MS) {
+    console.log('[clover] The terminal has gone quiet — reconnecting.');
+    lastError = `The Clover at ${CLOVER_DEVICE_IP} stopped answering. Reconnecting…`;
+    dropSocket();
+    scheduleReconnect();
+    return;
+  }
+  ws.ping();
+}
+
+// Is the terminal really there right now, not just "connected" on paper?
+async function linkAnswers() {
+  if (!isLinked() || !ws || ws.readyState !== WebSocket.OPEN) return false;
+  if (!deviceAnswersPings || Date.now() - lastHeard < 3000) return true;
+  const before = lastHeard;
+  ws.ping();
+  for (let i = 0; i < 25; i++) {
+    await delay(100);
+    if (lastHeard !== before) return isLinked();
+  }
+  return false;
+}
+
+/* Used before anything is sent to the terminal, so a dead link costs a few
+   seconds of reconnecting instead of a failed sale. Nothing has been charged at
+   this point, so reconnecting is always safe. */
+async function ensureReady(ticket = {}) {
+  if (await linkAnswers()) return true;
+  if (ticket.cancelled) return false;
+  if (isLinked()) dropSocket();
+  if (pairingStatus === 'awaiting_code') return false;
+  if (!authToken) loadToken();
+  if (!authToken) return false;          // never paired: only Pair can fix that
+  connect();
+
+  const until = Date.now() + READY_WAIT_MS;
+  while (Date.now() < until && !ticket.cancelled) {
+    if (pairingStatus === 'ready') return true;
+    if (pairingStatus === 'paired' && Date.now() - pairedAt > 3000) return true;
+    if (pairingStatus === 'awaiting_code') return false;
+    await delay(100);
+  }
+  return isLinked() && !ticket.cancelled;
+}
+
+function notReadyMessage() {
+  if (pairingStatus === 'awaiting_code') {
+    return `The Clover is asking to be paired again. Enter ${pairingCodeToShow} on the Clover, or go to Settings → Card Terminal.`;
+  }
+  if (!authToken) return 'The Clover is not paired. Go to Settings → Card Terminal and press Pair with Device.';
+  return lastError || `No answer from the Clover at ${CLOVER_DEVICE_IP}.`;
+}
+
+/* Shared front half of a sale and a refund. Returns true when the terminal is
+   ready and the request is still wanted; otherwise it has already replied. */
+async function claimTerminal(res) {
+  if (pendingSale || pendingRefund || starting) {
+    res.status(409).json({ ok: false, message: 'A transaction is already in progress on the terminal.' });
+    return false;
+  }
+  const ticket = starting = { cancelled: false };
+  // The cashier gave up while we were reconnecting: the card must not be asked for.
+  res.on('close', () => { if (!res.writableEnded) ticket.cancelled = true; });
+  let ready = false;
+  try { ready = await ensureReady(ticket); }
+  finally { if (starting === ticket) starting = null; }
+  if (ticket.cancelled) {
+    res.status(422).json({ ok: false, code: 'CANCELLED_BY_POS', message: 'Cancelled by POS.' });
+    return false;
+  }
+  if (!ready) {
+    res.status(503).json({ ok: false, code: 'NOT_PAIRED', message: notReadyMessage() });
+    return false;
+  }
+  return true;
 }
 
 // ── Incoming message handler ──────────────────────────────────────────────
@@ -239,7 +439,7 @@ const FORBIDDEN_KEYS = new Set([
   'cvv2','cid','pin','pinblock','expiry','expirationdate','expdate','expmonth',
   'expyear','cardholdername','encrypteddata','emvdata',
   // seen in a real Network Pay Display payload: expiry as 'exp', plus card tokens
-  'exp','token','expirationdate','vaultedcard',
+  'exp','token','expirationdate','vaultedcard','authenticationtoken',
 ]);
 
 // Masked card numbers: safe to look at, but only the trailing 4 digits are kept.
@@ -396,6 +596,7 @@ function cardDetails(txnObj, paymentObj) {
    value is replaced, so the log can be sent for support without carrying
    cardholder data. */
 function redactForLog(value, depth = 0) {
+  value = parseMaybeJson(value);          // Clover nests JSON inside JSON strings
   if (depth > 8 || value == null || typeof value !== 'object') return value;
   if (Array.isArray(value)) return value.map(v => redactForLog(v, depth + 1));
   const out = {};
@@ -443,6 +644,7 @@ function handleMessage(method, payload) {
         supportsCustomActivity:     false,
       });
       pairingStatus = 'ready';
+      lastError     = null;
       console.log('[clover] ✓ Device ready');
       break;
     }
@@ -450,6 +652,7 @@ function handleMessage(method, payload) {
     case 'DISCOVERY_RESPONSE': {
       // Shouldn't normally arrive, but handle defensively
       pairingStatus = 'ready';
+      lastError     = null;
       console.log('[clover] ✓ Device ready (DISCOVERY_RESPONSE received)');
       break;
     }
@@ -459,6 +662,9 @@ function handleMessage(method, payload) {
       if (respCode === 'PAIRED' || respCode === 'OK') {
         pairingStatus     = 'paired';
         pairingCodeToShow = null;
+        pairedAt          = Date.now();
+        retryCount        = 0;
+        lastError         = null;
         if (payload.authenticationToken) saveToken(payload.authenticationToken);
         console.log('[clover] ✓ Pairing successful — waiting for device DISCOVERY_REQUEST…');
         // Do NOT initiate DISCOVERY_REQUEST — the device sends it to us.
@@ -602,13 +808,31 @@ app.use(express.static(path.join(__dirname, 'public')));
 // ── Ping / status ─────────────────────────────────────────────────────────
 
 app.get('/clover/ping', (req, res) => {
-  res.json({ ok: pairingStatus === 'ready' || pairingStatus === 'paired', status: pairingStatus, device: WSS_URL });
+  res.json({ ok: isLinked(), status: pairingStatus, device: WSS_URL,
+             message: isLinked() ? null : notReadyMessage() });
+});
+
+// Make sure the terminal is there. Body { force: true } drops the current
+// connection first — the Reconnect button. Keeps the saved pairing either way.
+app.post('/clover/connect', async (req, res) => {
+  const ticket = { cancelled: false };
+  res.on('close', () => { if (!res.writableEnded) ticket.cancelled = true; });
+  if (req.body?.force) {
+    if (pendingSale || pendingRefund || starting) {
+      return res.status(409).json({ ok: false, message: 'A transaction is in progress on the terminal.' });
+    }
+    dropSocket();
+  }
+  const ok = await ensureReady(ticket);
+  if (ticket.cancelled) return;
+  res.status(ok ? 200 : 503).json({ ok, code: ok ? undefined : 'NOT_PAIRED', status: pairingStatus,
+                                    message: ok ? null : notReadyMessage() });
 });
 
 app.get('/clover/pair/status', (req, res) => {
   res.json({
     status:      pairingStatus,
-    paired:      pairingStatus === 'paired',
+    paired:      isLinked(),
     pairingCode: pairingCodeToShow || null,  // 4-digit code for user to enter on Clover
   });
 });
@@ -617,12 +841,13 @@ app.get('/clover/pair/status', (req, res) => {
 
 // Step 1 — POS calls this to initiate pairing. Connect if not already connected.
 // After this returns, the Clover screen will show a 6-digit code.
-app.post('/clover/pair/start', (req, res) => {
-  if (pairingStatus === 'paired') {
+app.post('/clover/pair/start', async (req, res) => {
+  if (await linkAnswers()) {
     return res.json({ ok: true, status: 'paired', message: 'Already paired.' });
   }
   // Disconnect cleanly before reconnecting
-  if (ws) { ws.terminate(); ws = null; }
+  dropSocket();
+  retryCount        = 0;
   authToken         = null;
   pairingCodeToShow = null;
 
@@ -686,8 +911,7 @@ app.post('/clover/pair/code', (req, res) => {
 // Forget pairing (force re-pair next time)
 app.post('/clover/pair/forget', (req, res) => {
   clearToken();
-  if (ws) { ws.terminate(); ws = null; }
-  pairingStatus = 'disconnected';
+  dropSocket();
   res.json({ ok: true, message: 'Pairing forgotten. Restart the service to re-pair.' });
 });
 
@@ -724,7 +948,7 @@ app.post('/clover/display-order', (req, res) => {
 
 // ── Sale ──────────────────────────────────────────────────────────────────
 
-app.post('/clover/sale', (req, res) => {
+app.post('/clover/sale', async (req, res) => {
   const { amount, externalPaymentId, cardEntryMethods = CLOVER_CARD_ENTRY.ALL } = req.body;
 
   if (!amount || typeof amount !== 'number' || amount <= 0) {
@@ -733,15 +957,7 @@ app.post('/clover/sale', (req, res) => {
   if (!externalPaymentId) {
     return res.status(400).json({ ok: false, message: '"externalPaymentId" is required.' });
   }
-  if (pairingStatus !== 'ready' && pairingStatus !== 'paired') {
-    return res.status(503).json({
-      ok: false, code: 'NOT_PAIRED',
-      message: `Clover not ready (status: ${pairingStatus}). Go to Settings → API Credentials → Clover to pair.`,
-    });
-  }
-  if (pendingSale) {
-    return res.status(409).json({ ok: false, message: 'A payment is already in progress on the terminal.' });
-  }
+  if (!await claimTerminal(res)) return;
 
   // Normalize the requested entry methods. A caller that sends only the base bits
   // (an older POS build sent 8 for manual / 15 for all) gets the KIOSK mask and the
@@ -802,6 +1018,7 @@ app.post('/clover/sale', (req, res) => {
 
 app.post('/clover/cancel', (req, res) => {
   wsSend('CANCEL_PAYMENT', {});
+  if (starting) { starting.cancelled = true; starting = null; }
   if (pendingSale) {
     clearTimeout(pendingSale.timer);
     pendingSale.reject(Object.assign(new Error('Cancelled by POS.'), { code: 'CANCELLED_BY_POS' }));
@@ -818,21 +1035,13 @@ app.post('/clover/cancel', (req, res) => {
 //  If paymentId is supplied → REFUND_REQUEST (linked to original payment, preferred)
 //  If paymentId is missing  → TX_START MANUAL_REFUND (standalone, works without original ID)
 
-app.post('/clover/refund', (req, res) => {
+app.post('/clover/refund', async (req, res) => {
   const { amount, paymentId } = req.body;
 
   if (!amount || typeof amount !== 'number' || amount <= 0) {
     return res.status(400).json({ ok: false, message: '"amount" must be a positive integer (cents).' });
   }
-  if (pairingStatus !== 'ready' && pairingStatus !== 'paired') {
-    return res.status(503).json({
-      ok: false, code: 'NOT_PAIRED',
-      message: `Clover not ready (status: ${pairingStatus}). Check Settings → API Credentials → Clover.`,
-    });
-  }
-  if (pendingSale || pendingRefund) {
-    return res.status(409).json({ ok: false, message: 'A transaction is already in progress on the terminal.' });
-  }
+  if (!await claimTerminal(res)) return;
 
   const timer = setTimeout(() => {
     pendingRefund = null;
@@ -905,4 +1114,10 @@ app.listen(port, () => {
   console.log('');
   loadToken();
   connect();
+  setInterval(heartbeat, HEARTBEAT_MS);
+}).on('error', err => {
+  // Usually the previous bridge still letting go of the port. Exit: the POS
+  // starts a fresh one a moment later.
+  console.error('[clover] Could not start the bridge:', err.message);
+  process.exit(1);
 });
