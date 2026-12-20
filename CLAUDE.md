@@ -48,7 +48,7 @@ is a Mac (this repo). **Claude cannot run the app** — the user tests on Window
 - **Must stay in sync with** `electron-app/package.json` `"version"` (that names the installer `.exe`).
 - Shown in-app on the **login screen** and **Settings top-right**.
 - Scheme: `MAJOR.MINOR.PATCH`. Most builds = PATCH bump.
-- **Current version: 2.1.72**
+- **Current version: 2.1.73**
 - When making a build, bump both files and note it in the Work Log below.
 
 ---
@@ -638,6 +638,20 @@ pharmacy-pos/
 ---
 
 ## Work Log (newest first — append new entries here)
+
+### 2026-12-20 — The website gets the full barcode (POS 2.1.73)
+**Found while reading After Bite's Merchant Center issues; the owner said "Fix the barcode".**
+No `main.js`/`preload.js` change, but **rebuild** so `resources/app/` keeps up.
+
+- **The shop sync sent McKesson's `upc_unit`, which has no check digit.** Website: `0004422401704`;
+  Google feed: `00044224017048`. `getShopProducts` now reads `gtin_unit` first, as the feed's
+  `gtinFor` does. A product with no GTIN still sends `upc_unit` as it is: staff can type a full
+  code into that box, so a check digit cannot be added safely.
+- **CORRECTION — "Unverified inventory" is not something to just wait for**, as
+  `docs/website-product-page.md` said. Google (answer/14684499): the merchant REQUESTS the check in
+  Settings → Add-ons, and it is not required once "product pages with in-store availability" is
+  approved. "Missing product page" still waits on the website route in that doc (404 on 2026-12-20).
+- Tests: `tests/shop-sync.test.js`. Not run on Windows. `?v=`: `version.js`(102), `db.js`(62).
 
 ### 2026-12-14 — The narcotic count sheet prints as a form (POS 2.1.72)
 **Reported: "Narcotic Blind Count sheet is not being printed properly on Letter size paper."**

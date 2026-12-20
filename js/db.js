@@ -2057,7 +2057,8 @@ const DB = (() => {
         }
         const hasSale = product.sale_price > 0;
         active.set(`${source}:${id}`, { source, id, sync: true,
-          name: product.description, upc: product.upc || product.upc_unit || product.gtin_unit || null,
+          // GTIN first: McKesson's upc_unit has no check digit (2.1.73).
+          name: product.description, upc: product.gtin_unit || product.upc_unit || product.upc || null,
           sku: source === 'custom' ? product.sku || null : null,
           price_cents: Math.round(effectivePrice(product).regular * 100),
           sale_price_cents: hasSale ? Math.round(product.sale_price * 100) : null,

@@ -112,12 +112,13 @@ smaller half of the work.
 
 ## 7. What is NOT this
 
-Three other things Merchant Center reports on the same product are not fixable from either side
-and should not be chased:
+Other things Merchant Center reports on the same product, which this route does not fix by itself:
 
 - **Pending initial review** — Google's queue after a data source is first registered. Wait.
-- **Unverified inventory** — Google's in-store inventory verification programme, a condition of
-  local listings. Not a feed fault.
+- **Unverified inventory** — not a feed fault, but not a wait either: the pharmacy requests the
+  check in Merchant Center (Settings → Add-ons → Verify your inventory data). Google waives it once
+  "product pages with in-store availability" is approved, so do this page's route first.
+  [About inventory verification](https://support.google.com/merchants/answer/14684499?hl=en)
 - *(Fixed in POS 2.1.64, for the record: "Deprecated value [availability]" and "Excessive
   capitalization [title]" were both ours.)*
 

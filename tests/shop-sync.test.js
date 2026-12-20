@@ -459,3 +459,29 @@ test('the IPC handler knows both new operations and uses the right method for ea
   const sync = fs.readFileSync(path.join(__dirname, '../js/utils/shop-sync.js'), 'utf8');
   assert.match(sync, /setInterval\(checkIn, CHECK_IN_MS\)/);
 });
+
+test('the shop is sent the full GTIN, not McKesson\'s UPC without its check digit', async () => {
+  const dbSource = fs.readFileSync(path.join(__dirname, '../js/db.js'), 'utf8');
+  const DB = vm.runInNewContext(dbSource + '\nDB;', {
+    initSqlJs: () => initSqlJs({ locateFile: filename => path.join(__dirname, '../lib', filename) }),
+    window: { initSqlJs, addEventListener() {} },
+    document: { addEventListener() {} },
+    setTimeout: () => 1,
+    clearTimeout() {},
+    WebcatParser,
+    localDateStr: () => '2026-12-20',
+    localISOStr: () => '2026-12-20T12:00:00',
+  });
+  const sql = await DB.init();
+  try {
+    DB.run(`INSERT INTO products (description, product_status, upc_unit, gtin_unit, sync_to_shop) VALUES
+      ('After Bite', 'A', '0004422401704', '00044224017048', 1),
+      ('No GTIN', 'A', '0005680000123', NULL, 1),
+      ('No barcode', 'A', NULL, NULL, 1)`);
+    DB.run("INSERT INTO custom_products (description, upc, sync_to_shop) VALUES ('Own item', '064589001926', 1)");
+    const sent = Object.fromEntries((await DB.getShopProducts('https://www.pill4.me')).map(i => [i.name, i.upc]));
+    assert.deepEqual(sent, {
+      'After Bite': '00044224017048', 'No GTIN': '0005680000123', 'No barcode': null, 'Own item': '064589001926',
+    });
+  } finally { sql.close(); }
+});
